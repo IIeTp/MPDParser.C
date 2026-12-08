@@ -3,7 +3,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <windows.h>
+#include "native-test-platform.h"
 
 #define REQUIRE(condition) do { if (!(condition)) { fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #condition); exit(1); } } while (0)
 
@@ -184,13 +184,13 @@ static void check_clock_overrides(void)
     puts("BaseURL depth, template ATC precedence, leap offset equality, ATO precision and infinities passed");
 }
 
-int wmain(int argc, wchar_t **argv)
+int test_main(int argc, test_path_char **argv)
 {
     REQUIRE(argc == 2);
-    HMODULE library = LoadLibraryW(argv[1]);
+    test_library library = test_library_open(argv[1]);
     REQUIRE(library != NULL);
-    snapshot_read = (typeof(snapshot_read))GetProcAddress(library, "mpd_dash_read_snapshot_utf8");
-    visit = (typeof(visit))GetProcAddress(library, "mpd_dash_visit_sequence_snapshot_track_utf8");
+    snapshot_read = (typeof(snapshot_read))test_library_symbol(library, "mpd_dash_read_snapshot_utf8");
+    visit = (typeof(visit))test_library_symbol(library, "mpd_dash_visit_sequence_snapshot_track_utf8");
     REQUIRE(snapshot_read && visit);
     check_live_synthetic();
     check_clock_overrides();

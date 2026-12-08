@@ -4,19 +4,19 @@
 #include "mpd-dash-live.h"
 
 #include <stdio.h>
-#include <windows.h>
+#include "native-test-platform.h"
 
-static bool dash_live_cases(HMODULE candidate)
+static bool dash_live_cases(test_library candidate)
 {
     typedef typeof(&mpd_dash_read_snapshot_utf8) read_fn;
     typedef typeof(&mpd_dash_read_period_start_utf8) start_fn;
     typedef typeof(&mpd_dash_live_window) window_fn;
     typedef typeof(&mpd_dash_parse_availability_offset_utf8) offset_fn;
 
-    read_fn read = (read_fn)GetProcAddress(candidate, "mpd_dash_read_snapshot_utf8");
-    start_fn start = (start_fn)GetProcAddress(candidate, "mpd_dash_read_period_start_utf8");
-    window_fn window = (window_fn)GetProcAddress(candidate, "mpd_dash_live_window");
-    offset_fn offset = (offset_fn)GetProcAddress(candidate, "mpd_dash_parse_availability_offset_utf8");
+    read_fn read = (read_fn)test_library_symbol(candidate, "mpd_dash_read_snapshot_utf8");
+    start_fn start = (start_fn)test_library_symbol(candidate, "mpd_dash_read_period_start_utf8");
+    window_fn window = (window_fn)test_library_symbol(candidate, "mpd_dash_live_window");
+    offset_fn offset = (offset_fn)test_library_symbol(candidate, "mpd_dash_parse_availability_offset_utf8");
     if (!read || !start || !window || !offset) {
         fputs("DASH live exports are missing\n", stderr);
         return false;

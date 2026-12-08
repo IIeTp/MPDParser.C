@@ -1,13 +1,19 @@
 # Native manifest corpus
 
-The C23 runner checks UTF-8 input against the current Win64 DLL. It covers tracked MPD and M3U8 fixtures, generated 32,768-row timelines and ranged playlists, a 4 MiB XML comment, Unicode, BOM, malformed input, and guarded buffer tails.
+The C23 runner checks UTF-8 input against a native parser library. It covers tracked MPD and M3U8 fixtures, generated 32,768-row timelines and ranged playlists, a 4 MiB XML comment, Unicode, BOM, malformed input, and guarded buffer tails.
 
 The corpus checks resolved DASH plans, compact and recipe parity, streamed HLS master tracks, and parity between compact and packed HLS media using the measured run capacities. It also checks DASH snapshot refreshes and live windows, HLS delta updates with retained keys and parts, date-range changes, and variable expansion.
 
 ~~~powershell
 ./Invoke-Utf8Corpus.ps1 -LlvmBin $llvm -WorkDirectory "$work/corpus" -Candidate "$work/native/mpdparser_c.dll"
+./Invoke-StandaloneChecks.ps1 -LlvmBin $llvm -BuildDirectory "$work/native" -WorkDirectory "$work/checks"
 ~~~
 
-The standalone `*-check.c` sources exercise individual API contracts. Compile the checks with the native header directory on the include path. Link checks with `main` to `mpdparser.lib` and run them beside the DLL. Compile checks with `wmain` with `-municode` and pass the absolute DLL path as their argument.
+On Linux and macOS, build both CMake targets `mpdparser_c` and `mpdparser_c_test`. Set `$library` to the built `libmpdparser_c.so` or `libmpdparser_c.dylib` and `$clang` to the same Clang executable used to build the library.
 
-The internal expansion replay check also needs the HLS header directory and the build objects `hls-context-c.obj`, `hls-variable-expansion-c.obj` and `hls-variables-c.obj`.
+~~~powershell
+./Invoke-Utf8Corpus.ps1 -Compiler $clang -WorkDirectory "$work/corpus" -Candidate $library
+./Invoke-StandaloneChecks.ps1 -Compiler $clang -BuildDirectory $build -WorkDirectory "$work/checks"
+~~~
+
+The standalone `*-check.c` sources exercise individual API contracts. Checks declared with `test_main` load the shared library. Other checks link the Windows build objects or the CMake test archive, which also provides the private functions used by the internal HLS expansion check.

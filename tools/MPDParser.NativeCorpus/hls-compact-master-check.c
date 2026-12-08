@@ -2,7 +2,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <windows.h>
+#include "native-test-platform.h"
 #include "mpd-hls-resolved.h"
 #include "mpd-url.h"
 
@@ -217,19 +217,19 @@ static void check_auxiliary_order(void)
     free(bytes);
 }
 
-int wmain(int argc, wchar_t **argv)
+int test_main(int argc, test_path_char **argv)
 {
     if (argc != 2)
         return 2;
-    HMODULE library = LoadLibraryW(argv[1]);
+    test_library library = test_library_open(argv[1]);
     if (!library)
         return 2;
-    measure = (typeof(measure))GetProcAddress(library, "mpd_hls_measure_master_storage_utf8");
-    read_streamed = (typeof(read_streamed))GetProcAddress(library, "mpd_hls_read_streamed_master_utf8");
-    streamed_track_at = (typeof(streamed_track_at))GetProcAddress(library, "mpd_hls_streamed_master_track");
-    scan_events = (typeof(scan_events))GetProcAddress(library, "mpd_scan_hls_events_utf8");
-    resolve_url = (typeof(resolve_url))GetProcAddress(library, "mpd_resolve_url_utf8");
-    write_url = (typeof(write_url))GetProcAddress(library, "mpd_hls_write_prefixed_url_utf8");
+    measure = (typeof(measure))test_library_symbol(library, "mpd_hls_measure_master_storage_utf8");
+    read_streamed = (typeof(read_streamed))test_library_symbol(library, "mpd_hls_read_streamed_master_utf8");
+    streamed_track_at = (typeof(streamed_track_at))test_library_symbol(library, "mpd_hls_streamed_master_track");
+    scan_events = (typeof(scan_events))test_library_symbol(library, "mpd_scan_hls_events_utf8");
+    resolve_url = (typeof(resolve_url))test_library_symbol(library, "mpd_resolve_url_utf8");
+    write_url = (typeof(write_url))test_library_symbol(library, "mpd_hls_write_prefixed_url_utf8");
     if (!measure || !read_streamed || !streamed_track_at || !scan_events || !resolve_url || !write_url) {
         fputs("Streamed master API unavailable.\n", stderr);
         return 1;

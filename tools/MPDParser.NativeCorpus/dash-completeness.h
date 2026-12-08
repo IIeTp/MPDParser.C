@@ -358,22 +358,22 @@ static void completeness_manifest(const char *path, const char *effective,
     free(input);
 }
 
-static int completeness_corpus(const wchar_t *path, bool clock_live)
+static int completeness_corpus(const test_path_char *path, bool clock_live)
 {
-    FILE *manifest = _wfopen(path, L"rb");
+    FILE *manifest = test_path_open(path, TEST_PATH("rb"));
     if (!manifest)
         fail("Cannot open the DASH fixture list.");
-    const ordered_list_planner ordered = (ordered_list_planner)GetProcAddress(api.candidate,
+    const ordered_list_planner ordered = (ordered_list_planner)test_library_symbol(api.candidate,
         "mpd_dash_plan_ordered_list_snapshot_track_utf8");
     const recipe_visitor visit = (recipe_visitor)get_export(api.candidate, "mpd_dash_visit_recipe_segments_utf8");
     completeness_apis.metadata = (typeof(completeness_apis.metadata))get_export(api.candidate,
         "mpd_dash_track_metadata_utf8");
     completeness_apis.supplemental_codecs = (typeof(completeness_apis.supplemental_codecs))
-        GetProcAddress(api.candidate, "mpd_dash_track_supplemental_codecs_utf8");
+        test_library_symbol(api.candidate, "mpd_dash_track_supplemental_codecs_utf8");
     completeness_apis.auxiliary = (typeof(completeness_apis.auxiliary))
-        GetProcAddress(api.candidate, "mpd_dash_read_auxiliary_snapshot_track_utf8");
+        test_library_symbol(api.candidate, "mpd_dash_read_auxiliary_snapshot_track_utf8");
     completeness_apis.sequences = (typeof(completeness_apis.sequences))
-        GetProcAddress(api.candidate, "mpd_dash_visit_sequence_snapshot_track_utf8");
+        test_library_symbol(api.candidate, "mpd_dash_visit_sequence_snapshot_track_utf8");
     printf("V\t%d\n", ordered != NULL);
     char row[4096];
     while (fgets(row, sizeof(row), manifest)) {

@@ -3,7 +3,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <windows.h>
+#include "native-test-platform.h"
 
 typedef bool (*callback)(void *, int32_t, const mpd_dash_plan_segment *, const uint8_t *, int32_t);
 static int32_t (*compact)(const mpd_dash_compact_plan *, const mpd_dash_compact_workspace *, const uint8_t *,
@@ -141,16 +141,16 @@ static void check_compact(void)
     check(compact(&plan, &saved, arena, 1, 3, compare, &state) == 3 && state.next == 4, "compact constant URL");
 }
 
-int wmain(int argc, wchar_t **argv)
+int test_main(int argc, test_path_char **argv)
 {
-    check(argc == 2, "usage: dash-sequential-visit-check.exe DLL");
-    HMODULE library = LoadLibraryW(argv[1]);
+    check(argc == 2, "Usage: dash-sequential-visit-check candidate-library");
+    test_library library = test_library_open(argv[1]);
     check(library != NULL, "load native parser");
-    compact = (typeof(compact))GetProcAddress(library, "mpd_dash_visit_compact_segments_utf8");
-    recipe = (typeof(recipe))GetProcAddress(library, "mpd_dash_visit_recipe_segments_utf8");
-    compact_at = (typeof(compact_at))GetProcAddress(library, "mpd_dash_compact_segment");
-    recipe_at = (typeof(recipe_at))GetProcAddress(library, "mpd_dash_recipe_segment_utf8");
-    compile = (typeof(compile))GetProcAddress(library, "mpd_compile_dash_template_utf8");
+    compact = (typeof(compact))test_library_symbol(library, "mpd_dash_visit_compact_segments_utf8");
+    recipe = (typeof(recipe))test_library_symbol(library, "mpd_dash_visit_recipe_segments_utf8");
+    compact_at = (typeof(compact_at))test_library_symbol(library, "mpd_dash_compact_segment");
+    recipe_at = (typeof(recipe_at))test_library_symbol(library, "mpd_dash_recipe_segment_utf8");
+    compile = (typeof(compile))test_library_symbol(library, "mpd_compile_dash_template_utf8");
     check(compact && recipe, "DASH sequential visitor exports missing");
     check(compact_at && recipe_at && compile, "DASH point or compile exports missing");
     check_compact();
@@ -158,6 +158,6 @@ int wmain(int argc, wchar_t **argv)
     check_recipe("https://example.test/$RepresentationID$/$Time%04d$.m4s?x=%2F", true);
     check_recipe("https://example.test/$RepresentationID$/$Number%08x$-$Time$.m4s?x=%2F", true);
     puts("DASH sequential lookup and URL parity passed");
-    FreeLibrary(library);
+    test_library_close(library);
     return EXIT_SUCCESS;
 }

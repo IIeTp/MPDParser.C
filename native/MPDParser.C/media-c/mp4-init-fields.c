@@ -1,7 +1,9 @@
 #include "mpd_media.h"
 
+#if defined(_WIN32)
 // clang's Win64 COFF floating-point marker. The freestanding DLL has no CRT.
 int _fltused = 0;
+#endif
 
 int32_t mpd_parse_mp4_init_fields(uint32_t type, const uint8_t *payload, int32_t length,
     mpd_init_fields *result)

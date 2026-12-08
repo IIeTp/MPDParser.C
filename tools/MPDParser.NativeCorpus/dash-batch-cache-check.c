@@ -3,7 +3,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <windows.h>
+#include "native-test-platform.h"
 
 enum { requests_count = 8, max_segments = 8, parts_count = 16, scratch_size = 5120, url_size = 8192, run_count = 16 };
 
@@ -44,11 +44,11 @@ static uint64_t hash_bytes(uint64_t hash, const void *value, size_t size)
     return hash;
 }
 
-static uint64_t verify_media(HMODULE library, int mode, const saved_output *out,
+static uint64_t verify_media(test_library library, int mode, const saved_output *out,
     const mpd_dash_compact_workspace *compact, const mpd_dash_recipe_workspace *recipe)
 {
-    const auto compact_segment = (typeof(&mpd_dash_compact_segment))GetProcAddress(library, "mpd_dash_compact_segment");
-    const auto recipe_segment = (typeof(&mpd_dash_recipe_segment_utf8))GetProcAddress(library, "mpd_dash_recipe_segment_utf8");
+    const auto compact_segment = (typeof(&mpd_dash_compact_segment))test_library_symbol(library, "mpd_dash_compact_segment");
+    const auto recipe_segment = (typeof(&mpd_dash_recipe_segment_utf8))test_library_symbol(library, "mpd_dash_recipe_segment_utf8");
     check(compact_segment && recipe_segment, "required segment readers");
     const mpd_dash_track_plan *track = mode == MPD_DASH_PLAN_COMPACT ? &out->compact.track :
         mode == MPD_DASH_PLAN_RECIPE ? &out->recipe.track : &out->expanded;
@@ -136,13 +136,13 @@ static void check_period_scratch_boundary(typeof(&mpd_dash_read_snapshot_utf8) s
         "duration prefix cache respects clocked period-start scratch");
 }
 
-int wmain(int argc, wchar_t **argv)
+int test_main(int argc, test_path_char **argv)
 {
     check(argc == 2, "usage: mixed-batch-check path-to-dll");
-    HMODULE library = LoadLibraryW(argv[1]);
-    check(library != NULL, "load DLL");
-    const auto snapshot_read = (typeof(&mpd_dash_read_snapshot_utf8))GetProcAddress(library, "mpd_dash_read_snapshot_utf8");
-    const auto plan_batch = (typeof(&mpd_dash_plan_snapshot_tracks_utf8))GetProcAddress(library, "mpd_dash_plan_snapshot_tracks_utf8");
+    test_library library = test_library_open(argv[1]);
+    check(library != NULL, "load parsing library");
+    const auto snapshot_read = (typeof(&mpd_dash_read_snapshot_utf8))test_library_symbol(library, "mpd_dash_read_snapshot_utf8");
+    const auto plan_batch = (typeof(&mpd_dash_plan_snapshot_tracks_utf8))test_library_symbol(library, "mpd_dash_plan_snapshot_tracks_utf8");
     check(snapshot_read && plan_batch, "required planning entry points");
 
     static const char xml[] = "<MPD xmlns='urn:mpeg:dash:schema:mpd:2011' type='dynamic' "
@@ -235,5 +235,5 @@ int wmain(int argc, wchar_t **argv)
         completed == 5, "batch stops at the failing request");
     check(outputs[6].urls[0] == 0x4d, "later workspace remains intact on failure");
     check_period_scratch_boundary(snapshot_read, plan_batch, &parse);
-    FreeLibrary(library);
+    test_library_close(library);
 }

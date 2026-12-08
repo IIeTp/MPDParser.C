@@ -7,6 +7,7 @@ param(
     [string] $Candidate,
     [string] $Product = (Join-Path $PSScriptRoot '../..'),
     [string] $LlvmBin,
+    [string] $Compiler,
     [string] $Csv,
     [switch] $NoBuild
 )
@@ -16,19 +17,30 @@ Set-StrictMode -Version Latest
 $productPath = (Resolve-Path -LiteralPath $Product).Path.Replace('\', '/')
 $work = [IO.Path]::GetFullPath($WorkDirectory)
 New-Item -ItemType Directory -Force -Path $work | Out-Null
-$runner = Join-Path $work 'utf8-corpus.exe'
+$windows = [Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT
+$runnerName = if ($windows) { 'utf8-corpus.exe' } else { 'utf8-corpus' }
+$runner = Join-Path $work $runnerName
 $synthetic = Join-Path $work 'synthetic'
 New-Item -ItemType Directory -Force -Path $synthetic | Out-Null
 
 if (-not $NoBuild) {
-    $clang = if ($LlvmBin) {
-        Join-Path $LlvmBin 'x86_64-w64-mingw32-clang.exe'
-    } else {
-        (Get-Command 'x86_64-w64-mingw32-clang.exe' -CommandType Application).Source
+    if (!$Compiler) {
+        $name = 'clang'
+        if ($windows) {
+            $architecture = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture
+            $target = if ($architecture -eq 'Arm64') { 'aarch64' } else { 'x86_64' }
+            $name = "$target-w64-mingw32-clang.exe"
+        }
+        $Compiler = if ($LlvmBin) {
+            Join-Path $LlvmBin $name
+        } else {
+            (Get-Command $name -CommandType Application).Source
+        }
     }
+    $loaderFlags = @(if ($windows) { '-municode' } elseif ($IsLinux) { '-ldl' })
     $native = Join-Path $productPath 'native/MPDParser.C'
     $source = Join-Path $PSScriptRoot 'utf8-corpus.c'
-    & $clang -std=c23 -Wall -Wextra -Werror -O3 -municode "-I$native" "-I$native/dash-c" "-I$native/hls-c" $source -o $runner
+    & $Compiler -std=c23 -Wall -Wextra -Werror -O3 "-I$native" "-I$native/dash-c" "-I$native/hls-c" $source @loaderFlags -o $runner
     if ($LASTEXITCODE -ne 0) { throw 'Native corpus harness compilation failed.' }
 }
 

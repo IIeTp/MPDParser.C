@@ -3,7 +3,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <windows.h>
+#include "native-test-platform.h"
 
 #include "mpd-hls-compact.h"
 
@@ -61,16 +61,16 @@ static void check_urls(typeof(&mpd_hls_write_compact_media_row_utf8) write,
     }
 }
 
-int wmain(int argc, wchar_t **argv)
+int test_main(int argc, test_path_char **argv)
 {
-    const HMODULE library = argc == 2 ? LoadLibraryW(argv[1]) : NULL;
+    const test_library library = argc == 2 ? test_library_open(argv[1]) : NULL;
     assert(library);
     typeof(&mpd_hls_measure_packed_media_utf8) measure =
-        (typeof(measure))GetProcAddress(library, "mpd_hls_measure_packed_media_utf8");
+        (typeof(measure))test_library_symbol(library, "mpd_hls_measure_packed_media_utf8");
     typeof(&mpd_hls_read_packed_media_utf8) read =
-        (typeof(read))GetProcAddress(library, "mpd_hls_read_packed_media_utf8");
+        (typeof(read))test_library_symbol(library, "mpd_hls_read_packed_media_utf8");
     typeof(&mpd_hls_write_compact_media_row_utf8) write =
-        (typeof(write))GetProcAddress(library, "mpd_hls_write_compact_media_row_utf8");
+        (typeof(write))test_library_symbol(library, "mpd_hls_write_compact_media_row_utf8");
     assert(measure && read && write);
 
     uint8_t *input = malloc((size_t)seed_rows * bytes_per_row);
@@ -151,7 +151,7 @@ int wmain(int argc, wchar_t **argv)
     check_urls(write, &merged, seed_rows - skipped_rows, skipped_rows + new_rows, false);
     free(delta_arena);
     free(arena);
-    FreeLibrary(library);
+    test_library_close(library);
     puts("Packed HLS owned signatures, irregular offsets and retained delta passed");
     return 0;
 }

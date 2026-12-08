@@ -1,11 +1,19 @@
-#define WIN32_LEAN_AND_MEAN
-#include <windows.h>
+#if defined(__linux__)
+#define _DEFAULT_SOURCE
+#elif defined(__APPLE__)
+#define _DARWIN_C_SOURCE
+#endif
+
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <wchar.h>
+#if !defined(_WIN32)
+#include <sys/mman.h>
+#include <unistd.h>
+#endif
 
+#include "native-test-platform.h"
 #include "mpdparser.h"
 #include "mpd_hls.h"
 #include "dash-live-cases.h"
@@ -16,7 +24,7 @@
 enum { max_depth = 128 };
 
 static struct {
-    HMODULE candidate;
+    test_library candidate;
     typeof(&mpd_dash_read_snapshot_utf8) dash_snapshot;
     typeof(&mpd_dash_read_source_snapshot_utf8) dash_source_snapshot;
     typeof(&mpd_dash_plan_source_track_utf8) dash_plan_source;
@@ -63,9 +71,9 @@ static void *array_malloc(size_t count, size_t width)
     return result;
 }
 
-static FARPROC get_export(HMODULE library, const char *name)
+static test_symbol get_export(test_library library, const char *name)
 {
-    FARPROC result = GetProcAddress(library, name);
+    test_symbol result = test_library_symbol(library, name);
     if (!result) {
         fprintf(stderr, "Native export missing: %s\n", name);
         exit(EXIT_FAILURE);
@@ -73,19 +81,18 @@ static FARPROC get_export(HMODULE library, const char *name)
     return result;
 }
 
-static void load_api(const wchar_t *candidate_path)
+static void load_api(const test_path_char *candidate_path)
 {
-    HMODULE candidate = LoadLibraryExW(candidate_path, NULL,
-        LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+    test_library candidate = test_library_open(candidate_path);
     if (!candidate)
-        fail("Cannot load the candidate parsing DLL.");
+        fail("Cannot load the candidate parsing library.");
 
     api.candidate = candidate;
     api.dash_snapshot = (typeof(api.dash_snapshot))get_export(candidate, "mpd_dash_read_snapshot_utf8");
-    api.dash_source_snapshot = (typeof(api.dash_source_snapshot))GetProcAddress(candidate, "mpd_dash_read_source_snapshot_utf8");
-    api.dash_plan_source = (typeof(api.dash_plan_source))GetProcAddress(candidate, "mpd_dash_plan_source_track_utf8");
+    api.dash_source_snapshot = (typeof(api.dash_source_snapshot))test_library_symbol(candidate, "mpd_dash_read_source_snapshot_utf8");
+    api.dash_plan_source = (typeof(api.dash_plan_source))test_library_symbol(candidate, "mpd_dash_plan_source_track_utf8");
     if ((api.dash_source_snapshot == NULL) != (api.dash_plan_source == NULL))
-        fail("The parsing DLL exposes an incomplete DASH source interface.");
+        fail("The parsing library exposes an incomplete DASH source interface.");
     api.dash_plan_compact = (typeof(api.dash_plan_compact))get_export(candidate, "mpd_dash_plan_compact_snapshot_track_utf8");
     api.dash_plan_recipe = (typeof(api.dash_plan_recipe))get_export(candidate, "mpd_dash_plan_recipe_snapshot_track_reusing_runs_utf8");
     api.dash_recipe_segment = (typeof(api.dash_recipe_segment))get_export(candidate, "mpd_dash_recipe_segment_utf8");
@@ -113,11 +120,15 @@ static void load_api(const wchar_t *candidate_path)
 
 static FILE *open_fixture(const char *path, int32_t *length)
 {
+#if defined(_WIN32)
     wchar_t wide[2048];
     if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, wide,
         sizeof(wide) / sizeof(*wide)))
         fail("Invalid corpus path.");
     FILE *file = _wfopen(wide, L"rb");
+#else
+    FILE *file = fopen(path, "rb");
+#endif
     if (!file) {
         fprintf(stderr, "Cannot read fixture: %s\n", path);
         exit(EXIT_FAILURE);
@@ -164,22 +175,51 @@ static uint8_t *grow_dash_input(void *context, uint8_t *input, int32_t capacity)
     return realloc(input, (size_t)capacity);
 }
 
-static uint8_t *guarded_tail(size_t bytes, void **reservation)
+static size_t guard_page_size(void)
 {
+#if defined(_WIN32)
     SYSTEM_INFO details;
     GetSystemInfo(&details);
-    const size_t page = details.dwPageSize;
+    return details.dwPageSize;
+#else
+    const long page = sysconf(_SC_PAGESIZE);
+    if (page <= 0)
+        fail("Unable to determine the system page size.");
+    return (size_t)page;
+#endif
+}
+
+static uint8_t *guarded_tail(size_t page, size_t bytes, void **reservation)
+{
     if (bytes > page)
         fail("Guarded fixture exceeds one page.");
 
+#if defined(_WIN32)
     uint8_t *pages = VirtualAlloc(NULL, page * 2, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
     if (!pages)
         fail("Unable to allocate guard pages.");
     DWORD old_protection;
     if (!VirtualProtect(pages + page, page, PAGE_NOACCESS, &old_protection))
+#else
+    uint8_t *pages = mmap(NULL, page * 2, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    if (pages == MAP_FAILED)
+        fail("Unable to allocate guard pages.");
+    if (mprotect(pages + page, page, PROT_NONE) != 0)
+#endif
         fail("Unable to protect output boundary.");
     *reservation = pages;
     return pages + page - bytes;
+}
+
+static void release_guarded_tail(void *reservation, size_t page)
+{
+#if defined(_WIN32)
+    (void)page;
+    if (!VirtualFree(reservation, 0, MEM_RELEASE))
+#else
+    if (munmap(reservation, page * 2) != 0)
+#endif
+        fail("Unable to release guard pages.");
 }
 
 static bool guard_bounds(void)
@@ -188,14 +228,15 @@ static bool guard_bounds(void)
     static const char xml_end[] = "\xc3\xa9\xf0\x9f\x90\x88\"/></MPD>";
     static const char hls_start[] = "#EXTM3U\n#EXTINF:4,\n";
     static const char hls_end[] = "\xc3\xa9\xf0\x9f\x90\x88.m4s";
+    const size_t page = guard_page_size();
     bool ok = true;
 
     for (int32_t padding = 0; padding <= 32; ++padding) {
         const size_t xml_size = sizeof(xml_start) - 1 + (size_t)padding + sizeof(xml_end) - 1;
         const size_t hls_size = sizeof(hls_start) - 1 + (size_t)padding + sizeof(hls_end) - 1;
         void *xml_pages, *hls_pages, *token_pages, *event_pages;
-        uint8_t *xml = guarded_tail(xml_size, &xml_pages);
-        uint8_t *hls = guarded_tail(hls_size, &hls_pages);
+        uint8_t *xml = guarded_tail(page, xml_size, &xml_pages);
+        uint8_t *hls = guarded_tail(page, hls_size, &hls_pages);
 
         memcpy(xml, xml_start, sizeof(xml_start) - 1);
         memset(xml + sizeof(xml_start) - 1, 'a', (size_t)padding);
@@ -203,17 +244,17 @@ static bool guard_bounds(void)
         memcpy(hls, hls_start, sizeof(hls_start) - 1);
         memset(hls + sizeof(hls_start) - 1, 'a', (size_t)padding);
         memcpy(hls + sizeof(hls_start) - 1 + padding, hls_end, sizeof(hls_end) - 1);
-        mpd_xml_token *tokens = (mpd_xml_token *)guarded_tail(4 * sizeof(*tokens), &token_pages);
-        mpd_hls_event *events = (mpd_hls_event *)guarded_tail(3 * sizeof(*events), &event_pages);
+        mpd_xml_token *tokens = (mpd_xml_token *)guarded_tail(page, 4 * sizeof(*tokens), &token_pages);
+        mpd_hls_event *events = (mpd_hls_event *)guarded_tail(page, 3 * sizeof(*events), &event_pages);
         int32_t exact_xml = api.dash_scan(xml, (int32_t)xml_size, tokens, 4, 0, NULL);
         int32_t short_xml = api.dash_scan(xml, (int32_t)xml_size, tokens + 1, 3, 0, NULL);
         int32_t exact_hls = (int32_t)(uint32_t)api.hls_scan(hls, (int32_t)hls_size, 0, events, 3, 0, NULL);
         int32_t short_hls = (int32_t)(uint32_t)api.hls_scan(hls, (int32_t)hls_size, 0, events + 1, 2, 0, NULL);
         ok = exact_xml == 4 && short_xml == -2 && exact_hls == 3 && short_hls == -2 && ok;
-        VirtualFree(xml_pages, 0, MEM_RELEASE);
-        VirtualFree(hls_pages, 0, MEM_RELEASE);
-        VirtualFree(token_pages, 0, MEM_RELEASE);
-        VirtualFree(event_pages, 0, MEM_RELEASE);
+        release_guarded_tail(xml_pages, page);
+        release_guarded_tail(hls_pages, page);
+        release_guarded_tail(token_pages, page);
+        release_guarded_tail(event_pages, page);
     }
     printf("guard,synthetic/padded-buffer-ends,%d,%d\n", 33, ok);
     return ok;
@@ -1183,18 +1224,19 @@ static bool dash_names(void)
 
 #include "dash-completeness.h"
 
-int wmain(int argc, wchar_t **argv)
+int test_main(int argc, test_path_char **argv)
 {
-    if (argc == 4 && (!wcscmp(argv[3], L"--dash-completeness") || !wcscmp(argv[3], L"--dash-declared"))) {
+    if (argc == 4 && (!test_path_compare(argv[3], TEST_PATH("--dash-completeness")) ||
+        !test_path_compare(argv[3], TEST_PATH("--dash-declared")))) {
         load_api(argv[1]);
-        return completeness_corpus(argv[2], !wcscmp(argv[3], L"--dash-completeness"));
+        return completeness_corpus(argv[2], !test_path_compare(argv[3], TEST_PATH("--dash-completeness")));
     }
     if (argc != 3) {
-        fprintf(stderr, "Syntax: utf8-corpus candidate.dll corpus-list.txt [--dash-completeness|--dash-declared]\n");
+        fprintf(stderr, "Syntax: utf8-corpus candidate-library corpus-list.txt [--dash-completeness|--dash-declared]\n");
         return EXIT_FAILURE;
     }
     load_api(argv[1]);
-    FILE *manifest = _wfopen(argv[2], L"rb");
+    FILE *manifest = test_path_open(argv[2], TEST_PATH("rb"));
     if (!manifest)
         fail("Cannot open the fixture list.");
     puts("document,fixture,format,input_bytes,projected,passed");

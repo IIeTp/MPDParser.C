@@ -1,5 +1,5 @@
 #define WIN32_LEAN_AND_MEAN
-#include <windows.h>
+#include "native-test-platform.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -112,9 +112,9 @@ static int check_default_namespace(void)
     return 0;
 }
 
-static int read_bytes(const wchar_t *path, uint8_t *buffer, size_t capacity)
+static int read_bytes(const test_path_char *path, uint8_t *buffer, size_t capacity)
 {
-    FILE *file = _wfopen(path, L"rb");
+    FILE *file = test_path_open(path, TEST_PATH("rb"));
     if (!file)
         return -1;
     size_t bytes = fread(buffer, 1, capacity, file);
@@ -131,7 +131,7 @@ static int url_is(const uint8_t *urls, mpd_dash_location location, const char *f
         memcmp(urls + location.offset + sizeof(base) - 1, file, strlen(file)) == 0;
 }
 
-static int check_reference(const wchar_t *path, const wchar_t *remote, const wchar_t *output)
+static int check_reference(const test_path_char *path, const test_path_char *remote, const test_path_char *output)
 {
     static uint8_t input[8192], fragment[4096], urls[16384], temporary[4096];
     static mpd_dash_plan_segment segments[128];
@@ -176,23 +176,23 @@ static int check_reference(const wchar_t *path, const wchar_t *remote, const wch
             CHECK(segments[j].number == j + 1 && url_is(urls, segments[j].resource, name));
         }
     }
-    FILE *resolved = _wfopen(output, L"wb");
+    FILE *resolved = test_path_open(output, TEST_PATH("wb"));
     CHECK(resolved != NULL);
     size_t written = fwrite(merged, 1, (size_t)bytes, resolved);
     CHECK(fclose(resolved) == 0 && written == (size_t)bytes);
     return 0;
 }
 
-int wmain(int argc, wchar_t **argv)
+int test_main(int argc, test_path_char **argv)
 {
     if (argc != 2 && argc != 5)
         return 2;
-    HMODULE library = LoadLibraryW(argv[1]);
+    test_library library = test_library_open(argv[1]);
     CHECK(library != NULL);
-    read_snapshot = (typeof(read_snapshot))GetProcAddress(library, "mpd_dash_read_snapshot_utf8");
-    next_link = (typeof(next_link))GetProcAddress(library, "mpd_dash_next_xlink_utf8");
-    replace = (typeof(replace))GetProcAddress(library, "mpd_dash_replace_period_xlink_utf8");
-    plan_track = (typeof(plan_track))GetProcAddress(library, "mpd_dash_plan_snapshot_track_with_list_utf8");
+    read_snapshot = (typeof(read_snapshot))test_library_symbol(library, "mpd_dash_read_snapshot_utf8");
+    next_link = (typeof(next_link))test_library_symbol(library, "mpd_dash_next_xlink_utf8");
+    replace = (typeof(replace))test_library_symbol(library, "mpd_dash_replace_period_xlink_utf8");
+    plan_track = (typeof(plan_track))test_library_symbol(library, "mpd_dash_plan_snapshot_track_with_list_utf8");
     CHECK(read_snapshot && next_link && replace && plan_track);
     CHECK(check_small() == 0);
     CHECK(check_default_namespace() == 0);

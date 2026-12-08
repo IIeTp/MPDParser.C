@@ -2,7 +2,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <windows.h>
+#include "native-test-platform.h"
 
 #include "mpd-hls-compact.h"
 
@@ -365,17 +365,17 @@ static bool delta_case(const media_api *api, duration_pattern pattern, bool init
     return ok;
 }
 
-int wmain(int argc, wchar_t **argv)
+int test_main(int argc, test_path_char **argv)
 {
-    HMODULE library = argc == 2 ? LoadLibraryW(argv[1]) : NULL;
+    test_library library = argc == 2 ? test_library_open(argv[1]) : NULL;
     if (!library)
         return 2;
     const media_api api = {
-        .measure = (typeof(api.measure))GetProcAddress(library, "mpd_hls_measure_media_storage_utf8"),
-        .measure_packed = (typeof(api.measure_packed))GetProcAddress(library, "mpd_hls_measure_packed_media_utf8"),
-        .read = (typeof(api.read))GetProcAddress(library, "mpd_hls_read_compact_media_utf8"),
-        .read_packed = (typeof(api.read_packed))GetProcAddress(library, "mpd_hls_read_packed_media_utf8"),
-        .row = (typeof(api.row))GetProcAddress(library, "mpd_hls_write_compact_media_row_utf8")
+        .measure = (typeof(api.measure))test_library_symbol(library, "mpd_hls_measure_media_storage_utf8"),
+        .measure_packed = (typeof(api.measure_packed))test_library_symbol(library, "mpd_hls_measure_packed_media_utf8"),
+        .read = (typeof(api.read))test_library_symbol(library, "mpd_hls_read_compact_media_utf8"),
+        .read_packed = (typeof(api.read_packed))test_library_symbol(library, "mpd_hls_read_packed_media_utf8"),
+        .row = (typeof(api.row))test_library_symbol(library, "mpd_hls_write_compact_media_row_utf8")
     };
     if (!api.measure || !api.measure_packed || !api.read || !api.read_packed || !api.row)
         return 2;
@@ -401,7 +401,7 @@ int wmain(int argc, wchar_t **argv)
             !delta_case(&api, decimal_shuffle, packed != 0))
             return EXIT_FAILURE;
     }
-    FreeLibrary(library);
+    test_library_close(library);
     puts("HLS exact duration compression and retained history passed.");
     return 0;
 }

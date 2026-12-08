@@ -1,7 +1,9 @@
 #ifndef MPD_HLS_H
 #define MPD_HLS_H
 
+#if defined(__SSE2__)
 #include <emmintrin.h>
+#endif
 #include <stddef.h>
 #include <stdint.h>
 

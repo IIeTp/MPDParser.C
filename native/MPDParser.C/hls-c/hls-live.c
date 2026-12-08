@@ -701,6 +701,7 @@ static bool sum_retained_decimal(const hls_duration_reader *durations, int32_t f
     const int64_t base = (int64_t)hls_duration_load(durations->payload, 0);
     const double divisor = (double)(int64_t)hls_duration_decimal_scale(encoding);
     const uint8_t *cells = durations->payload + hls_duration_word_bytes + (size_t)first * sizeof(uint16_t);
+#if defined(__SSE2__)
     const __m128d scale = _mm_set1_pd(divisor), origin = _mm_set1_pd((double)base);
     __m128d accumulator = _mm_set_sd(*total);
     for (; count >= 4; count -= 4, cells += 4 * sizeof(uint16_t)) {
@@ -715,6 +716,9 @@ static bool sum_retained_decimal(const hls_duration_reader *durations, int32_t f
         accumulator = _mm_add_sd(accumulator, _mm_unpackhi_pd(second_pair, second_pair));
     }
     double sum = _mm_cvtsd_f64(accumulator);
+#else
+    double sum = *total;
+#endif
     for (int32_t i = 0; i < count; ++i)
         sum += hls_duration_decimal_value(cells, (uint32_t)i, base, divisor);
     *total = sum;

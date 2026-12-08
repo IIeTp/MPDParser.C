@@ -1,22 +1,22 @@
 #define WIN32_LEAN_AND_MEAN
-#include <windows.h>
+#include "native-test-platform.h"
 #include <stdio.h>
 
 #include "mpdparser.h"
 
-int wmain(int argc, wchar_t **argv)
+int test_main(int argc, test_path_char **argv)
 {
     if (argc != 2)
         return 2;
-    HMODULE library = LoadLibraryW(argv[1]);
+    test_library library = test_library_open(argv[1]);
     if (!library)
         return 2;
     const typeof(&mpd_dash_read_snapshot_utf8) read =
-        (typeof(read))GetProcAddress(library, "mpd_dash_read_snapshot_utf8");
+        (typeof(read))test_library_symbol(library, "mpd_dash_read_snapshot_utf8");
     const typeof(&mpd_dash_track_metadata_utf8) metadata =
-        (typeof(metadata))GetProcAddress(library, "mpd_dash_track_metadata_utf8");
+        (typeof(metadata))test_library_symbol(library, "mpd_dash_track_metadata_utf8");
     const typeof(&mpd_dash_track_metadata_cached_utf8) cached =
-        (typeof(cached))GetProcAddress(library, "mpd_dash_track_metadata_cached_utf8");
+        (typeof(cached))test_library_symbol(library, "mpd_dash_track_metadata_cached_utf8");
     static const uint8_t input[] =
         "<MPD><Period><AdaptationSet width='960' height='540'>"
         "<Representation id='inherited'/><Representation id='override' width='640'/>"
@@ -48,7 +48,7 @@ int wmain(int argc, wchar_t **argv)
         if (!ok)
             fprintf(stderr, "Track %d lost declared dimensions: expected %d x %d.\n", i, widths[i], heights[i]);
     }
-    FreeLibrary(library);
+    test_library_close(library);
     if (ok)
         puts("DASH inherited, direct and absent dimensions agree in both metadata readers.");
     return ok ? 0 : 1;

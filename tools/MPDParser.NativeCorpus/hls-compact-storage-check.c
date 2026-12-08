@@ -1,15 +1,15 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <windows.h>
+#include "native-test-platform.h"
 #include "mpd-hls-compact.h"
 #include "mpd-hls-resolved.h"
 
-static bool range_parsing_check(HMODULE library)
+static bool range_parsing_check(test_library library)
 {
     enum { valid = 1, explicit_offset = 2 };
     typeof(&mpd_parse_hls_byte_range_utf8) parse =
-        (typeof(parse))GetProcAddress(library, "mpd_parse_hls_byte_range_utf8");
+        (typeof(parse))test_library_symbol(library, "mpd_parse_hls_byte_range_utf8");
     if (!parse)
         return false;
     static const struct {
@@ -442,23 +442,23 @@ static bool changing_part_period(const media_test_api *api)
         row.sequence == 4 && row.part_index == 2 && (row.flags & MPD_HLS_LIVE_SUPERSEDED);
 }
 
-int wmain(int argc, wchar_t **argv)
+int test_main(int argc, test_path_char **argv)
 {
     if (argc != 2)
         return 2;
-    HMODULE library = LoadLibraryW(argv[1]);
+    test_library library = test_library_open(argv[1]);
     if (!library)
         return 2;
     typeof(&mpd_hls_measure_media_storage_utf8) measure =
-        (typeof(measure))GetProcAddress(library, "mpd_hls_measure_media_storage_utf8");
+        (typeof(measure))test_library_symbol(library, "mpd_hls_measure_media_storage_utf8");
     typeof(&mpd_hls_read_compact_media_utf8) read =
-        (typeof(read))GetProcAddress(library, "mpd_hls_read_compact_media_utf8");
+        (typeof(read))test_library_symbol(library, "mpd_hls_read_compact_media_utf8");
     typeof(&mpd_hls_write_compact_media_row_utf8) write_row =
-        (typeof(write_row))GetProcAddress(library, "mpd_hls_write_compact_media_row_utf8");
+        (typeof(write_row))test_library_symbol(library, "mpd_hls_write_compact_media_row_utf8");
     typeof(&mpd_hls_measure_packed_media_utf8) measure_packed =
-        (typeof(measure_packed))GetProcAddress(library, "mpd_hls_measure_packed_media_utf8");
+        (typeof(measure_packed))test_library_symbol(library, "mpd_hls_measure_packed_media_utf8");
     typeof(&mpd_hls_read_packed_media_utf8) read_packed =
-        (typeof(read_packed))GetProcAddress(library, "mpd_hls_read_packed_media_utf8");
+        (typeof(read_packed))test_library_symbol(library, "mpd_hls_read_packed_media_utf8");
     if (!measure || !read || !write_row || !measure_packed || !read_packed) {
         fputs("Exact media storage API unavailable.\n", stderr);
         return 1;

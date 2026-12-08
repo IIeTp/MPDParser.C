@@ -2,6 +2,7 @@
 
 #include "mpd-utf8.h"
 
+#if defined(_WIN32)
 void *memcpy(void *restrict destination, const void *restrict source, size_t count)
 {
     unsigned char *write = destination;
@@ -18,6 +19,7 @@ void *memset(void *destination, int value, size_t count)
         write[i] = (unsigned char)value;
     return destination;
 }
+#endif
 
 int32_t mpd_validate_utf8(const uint8_t *source, int32_t length)
 {
