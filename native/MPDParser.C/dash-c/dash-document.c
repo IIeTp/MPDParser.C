@@ -111,7 +111,11 @@ static int32_t read_document(const uint8_t *source, int32_t length, int32_t max_
             if (nesting < 0)
                 return nesting;
         }
-        return status == -2 ? MPD_DASH_DUPLICATE_ATTRIBUTE : status == -3 ? MPD_DASH_CAPACITY : MPD_DASH_INVALID;
+        if (status == -3) {
+            result->token_count = count;
+            return MPD_DASH_CAPACITY;
+        }
+        return status == -2 ? MPD_DASH_DUPLICATE_ATTRIBUTE : MPD_DASH_INVALID;
     }
 
     int32_t root = 0;
@@ -127,6 +131,7 @@ static int32_t read_document(const uint8_t *source, int32_t length, int32_t max_
         return tracks == -2 || tracks == -3 ? MPD_DASH_ITEM_LIMIT : MPD_DASH_INVALID;
 
     if (tracks > workspace->track_capacity) {
+        result->token_count = count;
         result->track_count = tracks;
         return MPD_DASH_CAPACITY;
     }

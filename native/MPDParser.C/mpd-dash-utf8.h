@@ -185,7 +185,11 @@ typedef struct {
 } mpd_dash_document;
 
 // The document borrows source or workspace->clean. Token and name slots have the same capacity.
-// On a short track array, track_count reports the required capacity. Other failures leave result empty.
+// Supply a nonempty scope array sized independently for active element scopes
+// and namespace declarations. Insufficient scope space returns MPD_DASH_CAPACITY.
+// On MPD_DASH_CAPACITY, token_count is set if lexing completed. A short track
+// array also sets track_count to the required capacity. Other result fields
+// are zero on failure.
 int32_t mpd_dash_read_utf8(const uint8_t *source, int32_t length, int32_t max_items,
                          const mpd_dash_workspace *workspace, mpd_dash_document *result);
 

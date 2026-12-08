@@ -157,20 +157,20 @@ def write_release_reports(inputs, output, fixtures, memory_reports):
         "or HLS compact media reader with pre-sized, reused buffers. File I/O, sizing, allocation, output validation, "
         "and lazy row and URL reconstruction are outside the measured interval.",
         f"Median and range are per-parse values from {TIMING_SAMPLES} warm batches targeting 10 ms each on the same runner.",
-        "Parse heap counts the input buffer and reusable caller workspace for the measured reader. "
-        "Verification peak counts live requested payload bytes for the input and corpus verification workspaces. "
-        "Both exclude stack, allocator overhead, and runtime memory.",
+        "Parser workspace counts the reusable caller buffers for the measured reader. Add the input column for total "
+        "retained heap in the timed pass. Verification peak includes the source and all live verification workspaces, "
+        "including alternate representations compared by the corpus. Both exclude stack, allocator overhead, and runtime memory.",
         "",
-        "| Fixture | Format | Input (B) | Median (µs) | Min–max (µs) | Parse heap (KiB) | Verification peak (KiB) |",
+        "| Fixture | Format | Input (B) | Median (µs) | Min–max (µs) | Parser workspace (KiB) | Verification peak (KiB) |",
         "| --- | --- | ---: | ---: | ---: | ---: | ---: |",
     ]
     for row in linux:
         name = row["fixture"].replace("|", r"\|")
         median, minimum, maximum = (float(row[key]) / 1000 for key in ("median_ns", "min_ns", "max_ns"))
-        parse_heap = (int(row["parse_source_bytes"]) + int(row["parse_workspace_bytes"])) / 1024
+        workspace = int(row["parse_workspace_bytes"]) / 1024
         verification_peak = int(row["peak_tracked_heap_bytes"]) / 1024
         notes.append(f"| `{name}` | {row['format']} | {int(row['input_bytes']):,} | {median:.3f} | "
-                     f"{minimum:.3f}–{maximum:.3f} | {parse_heap:,.3f} | {verification_peak:,.3f} |")
+                     f"{minimum:.3f}–{maximum:.3f} | {workspace:,.3f} | {verification_peak:,.3f} |")
     (output / "release-linux-x64.md").write_text("\n".join(notes) + "\n", encoding="utf-8")
 
 

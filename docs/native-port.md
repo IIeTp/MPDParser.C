@@ -16,7 +16,11 @@ The plan workspace reserves five equal byte spans in its scratch buffer. Provide
 
 The direct document reader still exposes XML tokens and track selections. If a valid UTF-8 MPD includes removable XML controls, supply a clean buffer with the original input length as an upper bound. The resulting document view identifies that buffer. XML declarations and a single prolog DOCTYPE are validated. Entity references use XML predefined entities and scalar character references.
 
+Size the token and resolved-name arrays together. Size tracks and namespace scope independently. With a prepared input or clean buffer, `mpd_dash_read_utf8` reports `token_count` after successful lexing, including when namespace scope or track capacity is too small. On capacity failure, a positive `track_count` gives the required track capacity. A positive token count with a zero track count identifies exhausted namespace scope. After a successful snapshot, the nesting and namespace scope arrays are reusable scratch. The snapshot borrows the input, tokens, resolved names and tracks.
+
 ### Lower-memory ready plans
+
+Use `mpd_dash_read_sparse_snapshot_utf8` for plan consumers that can use coalesced timeline and list declarations. This reduces XML record storage for eligible runs while the snapshot continues to borrow the original UTF-8 source. A complete lexical view uses `mpd_dash_read_snapshot_utf8`.
 
 For a supported static UTF-8 manifest, `mpd_dash_stream_compact_utf8` can merge adjacent explicit timeline rows into a smaller MPD. Use the same declaration limit as planning. A positive return gives the new source length. Keep those bytes alive when using the resulting snapshot. A zero return selects the original input. Use the original snapshot path when the consumer needs offsets into the original XML.
 

@@ -10,12 +10,17 @@ on:
       release_version:
         description: Stable package version and performance report (leave blank for regular CI)
         type: string
+      measure_performance:
+        description: Measure the corpus without selecting a stable package version
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 env:
   RELEASE_VERSION: ${{ inputs.release_version }}
+  MEASURE_PERFORMANCE: ${{ inputs.measure_performance == true || inputs.release_version != '' }}
   PACKAGE_VERSION: ${{ inputs.release_version || format('0.0.1-ci.{0}', github.run_number) }}
 
 defaults:
@@ -99,11 +104,11 @@ jobs:
         run: |
           $work = Join-Path $env:RUNNER_TEMP 'mpdparser-c-corpus'
           $performance = @{}
-          if ($env:RELEASE_VERSION) { $performance.SpeedCsv = Join-Path $work 'speed.csv' }
+          if ($env:MEASURE_PERFORMANCE -eq 'true') { $performance.SpeedCsv = Join-Path $work 'speed.csv' }
           ./tools/MPDParser.NativeCorpus/Invoke-Utf8Corpus.ps1 -Compiler $env:NATIVE_COMPILER -WorkDirectory $work -Candidate $env:NATIVE_LIBRARY -MemoryCsv (Join-Path $work 'memory.csv') -ProcessMemoryCsv (Join-Path $work 'process-memory.csv') @performance
 
       - name: Record benchmark runner
-        if: github.event_name == 'workflow_dispatch' && inputs.release_version != ''
+        if: env.MEASURE_PERFORMANCE == 'true'
         run: |
           $cpu = if ($IsWindows) {
               (Get-CimInstance Win32_Processor -ErrorAction SilentlyContinue | Select-Object -First 1).Name
@@ -166,7 +171,7 @@ jobs:
       - name: Compare all four reports
         run: |
           $report = Join-Path $env:RUNNER_TEMP 'manifest-report'
-          $options = @(if ($env:RELEASE_VERSION) { '--release' })
+          $options = @(if ($env:MEASURE_PERFORMANCE -eq 'true') { '--release' })
           python3 tools/summarize-native-corpus.py "$env:RUNNER_TEMP/corpus-results" $report @options
           if ($LASTEXITCODE -ne 0) { throw 'Corpus report comparison failed.' }
           Get-Content -LiteralPath (Join-Path $report 'summary.md') -Raw >> $env:GITHUB_STEP_SUMMARY

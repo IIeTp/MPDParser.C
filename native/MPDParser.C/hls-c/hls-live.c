@@ -2383,7 +2383,7 @@ typedef struct packed_media_measure packed_media_measure;
 static int32_t measure_packed_meta_url(media_storage_measure *measure, packed_media_measure *packed, mpd_hls_live_text uri);
 
 static int32_t measure_key(media_storage_measure *measure, packed_media_measure *packed, mpd_hls_live_text value,
-    bool new_key)
+    bool new_key, int32_t *key_count)
 {
     mpd_hls_line fields[MPD_HLS_LIVE_KEY_FIELD_COUNT];
     const int32_t status = hls_scan_key_fields(value.bytes, value.length, fields, MPD_HLS_LIVE_KEY_FIELD_COUNT);
@@ -2394,6 +2394,7 @@ static int32_t measure_key(media_storage_measure *measure, packed_media_measure 
         return 0;
     const mpd_hls_live_text uri = slice(value.bytes, fields[MPD_HLS_LIVE_KEY_URI]);
     if (new_key) {
+        ++*key_count;
         const bool resolve_uri = !is_space_text(uri);
         for (int32_t field = 0; field < MPD_HLS_LIVE_KEY_FIELD_COUNT; ++field) {
             if (field == MPD_HLS_LIVE_KEY_URI && resolve_uri)
@@ -2587,12 +2588,11 @@ static inline bool count_media_tag(mpd_hls_live_text *previous, mpd_hls_live_tex
         case MPD_HLS_EVENT_KEY: {
             const bool new_key = count_media_tag(&measure->last_key, value, transient);
             if (new_key) {
-                ++counts->keys;
                 ++measure->timing.epoch;
                 // The same MAP can produce a new record after the active key changes.
                 measure->last_map = (mpd_hls_live_text){0};
             }
-            status = measure_key(measure, packed, value, new_key);
+            status = measure_key(measure, packed, value, new_key, &counts->keys);
             if (status < 0)
                 return status;
             break;

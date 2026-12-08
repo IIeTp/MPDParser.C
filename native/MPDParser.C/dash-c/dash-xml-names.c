@@ -16,7 +16,9 @@ enum {
 
 enum {
     SMALL_ATTRIBUTE_LIMIT = 16,
-    DUPLICATE_ATTRIBUTE = -2
+    DUPLICATE_ATTRIBUTE = -2,
+    NAMESPACE_CAPACITY = -3,
+    ACTIVE_SCOPE_CAPACITY = -7
 };
 
 typedef struct {
@@ -284,7 +286,7 @@ static int32_t resolve_dash_xml_names(
         }
 
         if (used >= scope_capacity)
-            return -1;
+            return ACTIVE_SCOPE_CAPACITY;
 
         int32_t marker = used++;
         // Keep the inherited default at each element's scope marker. Prefix
@@ -316,9 +318,10 @@ static int32_t resolve_dash_xml_names(
 
             const uint8_t *prefix = source + name.offset;
             if (name_is(prefix, name.length, "xmlns", 5) || ns == 0 ||
-                (name_is(prefix, name.length, "xml", 3) != (ns == NS_XML)) ||
-                used >= scope_capacity)
+                (name_is(prefix, name.length, "xml", 3) != (ns == NS_XML)))
                 return -1;
+            if (used >= scope_capacity)
+                return ACTIVE_SCOPE_CAPACITY;
 
             scope[used].offset = name.offset;
             scope[used].length = name.length;
@@ -500,7 +503,7 @@ static int32_t classify_uri(const uint8_t *text, int32_t length, const mpd_xml_t
              same_uri(value, size, other, first_unknown->length)))
             return NS_COUNT;
         if (capacity == 1)
-            return -3;
+            return NAMESPACE_CAPACITY;
         for (int32_t i = 0; i < capacity; ++i)
             table[i].namespace_id = 0;
         table[(uint32_t)first_unknown->opening_token % (uint32_t)capacity] = *first_unknown;
@@ -523,7 +526,7 @@ static int32_t classify_uri(const uint8_t *text, int32_t length, const mpd_xml_t
         if (++slot == (uint32_t)capacity)
             slot = 0;
     }
-    return -3;
+    return NAMESPACE_CAPACITY;
 }
 
 __attribute__((noinline))
@@ -685,13 +688,16 @@ static inline int32_t resolve_xml_names(const uint8_t *source, int32_t length, c
 int32_t mpd_resolve_dash_xml_names_utf8(const uint8_t *source, int32_t length, const mpd_xml_token *tokens,
     int32_t count, mpd_xml_resolved *output, mpd_xml_binding *scope, int32_t scope_capacity)
 {
-    return resolve_xml_names(source, length, tokens, count, output, scope, scope_capacity, NULL, 0, NULL);
+    const int32_t status = resolve_xml_names(source, length, tokens, count, output, scope, scope_capacity, NULL, 0, NULL);
+    // Keep the standalone name resolver's existing error codes.
+    return status == ACTIVE_SCOPE_CAPACITY ? -1 : status;
 }
 
 int32_t dash_resolve_document_xml_names(const uint8_t *source, int32_t length, const mpd_xml_token *tokens,
     int32_t count, mpd_xml_resolved *output, mpd_xml_binding *scope, int32_t scope_capacity,
     mpd_xml_name *nesting_stack, int32_t max_depth, uint32_t *content_flags)
 {
-    return resolve_xml_names(source, length, tokens, count, output, scope, scope_capacity, nesting_stack, max_depth,
-        content_flags);
+    const int32_t status = resolve_xml_names(source, length, tokens, count, output, scope, scope_capacity,
+        nesting_stack, max_depth, content_flags);
+    return status == ACTIVE_SCOPE_CAPACITY ? NAMESPACE_CAPACITY : status;
 }

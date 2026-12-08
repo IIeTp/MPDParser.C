@@ -568,9 +568,10 @@ static bool expanded_delta(void)
     if (mpd_hls_measure_packed_media_utf8((const uint8_t *)delta, sizeof delta - 1, base, sizeof base - 1,
             &previous, &work, &plan) != 0 || plan.media.history_spans != 1 ||
         plan.media.text_bytes > work.media.byte_capacity || plan.media.rows.declarations > work.media.declaration_capacity ||
-        plan.media.segment_runs != 2 || plan.media.part_runs != 2)
+        plan.media.rows.keys != 1 || plan.media.segment_runs != 2 || plan.media.part_runs != 2)
         return false;
     work.media.byte_capacity = plan.media.text_bytes;
+    work.media.key_capacity = plan.media.rows.keys;
     work.media.declaration_capacity = plan.media.rows.declarations;
     work.history_capacity = plan.media.history_spans;
     work.segments.capacity = plan.media.rows.segments;

@@ -119,22 +119,11 @@ static int32_t speed_dash_snapshot(const corpus_speed_fixture *fixture, const vo
 static void measure_dash_speed(FILE *csv, const corpus_speed_fixture *fixture)
 {
     mpd_xml_name nesting[max_depth];
-    const bool needs_clean = api.find_control(fixture->input, fixture->length) < fixture->length;
-    uint8_t *clean = needs_clean ? array_malloc((size_t)fixture->length, 1) : NULL;
-    int32_t capacity = 64;
-    for (;;) {
-        const mpd_dash_workspace work = dash_buffered_workspace(capacity, nesting, clean, clean ? fixture->length : 0);
-        const int32_t status = speed_dash_snapshot(fixture, &work);
-        if (status == 0)
-            measure_speed(csv, fixture, "dash_snapshot", speed_dash_snapshot, &work);
-        free_dash_buffered_workspace(&work);
-        if (status != MPD_DASH_CAPACITY || capacity > fixture->length || capacity > INT32_MAX / 2) {
-            require_speed_status(fixture, "dash_snapshot", status);
-            break;
-        }
-        capacity *= 2;
-    }
-    release_corpus_heap(clean);
+    mpd_dash_workspace work;
+    const int32_t status = prepare_dash_buffered_workspace(fixture->input, fixture->length, nesting, &work);
+    require_speed_status(fixture, "dash_snapshot sizing", status);
+    measure_speed(csv, fixture, "dash_snapshot", speed_dash_snapshot, &work);
+    free_dash_buffered_workspace(&work);
 }
 
 typedef struct {

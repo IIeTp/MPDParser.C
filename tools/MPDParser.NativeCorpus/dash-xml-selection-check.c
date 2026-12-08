@@ -80,9 +80,54 @@ static void check_alternatives(void)
     assert(mpd_dash_plan_snapshot_track_with_list_utf8(&snapshot, 0, &options, &work, NULL, &plan) == -4);
 }
 
+static void check_workspace_capacity(void)
+{
+    static const uint8_t xml[] = "<MPD xmlns='urn:mpeg:dash:schema:mpd:2011' xmlns:x='urn:other'>"
+        "<Period><AdaptationSet><Representation id='r'/></AdaptationSet></Period></MPD>";
+    enum { length = sizeof xml - 1, token_count = 10, scope_count = 5 };
+    mpd_xml_token tokens[token_count];
+    mpd_xml_resolved names[token_count];
+    mpd_xml_name depth[scope_count];
+    mpd_xml_binding bindings[scope_count];
+    mpd_dash_track track;
+    const mpd_dash_workspace exact = {
+        .tokens = tokens, .names = names, .token_capacity = token_count,
+        .nesting = depth, .max_depth = scope_count, .scope = bindings, .scope_capacity = scope_count,
+        .tracks = &track, .track_capacity = 1
+    };
+    mpd_dash_workspace short_space = exact;
+    --short_space.scope_capacity;
+    mpd_dash_document document;
+    assert(mpd_dash_read_utf8(xml, length, 2, &short_space, &document) == MPD_DASH_CAPACITY);
+    assert(document.token_count == token_count && document.track_count == 0 && !document.source);
+
+    mpd_dash_snapshot snapshot;
+    uint8_t sentinel[sizeof snapshot];
+    memset(sentinel, 0xa5, sizeof sentinel);
+    memcpy(&snapshot, sentinel, sizeof snapshot);
+    assert(mpd_dash_read_snapshot_utf8(xml, length, 2, &short_space, NULL, &snapshot) == MPD_DASH_CAPACITY);
+    assert(memcmp(&snapshot, sentinel, sizeof snapshot) == 0);
+
+    short_space = exact;
+    short_space.track_capacity = 0;
+    assert(mpd_dash_read_utf8(xml, length, 2, &short_space, &document) == MPD_DASH_CAPACITY);
+    assert(document.token_count == token_count && document.track_count == 1 && !document.source);
+    assert(mpd_dash_read_snapshot_utf8(xml, length, 2, &short_space, NULL, &snapshot) == MPD_DASH_CAPACITY);
+    assert(memcmp(&snapshot, sentinel, sizeof snapshot) == 0);
+
+    short_space = exact;
+    --short_space.token_capacity;
+    assert(mpd_dash_read_utf8(xml, length, 2, &short_space, &document) == MPD_DASH_CAPACITY);
+    assert(document.token_count == 0 && document.track_count == 0 && !document.source);
+
+    assert(mpd_dash_read_snapshot_utf8(xml, length, 2, &exact, NULL, &snapshot) == 0);
+    assert(snapshot.document.token_count == token_count && snapshot.document.track_count == 1);
+}
+
 int main(void)
 {
     check_alternatives();
-    puts("DASH XML selection, XLink and mixed-radix BaseURL passed");
+    check_workspace_capacity();
+    puts("DASH XML selection, XLink, mixed-radix BaseURL and workspace capacity passed");
     return 0;
 }
