@@ -5,21 +5,27 @@
 #endif
 
 #include <limits.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #if !defined(_WIN32)
 #include <sys/mman.h>
+#include <sys/resource.h>
 #include <unistd.h>
 #endif
 
 #include "native-test-platform.h"
+#if defined(_WIN32)
+#include <psapi.h>
+#endif
 #include "mpdparser.h"
 #include "mpd_hls.h"
 #include "dash-live-cases.h"
 #include "hls-live-regression.h"
 #include "hls-define-regression.h"
 #include "hls-prefix-regression.h"
+#include "corpus-memory.h"
 
 enum { max_depth = 128 };
 
@@ -65,7 +71,7 @@ static void *array_malloc(size_t count, size_t width)
         return NULL;
     if (count > SIZE_MAX / width)
         fail("Scratch size overflow.");
-    void *result = malloc(count * width);
+    void *result = resize_corpus_heap(NULL, count * width, corpus_work);
     if (!result)
         fail("Scratch allocation failed.");
     return result;
@@ -145,7 +151,9 @@ static FILE *open_fixture(const char *path, int32_t *length)
 static uint8_t *read_file(const char *path, int32_t *length)
 {
     FILE *file = open_fixture(path, length);
-    uint8_t *data = array_malloc((size_t)*length, sizeof(*data));
+    uint8_t *data = resize_corpus_heap(NULL, (size_t)*length, corpus_source);
+    if (!data)
+        fail("Fixture buffer allocation failed.");
     if (fread(data, 1, (size_t)*length, file) != (size_t)*length)
         fail("Cannot load the complete fixture.");
     fclose(file);
@@ -172,7 +180,7 @@ static int32_t read_dash_at(void *context, int32_t offset, uint8_t *output, int3
 static uint8_t *grow_dash_input(void *context, uint8_t *input, int32_t capacity)
 {
     (void)context;
-    return realloc(input, (size_t)capacity);
+    return resize_corpus_heap(input, (size_t)capacity, corpus_source);
 }
 
 static size_t guard_page_size(void)
@@ -352,6 +360,7 @@ static int32_t plan_dash_track(const mpd_dash_snapshot *snapshot, const dash_sou
 static bool check_single_timeline_buffer(const mpd_dash_snapshot *snapshot, const dash_source_plan *source, int32_t track,
     const mpd_dash_plan_options *options, const mpd_dash_plan_workspace *work, const mpd_dash_track_plan *expected)
 {
+    corpus_heap.phase = "dash-timeline-window-comparison";
     mpd_dash_plan_workspace single = *work;
     single.source_runs = NULL;
     single.segment_capacity = expected->segment_count;
@@ -368,8 +377,8 @@ static bool check_single_timeline_buffer(const mpd_dash_snapshot *snapshot, cons
         const mpd_dash_plan_segment *left = single.segments + i, *right = work->segments + i;
         same = equal_dash_segment(left, right);
     }
-    free(single.urls);
-    free(single.segments);
+    release_corpus_heap(single.urls);
+    release_corpus_heap(single.segments);
     return same;
 }
 
@@ -390,6 +399,7 @@ static bool check_list_workspace(const mpd_dash_snapshot *snapshot, const dash_s
     const mpd_dash_plan_options *options, const mpd_dash_plan_workspace *work, const mpd_dash_list_plan_workspace *list,
     const mpd_dash_track_plan *expected)
 {
+    corpus_heap.phase = "dash-list-comparison";
     mpd_dash_plan_workspace compact = *work;
     compact.segment_capacity = expected->segment_count;
     compact.url_capacity = work->url_capacity;
@@ -412,7 +422,7 @@ static bool check_list_workspace(const mpd_dash_snapshot *snapshot, const dash_s
 
     if (same) {
         mpd_dash_list_plan_workspace in_place = {.hash = list->hash, .hash_capacity = list->hash_capacity};
-        free(compact.segments);
+        release_corpus_heap(compact.segments);
         compact.segment_capacity = list->reference_capacity;
         compact.segments = array_malloc((size_t)compact.segment_capacity, sizeof(*compact.segments));
         status = plan_dash_track(snapshot, source, track, options, &compact, &in_place, &actual);
@@ -428,14 +438,15 @@ static bool check_list_workspace(const mpd_dash_snapshot *snapshot, const dash_s
         }
     }
 
-    free(compact.urls);
-    free(compact.segments);
+    release_corpus_heap(compact.urls);
+    release_corpus_heap(compact.segments);
     return same;
 }
 
 static bool check_compact_template(const mpd_dash_snapshot *snapshot, int32_t track,
     const mpd_dash_plan_options *options, const mpd_dash_plan_workspace *work, const mpd_dash_track_plan *expected)
 {
+    corpus_heap.phase = "dash-compact-comparison";
     mpd_dash_compact_workspace packed = {
         .url_end_capacity = expected->segment_count, .run_capacity = work->run_capacity > 0 ? work->run_capacity : 1
     };
@@ -466,9 +477,9 @@ static bool check_compact_template(const mpd_dash_snapshot *snapshot, int32_t tr
         }
     }
 
-    free(target.urls);
-    free(packed.runs);
-    free(packed.url_ends);
+    release_corpus_heap(target.urls);
+    release_corpus_heap(packed.runs);
+    release_corpus_heap(packed.url_ends);
     return same;
 }
 
@@ -484,6 +495,7 @@ static bool equal_recipe_location(mpd_dash_location left, const uint8_t *left_ur
 static bool check_recipe_template(const mpd_dash_snapshot *snapshot, int32_t track,
     const mpd_dash_plan_options *options, const mpd_dash_plan_workspace *work, const mpd_dash_track_plan *expected)
 {
+    corpus_heap.phase = "dash-recipe-comparison";
     mpd_dash_recipe_workspace recipe = {
         .run_capacity = work->run_capacity > 0 ? work->run_capacity : 1, .part_capacity = work->part_capacity
     };
@@ -519,19 +531,20 @@ static bool check_recipe_template(const mpd_dash_snapshot *snapshot, int32_t tra
                     segment.time == reference->time && segment.duration == reference->duration &&
                     equal_recipe_location(segment.resource, url, reference->resource, work->urls);
             }
-            free(url);
+            release_corpus_heap(url);
         }
     }
 
-    free(stored.urls);
-    free(recipe.parts);
-    free(recipe.runs);
+    release_corpus_heap(stored.urls);
+    release_corpus_heap(recipe.parts);
+    release_corpus_heap(recipe.runs);
     return same;
 }
 
 static bool check_dash_ready(const char *path, const mpd_dash_snapshot *snapshot, const dash_source_plan *source,
     uint64_t *segments_out, uint64_t *urls_out)
 {
+    corpus_heap.phase = "dash-plan";
     static const uint8_t base[] = "https://example.test/a/b/manifest.mpd?token=t%2Fx#position";
     const mpd_dash_document *document = &snapshot->document;
     bool clock = strstr(path, "synthetic/dynamic-") != NULL;
@@ -615,6 +628,7 @@ static bool check_dash_ready(const char *path, const mpd_dash_snapshot *snapshot
 
     bool ok = true;
     for (int32_t track = 0; track < document->track_count && ok; ++track) {
+        corpus_heap.phase = "dash-plan";
         mpd_dash_track_plan plan;
         int32_t status;
         do {
@@ -622,13 +636,13 @@ static bool check_dash_ready(const char *path, const mpd_dash_snapshot *snapshot
             if (status != MPD_DASH_CAPACITY || work.url_capacity > INT32_MAX / 2)
                 break;
             if (work.segment_capacity < 131072) {
-                free(work.segments);
+                release_corpus_heap(work.segments);
                 work.segment_capacity *= 2;
                 work.segments = array_malloc((size_t)work.segment_capacity, sizeof(*work.segments));
             } else if (source_span <= 32768) {
                 break;
             }
-            free(work.urls);
+            release_corpus_heap(work.urls);
             work.url_capacity *= 2;
             work.urls = array_malloc((size_t)work.url_capacity, 1);
         } while (true);
@@ -731,14 +745,14 @@ static bool check_dash_ready(const char *path, const mpd_dash_snapshot *snapshot
         }
     }
 
-    free(work.segments);
-    free(work.urls);
-    free(work.scratch);
-    free(work.parts);
-    free(work.source_runs);
-    free(work.runs);
-    free(list.references);
-    free(list.hash);
+    release_corpus_heap(work.segments);
+    release_corpus_heap(work.urls);
+    release_corpus_heap(work.scratch);
+    release_corpus_heap(work.parts);
+    release_corpus_heap(work.source_runs);
+    release_corpus_heap(work.runs);
+    release_corpus_heap(list.references);
+    release_corpus_heap(list.hash);
     return ok;
 }
 
@@ -762,6 +776,7 @@ static bool check_stream_timeline(const char *path, const uint8_t *input, int32_
 
 static bool check_native_dash(const char *path, const uint8_t *bytes, int32_t length, int32_t *projected, uint64_t *segments, uint64_t *urls)
 {
+    corpus_heap.phase = "dash-buffered-snapshot";
     mpd_xml_name nesting[max_depth];
     mpd_dash_document doc;
     int32_t capacity = 64;
@@ -790,22 +805,23 @@ static bool check_native_dash(const char *path, const uint8_t *bytes, int32_t le
         if (status == 0 && strstr(path, "/timeline-32768.mpd") &&
             !check_stream_timeline(path, bytes, length, &work, doc.track_count, *segments, *urls))
             status = MPD_DASH_INVALID;
-        free(work.tokens);
-        free(work.names);
-        free(work.scope);
-        free(work.tracks);
+        release_corpus_heap(work.tokens);
+        release_corpus_heap(work.names);
+        release_corpus_heap(work.scope);
+        release_corpus_heap(work.tracks);
         if (capacity > length || capacity > INT32_MAX / 2)
             break;
         capacity *= 2;
     } while (status == MPD_DASH_CAPACITY);
     *projected = doc.track_count;
-    free(clean);
+    release_corpus_heap(clean);
     return status == 0;
 }
 
 static bool check_native_dash_file(const char *path, FILE *file, int32_t length, int32_t *projected,
     uint64_t *segments, uint64_t *urls)
 {
+    corpus_heap.phase = "dash-source-snapshot";
     dash_file input = {.file = file};
     const mpd_dash_source source = {.read_at = read_dash_at, .context = &input, .length = length};
     const int32_t xml_capacity = length <= MPD_DASH_STREAM_MAX_INPUT ? 0 : 65536;
@@ -840,21 +856,22 @@ static bool check_native_dash_file(const char *path, FILE *file, int32_t length,
                 document->token_count <= capacity && document->track_count <= capacity &&
                 check_dash_ready(path, &snapshot.snapshot, &ready, segments, urls);
             if (ok && strstr(path, "/timeline-32768.mpd")) {
+                corpus_heap.phase = "dash-stream-comparison";
                 uint8_t *original = array_malloc((size_t)length, 1);
                 ok = read_dash_at(&input, 0, original, length) == length &&
                     check_stream_timeline(path, original, length, &parse, *projected, *segments, *urls);
-                free(original);
+                release_corpus_heap(original);
             }
         }
-        free(parse.tokens);
-        free(parse.names);
-        free(parse.scope);
-        free(parse.tracks);
+        release_corpus_heap(parse.tokens);
+        release_corpus_heap(parse.names);
+        release_corpus_heap(parse.scope);
+        release_corpus_heap(parse.tracks);
         if (status != MPD_DASH_CAPACITY)
             break;
         if (storage.buffered && storage.buffered_length == length && storage.stream.xml_capacity < length &&
             api.find_control(storage.stream.input, length) < length) {
-            free(storage.stream.xml);
+            release_corpus_heap(storage.stream.xml);
             storage.stream.xml = array_malloc((size_t)length, 1);
             storage.stream.xml_capacity = length;
             continue;
@@ -864,9 +881,9 @@ static bool check_native_dash_file(const char *path, FILE *file, int32_t length,
         capacity *= 2;
     } while (true);
 
-    free(storage.stream.input);
-    free(storage.stream.xml);
-    free(storage.stream.runs);
+    release_corpus_heap(storage.stream.input);
+    release_corpus_heap(storage.stream.xml);
+    release_corpus_heap(storage.stream.runs);
     return ok;
 }
 
@@ -875,6 +892,7 @@ enum { hls_base_length = sizeof hls_base - 1 };
 
 static bool check_native_master(const uint8_t *bytes, int32_t length, int32_t *projected, uint64_t *url_bytes)
 {
+    corpus_heap.phase = "hls-master";
     mpd_hls_master_storage size;
     if (api.hls_measure_master(bytes, length, hls_base, hls_base_length, &size) != 0)
         return false;
@@ -937,11 +955,11 @@ static bool check_native_master(const uint8_t *bytes, int32_t length, int32_t *p
         *projected = size.tracks;
         *url_bytes = (uint64_t)size.text_bytes;
     }
-    free(expected);
-    free(actual);
-    free(tracks);
-    free(urls.rows);
-    free(urls.bytes);
+    release_corpus_heap(expected);
+    release_corpus_heap(actual);
+    release_corpus_heap(tracks);
+    release_corpus_heap(urls.rows);
+    release_corpus_heap(urls.bytes);
     return ok;
 }
 
@@ -1045,19 +1063,20 @@ static mpd_hls_compact_workspace media_test_workspace(const mpd_hls_media_storag
 
 static void free_media_workspace(mpd_hls_compact_workspace workspace)
 {
-    free(workspace.media.maps);
-    free(workspace.media.keys);
-    free(workspace.media.declarations);
-    free(workspace.media.bytes);
-    free(workspace.segments.urls);
-    free(workspace.segments.runs);
-    free(workspace.parts.urls);
-    free(workspace.parts.runs);
+    release_corpus_heap(workspace.media.maps);
+    release_corpus_heap(workspace.media.keys);
+    release_corpus_heap(workspace.media.declarations);
+    release_corpus_heap(workspace.media.bytes);
+    release_corpus_heap(workspace.segments.urls);
+    release_corpus_heap(workspace.segments.runs);
+    release_corpus_heap(workspace.parts.urls);
+    release_corpus_heap(workspace.parts.runs);
 }
 
 static bool check_native_media(const char *path, const uint8_t *bytes, int32_t length,
     int32_t *projected, uint64_t *segments, uint64_t *url_bytes)
 {
+    corpus_heap.phase = "hls-compact";
     mpd_hls_media_storage storage;
     if (api.hls_measure_media(bytes, length, hls_base, hls_base_length, &storage) != 0)
         return false;
@@ -1075,15 +1094,17 @@ static bool check_native_media(const char *path, const uint8_t *bytes, int32_t l
         mpd_hls_packed_media_storage size;
         const int32_t measured = api.hls_measure_packed(bytes, length, hls_base, hls_base_length, NULL, NULL, &size);
         if (measured == 0) {
+            corpus_heap.phase = "hls-packed-comparison";
             const mpd_hls_compact_workspace packed = media_test_workspace(&size.media);
             mpd_hls_compact_snapshot packed_view;
             const int32_t result = api.hls_packed_media(bytes, length, hls_base, hls_base_length,
                 NULL, &packed, &size, &packed_view);
             const int32_t url_capacity = length + hls_base_length;
+            corpus_heap.phase = "hls-url-comparison";
             uint8_t *url = array_malloc((size_t)url_capacity, 1), *reference = array_malloc((size_t)url_capacity, 1);
             ok = result == 0 && check_compact_snapshot(&view, &packed_view, url, reference, url_capacity);
-            free(reference);
-            free(url);
+            release_corpus_heap(reference);
+            release_corpus_heap(url);
             free_media_workspace(packed);
         } else if (measured != MPD_HLS_MEDIA_UNSUPPORTED) {
             ok = false;
@@ -1111,6 +1132,7 @@ static bool report_native_case(const char *path, bool dash, int32_t length, int3
 {
     printf("document,%s,%s,%d,%d,%llu,%llu,%d\n", path, dash ? "DASH" : "HLS", length, projected,
         (unsigned long long)segments, (unsigned long long)url_bytes, ok);
+    report_fixture_memory(path, dash, length);
     if (!ok)
         fprintf(stderr, "%s standalone document parse failed.\n", path);
     return ok;
@@ -1224,6 +1246,31 @@ static bool dash_names(void)
 
 #include "dash-completeness.h"
 
+static void report_process_memory(const test_path_char *path)
+{
+#if defined(_WIN32)
+    PROCESS_MEMORY_COUNTERS usage = {.cb = sizeof(usage)};
+    if (!K32GetProcessMemoryInfo(GetCurrentProcess(), &usage, sizeof(usage)))
+        fail("Cannot measure peak working set.");
+    const uint64_t peak = usage.PeakWorkingSetSize;
+#else
+    struct rusage usage;
+    if (getrusage(RUSAGE_SELF, &usage) != 0 || usage.ru_maxrss < 0)
+        fail("Cannot measure peak resident set.");
+#if defined(__APPLE__)
+    const uint64_t peak = (uint64_t)usage.ru_maxrss;
+#else
+    const uint64_t peak = (uint64_t)usage.ru_maxrss * UINT64_C(1024);
+#endif
+#endif
+    FILE *csv = test_path_open(path, TEST_PATH("wb"));
+    if (!csv)
+        fail("Cannot open the process memory report.");
+    const int written = fprintf(csv, "peak_process_resident_bytes\n%llu\n", (unsigned long long)peak);
+    if (fclose(csv) != 0 || written < 0)
+        fail("Cannot write the process memory report.");
+}
+
 int test_main(int argc, test_path_char **argv)
 {
     if (argc == 4 && (!test_path_compare(argv[3], TEST_PATH("--dash-completeness")) ||
@@ -1231,15 +1278,25 @@ int test_main(int argc, test_path_char **argv)
         load_api(argv[1]);
         return completeness_corpus(argv[2], !test_path_compare(argv[3], TEST_PATH("--dash-completeness")));
     }
-    if (argc != 3) {
-        fprintf(stderr, "Syntax: utf8-corpus candidate-library corpus-list.txt [--dash-completeness|--dash-declared]\n");
+    const bool measure_process = argc == 7 && !test_path_compare(argv[5], TEST_PATH("--process-memory-csv"));
+    const bool measure_memory = (argc == 5 || measure_process) && !test_path_compare(argv[3], TEST_PATH("--memory-csv"));
+    if (argc != 3 && !measure_memory) {
+        fprintf(stderr, "Syntax: utf8-corpus candidate-library corpus-list.txt "
+            "[--dash-completeness|--dash-declared|--memory-csv path [--process-memory-csv path]]\n");
         return EXIT_FAILURE;
     }
     load_api(argv[1]);
     FILE *manifest = test_path_open(argv[2], TEST_PATH("rb"));
     if (!manifest)
         fail("Cannot open the fixture list.");
-    puts("document,fixture,format,input_bytes,projected,passed");
+    if (measure_memory) {
+        corpus_heap.csv = test_path_open(argv[4], TEST_PATH("wb"));
+        if (!corpus_heap.csv)
+            fail("Cannot open the fixture memory report.");
+        fputs("fixture,format,input_bytes,peak_tracked_heap_bytes,peak_source_buffer_bytes,"
+            "peak_other_tracked_heap_bytes,heap_growth_calls,peak_phase\n", corpus_heap.csv);
+    }
+    puts("document,fixture,format,input_bytes,projected,segments,url_bytes,passed");
     char path[2048];
     int cases = 0;
     bool equal = true;
@@ -1254,17 +1311,26 @@ int test_main(int argc, test_path_char **argv)
         *separator++ = '\0';
         const size_t name_length = strlen(path);
         const bool dash = name_length > 4 && strcmp(path + name_length - 4, ".mpd") == 0;
+        begin_fixture_memory();
         if (dash && api.dash_source_snapshot) {
             equal = run_native_dash_file(path, separator) && equal;
         } else {
             int32_t bytes = 0;
             const uint8_t *value = read_file(separator, &bytes);
             equal = run_native_case(path, value, bytes, dash) && equal;
-            free((void *)value);
+            release_corpus_heap((void *)value);
         }
+        if (corpus_heap.live[corpus_source] || corpus_heap.live[corpus_work])
+            fail("Fixture left tracked buffers allocated.");
         ++cases;
     }
     fclose(manifest);
+    if (corpus_heap.csv) {
+        const bool write_failed = ferror(corpus_heap.csv) != 0;
+        if (fclose(corpus_heap.csv) != 0 || write_failed)
+            fail("Cannot write the fixture memory report.");
+        corpus_heap.csv = NULL;
+    }
     if (!cases)
         fail("The fixture list is empty.");
     equal = invalid_utf8() && equal;
@@ -1276,6 +1342,8 @@ int test_main(int argc, test_path_char **argv)
     equal = dash_live_cases(api.candidate) && equal;
     equal = mpd_test_hls_live(api.hls_compact_media, api.hls_write_row, api.hls_prefix_write) && equal;
     equal = guard_bounds() && equal;
+    if (measure_process)
+        report_process_memory(argv[6]);
     fprintf(stderr, "%d fixtures checked.\n", cases);
     return equal ? EXIT_SUCCESS : EXIT_FAILURE;
 }

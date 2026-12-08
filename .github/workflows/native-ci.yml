@@ -101,7 +101,21 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Native build failed.' }
 
       - name: Test DASH and HLS manifest corpus
-        run: ./tools/MPDParser.NativeCorpus/Invoke-Utf8Corpus.ps1 -Compiler $env:NATIVE_COMPILER -WorkDirectory "$env:RUNNER_TEMP/mpdparser-c-corpus" -Candidate $env:NATIVE_LIBRARY
+        run: |
+          $work = Join-Path $env:RUNNER_TEMP 'mpdparser-c-corpus'
+          ./tools/MPDParser.NativeCorpus/Invoke-Utf8Corpus.ps1 -Compiler $env:NATIVE_COMPILER -WorkDirectory $work -Candidate $env:NATIVE_LIBRARY -MemoryCsv (Join-Path $work 'memory.csv') -ProcessMemoryCsv (Join-Path $work 'process-memory.csv')
+
+      - name: Upload manifest and memory results
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: report-${{ matrix.rid }}
+          path: |
+            ${{ runner.temp }}/mpdparser-c-corpus/corpus-native.csv
+            ${{ runner.temp }}/mpdparser-c-corpus/memory.csv
+            ${{ runner.temp }}/mpdparser-c-corpus/process-memory.csv
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
 
       - name: Test standalone C23 API contracts
         run: ./tools/MPDParser.NativeCorpus/Invoke-StandaloneChecks.ps1 -Compiler $env:NATIVE_COMPILER -BuildDirectory $env:NATIVE_BUILD -WorkDirectory "$env:RUNNER_TEMP/mpdparser-c-checks"
@@ -114,9 +128,56 @@ jobs:
           retention-days: 7
           overwrite: true
 
+  corpus-report:
+    name: Compare manifest results and memory
+    needs: native
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: 'report-*'
+          path: ${{ runner.temp }}/corpus-results
+      - name: Compare all six reports
+        run: |
+          $report = Join-Path $env:RUNNER_TEMP 'manifest-report'
+          python3 tools/summarize-native-corpus.py "$env:RUNNER_TEMP/corpus-results" $report
+          if ($LASTEXITCODE -ne 0) { throw 'Corpus report comparison failed.' }
+          Get-Content -LiteralPath (Join-Path $report 'summary.md') -Raw >> $env:GITHUB_STEP_SUMMARY
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: manifest-report
+          path: ${{ runner.temp }}/manifest-report/
+          if-no-files-found: error
+          overwrite: true
+
+  static-analysis:
+    name: Clang Static Analyzer and clang-tidy
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Configure C23 compilation database
+        run: cmake -S native/MPDParser.C -B artifacts/analysis -DCMAKE_C_COMPILER=clang-22 -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+      - name: Analyze native source
+        run: python3 tools/native-static-analysis.py --build-dir artifacts/analysis --clang clang-22 --clang-tidy clang-tidy-22
+      - name: Upload analyzer diagnostics
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-static-analysis
+          path: artifacts/analysis/static-analysis.log
+          if-no-files-found: ignore
+          overwrite: true
+
   pack:
     name: Pack NuGet
-    needs: native
+    needs: [native, corpus-report, static-analysis]
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     steps:

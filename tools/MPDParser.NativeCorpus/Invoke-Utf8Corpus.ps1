@@ -9,6 +9,8 @@ param(
     [string] $LlvmBin,
     [string] $Compiler,
     [string] $Csv,
+    [string] $MemoryCsv,
+    [string] $ProcessMemoryCsv,
     [switch] $NoBuild
 )
 
@@ -61,7 +63,7 @@ foreach ($path in $paths) {
 
 function Add-Fixture([string] $Name, [string] $Text, [bool] $Bom = $false) {
     $target = Join-Path $synthetic $Name
-    [IO.File]::WriteAllText($target, $Text, [Text.UTF8Encoding]::new($Bom, $true))
+    [IO.File]::WriteAllText($target, $Text.Replace("`r`n", "`n"), [Text.UTF8Encoding]::new($Bom, $true))
     $entries.Add("synthetic/$Name$tab$target")
 }
 
@@ -127,6 +129,15 @@ $list = Join-Path $work 'fixtures.tsv'
 if ([string]::IsNullOrWhiteSpace($Csv)) {
     $Csv = Join-Path $work "corpus-$($Mode.ToLowerInvariant()).csv"
 }
-& $runner $new $list | Set-Content -LiteralPath $Csv -Encoding utf8
+$arguments = @($new, $list)
+if ($MemoryCsv) {
+    $arguments += '--memory-csv', $MemoryCsv
+    if ($ProcessMemoryCsv) {
+        $arguments += '--process-memory-csv', $ProcessMemoryCsv
+    }
+} elseif ($ProcessMemoryCsv) {
+    throw '-ProcessMemoryCsv requires -MemoryCsv.'
+}
+& $runner @arguments | Set-Content -LiteralPath $Csv -Encoding utf8
 if ($LASTEXITCODE -ne 0) { throw "Native corpus verification failed. See $Csv." }
 Get-Item -LiteralPath $Csv | Select-Object FullName, Length

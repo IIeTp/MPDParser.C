@@ -1,3 +1,4 @@
 # The imported parser fixtures include deliberate line endings and XML control characters.
 tests/fixtures/Manifests/** -text -whitespace
 tests/fixtures/BenchmarkManifests/** -text -whitespace
+tests/fixtures/ProbeData/** -text -whitespace
