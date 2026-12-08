@@ -33,7 +33,10 @@ jobs:
               throw 'LLVM-MinGW archive checksum mismatch.'
           }
           Expand-Archive -LiteralPath $archive -DestinationPath $env:RUNNER_TEMP
-          "LLVM_BIN=$env:RUNNER_TEMP/$distribution/bin" >> $env:GITHUB_ENV
+          $bin = Join-Path $env:RUNNER_TEMP "$distribution/bin"
+          # LLD selects its COFF driver from the executable name.
+          Copy-Item -LiteralPath "$bin/ld.lld.exe" -Destination "$bin/lld-link.exe"
+          "LLVM_BIN=$bin" >> $env:GITHUB_ENV
           "NATIVE_BUILD=$env:RUNNER_TEMP/mpdparser-c-native" >> $env:GITHUB_ENV
 
       - name: Build C23 library
