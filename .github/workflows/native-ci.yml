@@ -1,0 +1,50 @@
+name: Native CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  win64:
+    name: Build and test Win64
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install LLVM-MinGW
+        run: |
+          $release = '20260922'
+          $distribution = "llvm-mingw-$release-ucrt-x86_64"
+          $archive = Join-Path $env:RUNNER_TEMP "$distribution.zip"
+          $url = "https://github.com/mstorsjo/llvm-mingw/releases/download/$release/$distribution.zip"
+          curl.exe --fail --location --retry 3 --silent --show-error --output $archive $url
+          if ($LASTEXITCODE -ne 0) { throw 'LLVM-MinGW download failed.' }
+          $expected = 'e3ad77d117a4bea19a7a3b333341824d79a5a371004a10e25b8504e7b3047666'
+          if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ine $expected) {
+              throw 'LLVM-MinGW archive checksum mismatch.'
+          }
+          Expand-Archive -LiteralPath $archive -DestinationPath $env:RUNNER_TEMP
+          "LLVM_BIN=$env:RUNNER_TEMP/$distribution/bin" >> $env:GITHUB_ENV
+          "NATIVE_BUILD=$env:RUNNER_TEMP/mpdparser-c-native" >> $env:GITHUB_ENV
+
+      - name: Build C23 library
+        run: ./native/MPDParser.C/Build-Native.ps1 -LlvmBin $env:LLVM_BIN -OutputDirectory $env:NATIVE_BUILD
+
+      - name: Test DASH and HLS manifest corpus
+        run: |
+          ./tools/MPDParser.NativeCorpus/Invoke-Utf8Corpus.ps1 -LlvmBin $env:LLVM_BIN `
+            -WorkDirectory "$env:RUNNER_TEMP/mpdparser-c-corpus" -Candidate "$env:NATIVE_BUILD/mpdparser_c.dll"
+
+      - name: Test standalone C23 API contracts
+        run: |
+          ./tools/MPDParser.NativeCorpus/Invoke-StandaloneChecks.ps1 -LlvmBin $env:LLVM_BIN `
+            -BuildDirectory $env:NATIVE_BUILD -WorkDirectory "$env:RUNNER_TEMP/mpdparser-c-checks"
