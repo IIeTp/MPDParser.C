@@ -113,8 +113,8 @@ jobs:
           }
           if (!$cpu) { $cpu = $env:PROCESSOR_IDENTIFIER }
           if (!$cpu) { $cpu = 'Not reported' }
-          $compiler = & $env:NATIVE_COMPILER --version | Select-Object -First 1
-          if ($LASTEXITCODE -ne 0 -or !$compiler) { throw 'Unable to identify benchmark compiler.' }
+          $compiler = @(& $env:NATIVE_COMPILER --version)
+          if ($LASTEXITCODE -ne 0 -or !$compiler.Count) { throw 'Unable to identify benchmark compiler.' }
           [pscustomobject]@{
               runtime = '${{ matrix.rid }}'
               runner_os = $env:RUNNER_OS
@@ -122,7 +122,7 @@ jobs:
               image_os = $env:ImageOS
               image_version = $env:ImageVersion
               cpu = $cpu.Trim()
-              compiler = $compiler.Trim()
+              compiler = $compiler[0].Trim()
           } | Export-Csv -NoTypeInformation -Encoding utf8 -LiteralPath "$env:RUNNER_TEMP/mpdparser-c-corpus/runner.csv"
 
       - name: Upload manifest and performance results
