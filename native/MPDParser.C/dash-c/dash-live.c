@@ -272,7 +272,7 @@ static bool refresh_publish_time(const uint8_t *source, int32_t length, const mp
         previous->input_length != length || old->source != previous->input || old->source_length != length ||
         !root_valid(old, previous->tokens, previous->names) ||
         !work->tokens || !work->names || work->token_capacity < old->token_count || !work->nesting ||
-        !work->scope || work->scope_capacity < old->token_count || work->scope_capacity > INT32_MAX / 2 ||
+        !work->scope || work->scope_capacity <= 0 ||
         old->track_count < 0 || work->track_capacity < old->track_count ||
         (work->track_capacity != 0 && !work->tracks) || (old->track_count != 0 && !previous->tracks) ||
         work->clean_capacity < 0 || (work->clean_capacity != 0 && !work->clean))
@@ -300,6 +300,7 @@ static bool refresh_publish_time(const uint8_t *source, int32_t length, const mp
         mpd_matching_prefix(source + end, old->source + end, (size_t)(length - end)) != (size_t)(length - end))
         return false;
 
+    // The old record offsets still apply. Copy the records without using namespace scratch.
     const size_t token_bytes = (size_t)old->token_count * sizeof(*work->tokens);
     const size_t name_bytes = (size_t)old->token_count * sizeof(*work->names);
     const size_t track_bytes = (size_t)old->track_count * sizeof(*work->tracks);

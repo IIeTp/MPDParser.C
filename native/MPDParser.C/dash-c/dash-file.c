@@ -261,15 +261,12 @@ static const uint8_t *markup_boundary(const uint8_t *text, const uint8_t *end)
 
 // Preserve markup verbatim so name resolution, entity rules and XML
 // diagnostics stay in the document reader. Only locate the boundary here.
-static int32_t copy_markup(projection *p, int mode, int32_t prefix, bool *empty)
+static int32_t copy_markup(projection *p, const uint8_t *text, int32_t available,
+    int mode, int32_t prefix, bool *empty)
 {
     uint8_t quote = 0, prior = 0, second = 0;
     const uint8_t *input = p->work->input;
-    while (p->cursor.position < p->source->length) {
-        const int32_t available = available_input(&p->cursor, p->source, p->work->input, p->work->input_capacity, 1);
-        if (available < 0)
-            return available;
-        const uint8_t *text = input + (p->cursor.position - p->cursor.buffer_offset);
+    for (;;) {
         const int32_t start = prefix < available ? prefix : available;
         const uint8_t *begin = text + start, *end = text + available, *found = NULL;
         prefix -= start;
@@ -320,8 +317,13 @@ static int32_t copy_markup(projection *p, int mode, int32_t prefix, bool *empty)
         if (status < 0)
             return status;
         p->cursor.position += available;
+        if (p->cursor.position == p->source->length)
+            return MPD_DASH_INVALID;
+        available = available_input(&p->cursor, p->source, p->work->input, p->work->input_capacity, 1);
+        if (available < 0)
+            return available;
+        text = input + (p->cursor.position - p->cursor.buffer_offset);
     }
-    return MPD_DASH_INVALID;
 }
 
 static const uint8_t *complete_utf8_prefix(const uint8_t *start, const uint8_t *end)
@@ -690,12 +692,13 @@ static inline bool scan_timeline_repetitions(const uint8_t *row, int32_t bytes, 
     return differs;
 }
 
+enum { timeline_repeat_max_row_bytes = 29, timeline_repeat_max_prefix_bytes = 64 };
+
 static int32_t project_timeline_run(projection *p, const uint8_t *name_prefix, int32_t prefix_bytes)
 {
-    enum { max_local_row_bytes = 29, max_prefix_bytes = 64 };
-    if (prefix_bytes > max_prefix_bytes)
+    if (prefix_bytes > timeline_repeat_max_prefix_bytes)
         return 0;
-    const int32_t max_row_bytes = max_local_row_bytes + prefix_bytes;
+    const int32_t max_row_bytes = timeline_repeat_max_row_bytes + prefix_bytes;
     const mpd_dash_source *source = p->source;
     uint8_t *input = p->work->input;
     const int32_t capacity = p->work->input_capacity;
@@ -744,7 +747,7 @@ static int32_t project_timeline_run(projection *p, const uint8_t *name_prefix, i
         return emit_timeline_run(p, text, bytes, count);
 
     // The following refill can move the input block. Copy the reference row only here.
-    uint8_t row[max_local_row_bytes + max_prefix_bytes];
+    uint8_t row[timeline_repeat_max_row_bytes + timeline_repeat_max_prefix_bytes];
     __builtin_memcpy(row, text, (size_t)bytes);
     while (count < max_count) {
         const int32_t status = skip_space(&p->cursor, source, input, capacity, source->length);
@@ -809,8 +812,12 @@ int32_t dash_project_stream(const mpd_dash_source *source, mpd_dash_stream_works
         }
         if (available < 2)
             return MPD_DASH_INVALID;
+        // The repeat probe only accepts S d= rows. At a block boundary it
+        // still needs its usual refill before inspecting the row.
         if (timeline_depth != 0 && depth == timeline_depth &&
-            text[1] == (timeline_prefix_bytes ? timeline_prefix[0] : 'S')) {
+            text[1] == (timeline_prefix_bytes ? timeline_prefix[0] : 'S') &&
+            (available - timeline_prefix_bytes < timeline_repeat_max_row_bytes ||
+                text[timeline_prefix_bytes + 3] == 'd')) {
             const int32_t projected = project_timeline_run(&p, timeline_prefix, timeline_prefix_bytes);
             if (projected < 0)
                 return projected_result(&p, retained, projected);
@@ -851,7 +858,7 @@ int32_t dash_project_stream(const mpd_dash_source *source, mpd_dash_stream_works
         const bool closing = mode == element && text[1] == '/';
         bool empty = false;
         const int32_t before = p.written;
-        const int32_t status = copy_markup(&p, mode, prefix, &empty);
+        const int32_t status = copy_markup(&p, text, available, mode, prefix, &empty);
         if (status < 0)
             return projected_result(&p, retained, status);
         if (mode == element && closing) {

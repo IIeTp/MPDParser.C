@@ -17,8 +17,6 @@ int32_t hls_compact_append(mpd_hls_compact_rows *rows, const mpd_hls_compact_row
     const mpd_hls_live_segment *row, mpd_hls_live_text prefix)
 {
     const int32_t index = rows->count;
-    if (index >= buffer->capacity)
-        return MPD_HLS_CAPACITY;
     if (!hls_rows_packed(rows)) {
         if (row->url.bytes && !rows->text)
             return MPD_HLS_INVALID;

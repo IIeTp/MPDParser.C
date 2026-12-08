@@ -1301,7 +1301,7 @@ static int32_t append_part(live_state *state, const uint8_t *attrs, const hls_sn
     if (state->sequence_exhausted)
         return MPD_HLS_INVALID;
     int32_t count = state->output.part_count;
-    if (count == INT32_MAX || state->compact->parts.count == state->compact_work->parts.capacity)
+    if (count == INT32_MAX || state->compact->parts.count >= state->compact_work->parts.capacity)
         return MPD_HLS_CAPACITY;
 
     mpd_hls_live_segment part = {
@@ -1350,7 +1350,7 @@ static int32_t append_segment(live_state *state, mpd_hls_live_text uri)
     if (state->sequence_exhausted)
         return MPD_HLS_INVALID;
     int32_t count = state->output.segment_count;
-    if (count == INT32_MAX || state->compact->segments.count == state->compact_work->segments.capacity)
+    if (count == INT32_MAX || state->compact->segments.count >= state->compact_work->segments.capacity)
         return MPD_HLS_CAPACITY;
     if (state->output.duration > DBL_MAX - state->duration)
         return MPD_HLS_INVALID;
@@ -1369,9 +1369,11 @@ static int32_t append_segment(live_state *state, mpd_hls_live_text uri)
         finish_implicit_range(state, &segment, implicit_size, false, count - 1);
     if (state->gap)
         segment.flags |= MPD_HLS_LIVE_GAP;
-    status = supersede_parts(state, segment.map);
-    if (status < 0)
-        return status;
+    if (state->part_start != state->output.part_count) {
+        status = supersede_parts(state, segment.map);
+        if (status < 0)
+            return status;
+    }
 
     status = append_compact_row(state, false, &segment, &state->duration_decimal);
     if (status < 0)

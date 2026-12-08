@@ -4,6 +4,7 @@
 #include "mpd-dash-live.h"
 
 #include <stdio.h>
+#include <string.h>
 #include "native-test-platform.h"
 
 static bool dash_live_cases(test_library candidate)
@@ -69,6 +70,28 @@ static bool dash_live_cases(test_library candidate)
 
     ok = ok && read(bom, (int32_t)sizeof bom, 16, work + 1, &snapshot, &refresh) == MPD_DASH_SNAPSHOT_REUSED &&
         refresh.tokens == snapshot.tokens && refresh.input == snapshot.input;
+
+    uint8_t published[sizeof input], modified[sizeof input];
+    memcpy(published, input, sizeof input);
+    memcpy(modified, input, sizeof input);
+    char *seconds = strstr((char *)published, "45.123456789");
+    char *period = strstr((char *)modified, "duration=\"PT6S\"");
+    if (!seconds || !period)
+        return false;
+    seconds[1] = '6';
+    period[sizeof("duration=\"PT") - 1] = '7';
+    work[1].scope_capacity = 1;
+    const size_t records = (size_t)snapshot.document.token_count;
+    ok = ok && read(published, (int32_t)sizeof published - 1, 16, work + 1, &snapshot, &refresh) == 0 &&
+        refresh.input == published && refresh.document.source == published && refresh.document.token_count == (int32_t)records &&
+        refresh.live.publish_utc_ticks == snapshot.live.publish_utc_ticks + second &&
+        memcmp(refresh.tokens, snapshot.tokens, records * sizeof(*refresh.tokens)) == 0 &&
+        memcmp(refresh.names, snapshot.names, records * sizeof(*refresh.names)) == 0 &&
+        refresh.document.track_count == snapshot.document.track_count &&
+        memcmp(refresh.tracks, snapshot.tracks, (size_t)snapshot.document.track_count * sizeof(*refresh.tracks)) == 0;
+    ok = ok && read(modified, (int32_t)sizeof modified - 1, 16, work + 1, &snapshot, &refresh) == MPD_DASH_CAPACITY &&
+        refresh.input == published && refresh.live.publish_utc_ticks == snapshot.live.publish_utc_ticks + second;
+    work[1].scope_capacity = 32;
     work[1].max_depth = 8;
     ok = ok && read(input, (int32_t)sizeof input - 1, 16, work + 1, &snapshot, &refresh) == 0 &&
         refresh.tokens != snapshot.tokens;

@@ -327,6 +327,16 @@ static bool measured_runs(const media_test_api *api, const uint8_t *input, int32
             work.parts.run_capacity = written_part_runs - 1;
             if (read_runs(api, input, length, &work, packed_plan, &view) != MPD_HLS_CAPACITY || view.media.part_count)
                 return false;
+            work.parts.run_capacity = size.part_runs;
+        }
+        --work.segments.capacity;
+        if (read_runs(api, input, length, &work, packed_plan, &view) != MPD_HLS_CAPACITY || view.media.segment_count)
+            return false;
+        ++work.segments.capacity;
+        if (work.parts.capacity) {
+            --work.parts.capacity;
+            if (read_runs(api, input, length, &work, packed_plan, &view) != MPD_HLS_CAPACITY || view.media.part_count)
+                return false;
         }
     }
     return true;

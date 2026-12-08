@@ -3,6 +3,7 @@
 
 #include "../mpd-hls-compact.h"
 
+// The caller checks the row capacity before resolving URLs or writing a row.
 int32_t hls_compact_append(mpd_hls_compact_rows *rows, const mpd_hls_compact_rows_buffer *buffer,
     const mpd_hls_live_segment *row, mpd_hls_live_text prefix);
 int32_t hls_compact_run_index(const mpd_hls_compact_rows *rows, int32_t ordinal);

@@ -18,6 +18,8 @@ The direct document reader still exposes XML tokens and track selections. If a v
 
 Size the token and resolved-name arrays together. Size tracks and namespace scope independently. With a prepared input or clean buffer, `mpd_dash_read_utf8` reports `token_count` after successful lexing, including when namespace scope or track capacity is too small. On capacity failure, a positive `track_count` gives the required track capacity. A positive token count with a zero track count identifies exhausted namespace scope. After a successful snapshot, the nesting and namespace scope arrays are reusable scratch. The snapshot borrows the input, tokens, resolved names and tracks.
 
+A same-length change limited to a valid `publishTime` can reuse the previous XML records. The refresh still requires enough output space for those records. The namespace scratch can be sized independently of the token count.
+
 ### Lower-memory ready plans
 
 Use `mpd_dash_read_sparse_snapshot_utf8` for plan consumers that can use coalesced timeline and list declarations. This reduces XML record storage for eligible runs while the snapshot continues to borrow the original UTF-8 source. A complete lexical view uses `mpd_dash_read_snapshot_utf8`.
