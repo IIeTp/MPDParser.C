@@ -165,7 +165,12 @@ jobs:
           release=$(find_release)
           if [[ "$release" == null ]]; then
             gh release create "$tag" --draft --target "$SOURCE_COMMIT" --title "$tag" --notes-file release-notes.md
-            release=$(find_release)
+            for _ in {1..10}; do
+              release=$(find_release)
+              [[ "$release" != null ]] && break
+              sleep 2
+            done
+            [[ "$release" != null ]] || { echo "GitHub has not listed the draft $tag yet." >&2; exit 1; }
           fi
 
           draft=$(jq -er '.draft | tostring | select(. == "true" or . == "false")' <<< "$release")
