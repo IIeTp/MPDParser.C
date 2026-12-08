@@ -2,7 +2,14 @@
 
 MPDParser.C provides a C23 library for parsing UTF-8 MPEG-DASH manifests and HLS playlists. The package supplies native binaries for Windows and Linux (glibc) on x64 and ARM64.
 
-Add a `PackageReference` to `MPDParser.C` and use the library name `mpdparser_c` in your P/Invoke declarations. .NET selects the binary for the runtime identifier.
+Register the public GitHub Pages source and install the released package.
+
+```sh
+dotnet nuget add source https://iietp.github.io/MPDParser.C/index.json --name mpdparser-c
+dotnet add package MPDParser.C --version 0.0.1
+```
+
+Use the library name `mpdparser_c` in your P/Invoke declarations. .NET selects the binary for the runtime identifier.
 
 ```csharp
 using System.Runtime.InteropServices;
