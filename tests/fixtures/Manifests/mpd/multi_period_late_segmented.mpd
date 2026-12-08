@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<!-- Multi-period manifest where only the SECOND period has segmented timeline.
+     Used to verify manifest-level HasSegmentedTimeline aggregates all periods. -->
+<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT120S">
+  <Period id="p1" duration="PT60S">
+    <AdaptationSet id="1" mimeType="video/mp4" contentType="video" codecs="avc1.4d401e">
+      <Representation id="v1_p1" bandwidth="1000000" width="1280" height="720">
+        <BaseURL>https://cdn.example.com/p1/v1/</BaseURL>
+        <SegmentBase indexRange="0-1000">
+          <Initialization range="0-500" />
+        </SegmentBase>
+      </Representation>
+    </AdaptationSet>
+  </Period>
+  <Period id="p2" duration="PT60S">
+    <AdaptationSet id="2" mimeType="video/mp4" contentType="video" codecs="avc1.4d401e">
+      <SegmentTemplate timescale="1000" duration="2000" startNumber="1"
+        initialization="init_p2.mp4" media="seg_p2-$Number$.m4s">
+        <SegmentTimeline>
+          <S t="0" d="2000" r="29" />
+        </SegmentTimeline>
+      </SegmentTemplate>
+      <Representation id="v1_p2" bandwidth="2000000" width="1920" height="1080" />
+    </AdaptationSet>
+  </Period>
+</MPD>

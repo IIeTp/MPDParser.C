@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<MPD xmlns="urn:mpeg:dash:schema:mpd:2011"
+     minBufferTime="PT1.5S"
+     mediaPresentationDuration="PT60S"
+     type="static">
+  <Period duration="PT60S">
+    <AdaptationSet contentType="video"
+                   mimeType="video/mp4">
+      <!-- SegmentTemplate with media-only (no initialization attribute) but child Initialization element -->
+      <Representation id="video_child_init"
+                      codecs="avc1.64001f"
+                      bandwidth="2000000"
+                      width="1920"
+                      height="1080">
+        <SegmentTemplate timescale="1000" duration="2000" startNumber="1"
+                         media="seg-$Number$.m4s">
+          <Initialization sourceURL="https://cdn.example.com/init_from_child.mp4"/>
+        </SegmentTemplate>
+      </Representation>
+    </AdaptationSet>
+    <AdaptationSet contentType="audio"
+                   mimeType="audio/mp4"
+                   lang="en">
+      <!-- Media-only template with NO initialization at all (neither attribute nor child element) -->
+      <Representation id="audio_no_init"
+                      codecs="mp4a.40.2"
+                      bandwidth="128000">
+        <SegmentTemplate timescale="1000" duration="4000" startNumber="1"
+                         media="audio_seg-$Number$.m4s"/>
+      </Representation>
+    </AdaptationSet>
+  </Period>
+</MPD>

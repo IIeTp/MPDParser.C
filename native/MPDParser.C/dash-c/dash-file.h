@@ -1,0 +1,71 @@
+#ifndef MPD_DASH_FILE_H
+#define MPD_DASH_FILE_H
+
+#include "../mpd-dash-stream.h"
+#include "../mpd-dash-utf8.h"
+#include "dash-xml-nesting.h"
+
+enum { dash_stream_snapshot_tag = 2u };
+
+int32_t dash_read_projected_xml_snapshot(const uint8_t *source, int32_t length, int32_t max_items,
+    const mpd_dash_workspace *workspace, const dash_xml_projection *projection, mpd_dash_snapshot *result);
+int32_t dash_read_buffered_source_snapshot(const uint8_t *source, int32_t length, int32_t max_items,
+    const mpd_dash_workspace *workspace, bool sparse, bool *characters_valid, mpd_dash_snapshot *result);
+
+typedef struct {
+    int32_t position, buffer_offset, buffered;
+} dash_stream_cursor;
+
+bool mpd_dash_validate_xml_chars(const uint8_t *source, int32_t length);
+
+enum { dash_projected_row_invalid = -1, dash_projected_row_incomplete = -2 };
+
+// Offsets are relative to the row and can be reused only when refill keeps
+// the same bytes. Media and range are row-relative resume offsets.
+// Previous media is the absolute offset of the prior validated value.
+typedef struct {
+    int32_t media, range;
+    int32_t previous_media;
+    bool common_media_prefix;
+    int32_t literal;
+} dash_projected_row_prefix;
+
+enum { dash_replay_literal_pending = -2 };
+enum { dash_replay_record_fields = 7, dash_replay_record_bytes = dash_replay_record_fields * 8 };
+enum { dash_replay_distinct_tails = 1u, dash_replay_common_media_prefix = 2u };
+enum { dash_replay_common_prefix_bytes = 63 * 1024 };
+#define DASH_REPLAY_ATTRIBUTE "mpdReplay"
+
+// Small, optional notes emitted only in a synthetic run placeholder.
+int32_t dash_stream_noted_list_row(dash_stream_cursor *cursor, const mpd_dash_source *source,
+    uint8_t *input, int32_t input_capacity, int32_t run_end, const uint8_t *record,
+    mpd_xml_token *media, mpd_xml_token *range, int32_t *literal_prefix);
+
+int32_t dash_scan_stream_list_row(const uint8_t *source, int32_t end, int32_t position,
+    mpd_xml_token *media, mpd_xml_token *range, dash_projected_row_prefix *scanned);
+int32_t dash_scan_buffered_list_row(const uint8_t *source, int32_t end, int32_t position,
+    const uint8_t *expected_prefix, int32_t prefix_bytes, mpd_xml_token *media, mpd_xml_token *range);
+int32_t dash_buffered_list_prefix(const uint8_t *source, int32_t end, int32_t position);
+
+int32_t dash_scan_projected_list_row(const uint8_t *source, int32_t end, int32_t position,
+    mpd_xml_token *media, mpd_xml_token *range, dash_projected_row_prefix *prefix);
+
+int32_t dash_scan_prefixed_stream_list_row(const uint8_t *source, int32_t end, int32_t position,
+    int32_t name_prefix, mpd_xml_token *media, mpd_xml_token *range,
+    dash_projected_row_prefix *scanned, bool validate);
+
+int32_t dash_project_stream(const mpd_dash_source *source, mpd_dash_stream_workspace *workspace,
+    mpd_dash_grow_input_fn grow_input, void *grow_context, int32_t *run_count, bool *has_timeline,
+    bool *has_repeated_timeline, dash_stream_cursor *retained);
+
+typedef struct {
+    int32_t xml_offset, rows;
+} dash_projected_timeline_run;
+
+// Attribute offsets are relative to the input buffer and valid until the
+// cursor refills it. Position and run_end are absolute source offsets.
+int32_t dash_stream_list_row(dash_stream_cursor *cursor, const mpd_dash_source *source,
+    uint8_t *input, int32_t input_capacity, int32_t run_end, const uint8_t *name_prefix, int32_t prefix_bytes,
+    mpd_xml_token *media, mpd_xml_token *range, int32_t *literal);
+
+#endif

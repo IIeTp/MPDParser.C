@@ -1,0 +1,11 @@
+#EXTM3U
+#EXT-X-VERSION:6
+#EXT-X-TARGETDURATION:6
+#EXT-X-MEDIA-SEQUENCE:1
+#EXTINF:4.0,
+segment1.ts?token=benchmark/path&expires=999#part/one
+#EXTINF:4.0,
+segment2.ts?token=benchmark/path&expires=999#part/one
+#EXTINF:4.0,
+segment3.ts?token=benchmark/path&expires=999#part/one
+#EXT-X-ENDLIST

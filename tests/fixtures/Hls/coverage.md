@@ -1,0 +1,24 @@
+# HLS test provenance
+
+The test inputs and expected results here are based on MPDParser v0.24.1 (`4f5b30d8061e957a22e07c17abb402e972979676`). The original tests are in `tests/MPDParser.Tests/Services` and the matching playlist fixtures are in the upstream `manifests` directory. The test project uses the pinned package's public models and does not define replacements for its tracks, fragments, encryption metadata, byte ranges, or variables.
+
+- `M3u8ParserCharacterizationTests*.cs`, `M3U8AttributeParserTests.cs`, `M3U8CancellationTests.cs`, `M3U8ResolutionParserTests.cs`, `HlsUrlCodecTests*.cs`, `HlsAttributeProjectionTests.cs`, `HlsEncryptionMetadataTests.cs`, `HlsMetadataEnrichmentTests.cs`, `HlsVariableTests.cs`, `HlsVariableTagBoundaryTests.cs`, `HlsRepeatedInputTests.cs`, and `HlsRangedMediaUrlReuseTests.cs` exercise the native HLS parser and its components.
+- `HlsContextTests.cs`, `HlsContextContractTests.cs`, `HlsMasterMetadataPropagationTests.cs`, `HlsPlaylistLoadTests.cs`, and `HlsUnifiedPathTests*.cs` check native HLS models in the original package's typed and wire projections. Fetchers and resource loaders supply fixed in-memory responses. Fixed-parser and selection cases check the original model and projection contracts with synthetic models.
+- `HlsChannelProjectionTests.cs`, `HlsStreamProjectionTests.cs`, `HlsUnifiedContractTests.cs`, and `HlsTrackSelectionModelTests.cs` contain the HLS cases from `ChannelCountParserTests.cs`, `MediaParserStreamTests.cs`, `MediaParserStreamTests.Compatibility.cs`, `MediaParseContractTests.cs`, `MainPathAllocationTests.cs`, and `TrackSelectionTests.cs`. `HlsSelectionTests.cs` retains both parser-backed and model-only cases.
+
+## Upstream checks whose original entry points are unavailable
+
+| Source | Case | Port coverage |
+| --- | --- | --- |
+| `HlsUrlCodecTests.BaseComponents.cs` | `Resolve_CanonicalAbsoluteMediaUrlsDoNotAllocateUriObjects` | This measures identity of a caller-owned string after resolution. The port's URL resolver consumes spans into the playlist and produces an owned string. `Resolve_WarmAbsoluteAuthorityPreservesReferenceSemantics` checks the same URL values without reference identity. |
+| `HlsContextContractTests.cs` | `CustomLegacyParser_AllowsOnlyOrdinaryEmptyContext` | The port has a contextual parser. The original managed legacy-parser adapter and its fallback are outside the native parser entry point. |
+| `HlsLegacyBudgetTests.cs` | `LegacyCustom_RejectsOversizedUtf8BeforeInvokingParser`, `LegacyCustom_AcceptsExactUtf8Budget` | The original byte-limit cases run against the native contextual parser without a legacy adapter invocation counter. |
+| `HlsRangedMediaUrlReuseTests.cs` | `RepeatedSignedMediaSkipsUrlAllocation`, `RepeatedSignedUriPreservesImplicitRangesAcrossMapAndCasingChanges` | Original URLs, byte ranges, sequences, validity and the allocation bound are checked. The internal `HasWarnings` summary is not part of the public `M3U8Manifest`. |
+| `HlsPlaylistLoadTests.cs` | `SharedMediaPreparationDeclinesPotentialCustomUriCallbacks`, `SharedMediaPreparationForConsoleRequiresSuccessfulWarningFreeParse` | The original opportunistic preparation method and its console-logger behavior are specific to the built-in managed parser. Native URI callback behavior is covered by `HlsRangedMediaUrlReuseTests` and `HlsUnifiedPathTests`. |
+| `HlsPlaylistLoadTests.cs` | `SharedMediaPreparationPreservesExpandedMapsAndFragments` | The original input runs through the native parser and is compared to the full pinned parser result. The managed preparation entry point is not called. |
+| `HlsPlaylistLoadTests.cs` | `Typed_MetadataDoesNotRetainHiddenPlaylistFragments` | The original fixture verifies public track metadata without segment addressing. Its allocation delta measures the built-in managed metadata-only path. |
+| `HlsPlaylistLoadTests.cs` | `Typed_LoadedMediaCancellationPrecedesPendingProjectionFailure` | This cancels from a managed parser log message. Native cancellation is covered through the direct master and media readers. |
+| `HlsUnifiedPathTests.cs` | `Parse_MasterWireReusesOnlyOrdinallyMatchingVariantStringsWithinTheRequest` | The wire-only string sharing assertion awaits native wire projection. The original fixture verifies all ordinal string values and model fields through native reading. |
+| `HlsUnifiedPathTests.InlineProjection.cs` | `Typed_InlineProjectionAvoidsAllocatingTheRawFragmentList` (two rows) | The allocation threshold requires the typed fragment observer fast path. Native media reading currently returns a public list of fragments. |
+
+The upstream `tests/MPDParser.Api.Tests/ManifestSessionServiceTests.Hls.cs` and `ManifestSessionServiceTests.HlsContext.cs` cover API sessions. The offline assembly port does not implement those session entry points.

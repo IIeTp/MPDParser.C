@@ -1,0 +1,142 @@
+#ifndef MPD_HLS_COMPACT_H
+#define MPD_HLS_COMPACT_H
+
+#include "mpd-hls-resolved.h"
+
+typedef struct {
+    // Keep the sizing result intact. These fields describe a private encoding.
+    int32_t bytes, values, period;
+} mpd_hls_duration_storage;
+
+typedef struct {
+    mpd_hls_media_capacity rows;
+    int32_t text_bytes, segment_urls, part_urls, history_spans;
+    int32_t segment_runs, part_runs; // Safe capacities for the timing run arrays.
+    // Included in text_bytes. A nonzero plan stores exact durations apart from timing runs.
+    mpd_hls_duration_storage segment_durations, part_durations;
+} mpd_hls_media_storage;
+
+// Measures a full, already expanded media playlist. The text bound uses the
+// compact URL writer's normal order. Allocate runs using segment_runs and
+// part_runs rather than the corresponding row counts. MAP and KEY bounds account for
+// consecutive identical declarations. Use packed sizing for delta history
+// or for on-the-fly variable expansion.
+int32_t mpd_hls_measure_media_storage_utf8(const uint8_t *source, int32_t length,
+    const uint8_t *effective_url, int32_t url_length, mpd_hls_media_storage *result);
+
+
+typedef struct {
+    int32_t first, parts_per_sequence;
+    int64_t sequence, program_date_time, range_step;
+    double duration;
+    mpd_hls_byte_range range;
+    int32_t discontinuity, part_index, map, key;
+    uint32_t flags;
+    int32_t superseded_count; // Number of superseded PARTs at the start of this run.
+} mpd_hls_compact_run;
+
+typedef struct {
+    mpd_hls_line *urls;
+    mpd_hls_compact_run *runs;
+    int32_t capacity, url_capacity, run_capacity;
+} mpd_hls_compact_rows_buffer;
+
+typedef struct {
+    const mpd_hls_line *urls;
+    const mpd_hls_compact_run *runs;
+    const uint8_t *text;
+    mpd_hls_live_text prefix;
+    mpd_hls_line shared_url;
+    int32_t count, run_count, text_length;
+    int32_t duration_offset_plus_one;
+} mpd_hls_compact_rows;
+
+typedef struct {
+    mpd_hls_compact_rows rows;
+    int32_t first, count, output_first;
+    int32_t map_delta, key_delta;
+} mpd_hls_compact_span;
+
+typedef struct {
+    mpd_hls_live_workspace media;
+    mpd_hls_compact_rows_buffer segments, parts;
+    mpd_hls_compact_span *history; // Retained segment spans followed by part spans.
+    int32_t history_capacity;
+    const mpd_hls_variable_options *variables;
+    const mpd_hls_variable_workspace *expansion;
+    uint8_t *line;
+    int32_t line_capacity;
+    const mpd_hls_media_storage *storage; // Supply the sizing result with measured run capacities.
+} mpd_hls_compact_workspace;
+
+typedef struct {
+    mpd_hls_live_snapshot media;
+    mpd_hls_compact_rows segments, parts; // Newly written rows only.
+    const mpd_hls_compact_span *history;
+    int32_t history_count, history_segments, part_history_count, history_parts;
+} mpd_hls_compact_snapshot;
+
+// Reads media directly into caller-owned runs and URL offsets. The live
+// snapshot describes metadata and logical counts. Use the accessor for rows.
+// Pass the sizing result through workspace.storage to use its exact duration plan.
+// Histories share only the referenced row/text buffers. They must stay alive
+// until the last snapshot using a span is released. Old snapshot headers can
+// be released immediately. Media metadata is owned by the new workspace.
+// Run and URL capacities apply only to new rows. Packed sizing reports the
+// number of slots needed for both retained segment and part spans.
+// An optional expansion workspace and line scratch process DEFINE before
+// playback. Expansion uses variable records and query-value bytes. The
+// full expanded buffer and per-reference staging arrays are unused.
+// The source and expansion scratch can be released after a successful read.
+int32_t mpd_hls_read_compact_media_utf8(const uint8_t *source, int32_t length,
+    const uint8_t *effective_url, int32_t url_length, const mpd_hls_compact_snapshot *previous,
+    const mpd_hls_compact_workspace *workspace, mpd_hls_compact_snapshot *result);
+
+enum { MPD_HLS_PACKED_URL_HEADER_BYTES = 1376 };
+
+typedef struct {
+    int32_t bytes, header_bytes;
+    uint8_t header[MPD_HLS_PACKED_URL_HEADER_BYTES];
+} mpd_hls_packed_url_storage;
+
+typedef struct {
+    mpd_hls_media_storage media;
+    mpd_hls_packed_url_storage segments, parts;
+} mpd_hls_packed_media_storage;
+
+// Measures storage for unchanged source, URL, and previous snapshot. Only
+// variable options, replay workspace and line scratch are read from expansion.
+// Rows and text are allocated by the caller after sizing. The URL plan can
+// hold ordinary, shared, or packed URLs per row type. History capacity counts
+// both kinds of retained span. Segment and part capacities count only new rows.
+// Packed URL bytes are stored in the workspace. The source and expansion
+// scratch can be released after a successful read.
+int32_t mpd_hls_measure_packed_media_utf8(const uint8_t *source, int32_t length,
+    const uint8_t *effective_url, int32_t url_length, const mpd_hls_compact_snapshot *previous,
+    const mpd_hls_compact_workspace *expansion, mpd_hls_packed_media_storage *result);
+int32_t mpd_hls_read_packed_media_utf8(const uint8_t *source, int32_t length,
+    const uint8_t *effective_url, int32_t url_length, const mpd_hls_compact_snapshot *previous,
+    const mpd_hls_compact_workspace *workspace, const mpd_hls_packed_media_storage *storage,
+    mpd_hls_compact_snapshot *result);
+
+// Returns the full URL for ordinary or packed rows in caller storage, or its
+// size with output=NULL and capacity=0. Pass row=NULL to read just the URL.
+int32_t mpd_hls_write_compact_media_row_utf8(const mpd_hls_compact_snapshot *snapshot, bool part, int32_t ordinal,
+    mpd_hls_live_segment *row, uint8_t *output, int32_t capacity);
+
+typedef bool (*mpd_hls_compact_row_visitor)(void *context, int32_t ordinal, const mpd_hls_live_segment *row,
+    const uint8_t *url, int32_t url_bytes);
+
+// Visits a contiguous range in output order. Reuses one URL buffer and
+// cached row layout. The row and URL are valid only during the callback.
+// The row is NULL when include_fields is false. With output=NULL and
+// capacity=0, url is NULL and url_bytes gives the required size. When the
+// row is present, row.url follows the point accessor. The callback may
+// return false to stop. Returns the number of callbacks, including the
+// stopping callback, or a negative status. An error may follow earlier callbacks.
+// The snapshot and all referenced buffers must remain unchanged during the visit.
+int32_t mpd_hls_visit_compact_media_rows_utf8(const mpd_hls_compact_snapshot *snapshot, bool part,
+    int32_t first, int32_t count, uint8_t *output, int32_t capacity, bool include_fields,
+    mpd_hls_compact_row_visitor visitor, void *context);
+
+#endif

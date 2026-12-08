@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<!-- Manifest with ContentProtection at BOTH adaptation-set and representation levels.
+     VIDEO-1 has representation-level Widevine DRM.
+     VIDEO-2 inherits adaptation-level Widevine DRM.
+     AUDIO-1 has no protection at either level. -->
+<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT60S">
+  <Period duration="PT60S">
+    <AdaptationSet id="1" mimeType="video/mp4" contentType="video" codecs="avc1.4d401e">
+      <ContentProtection schemeIdUri="urn:uuid:edef8ba9-79d6-4ace-a3c8-27dcd51d21ed" value="Widevine">
+        <pssh xmlns="urn:mpeg:cenc:2013">ADAPTATION_PSSH_BASE64</pssh>
+      </ContentProtection>
+      <SegmentTemplate timescale="1000" duration="2000" startNumber="1"
+        initialization="init.mp4" media="seg-$Number$.m4s" />
+      <Representation id="video_adaptation_only" bandwidth="2000000" width="1920" height="1080" />
+      <Representation id="video_repr_level" bandwidth="1000000" width="1280" height="720">
+        <ContentProtection schemeIdUri="urn:uuid:edef8ba9-79d6-4ace-a3c8-27dcd51d21ed" value="Widevine">
+          <pssh xmlns="urn:mpeg:cenc:2013">REPR_PSSH_BASE64</pssh>
+        </ContentProtection>
+      </Representation>
+    </AdaptationSet>
+    <AdaptationSet id="2" mimeType="audio/mp4" contentType="audio" codecs="mp4a.40.2">
+      <SegmentTemplate timescale="1000" duration="2000" startNumber="1"
+        initialization="audio_init.mp4" media="audio_seg-$Number$.m4s" />
+      <AudioChannelConfiguration schemeIdUri="urn:mpeg:dash:23003:3:audio_channel_configuration:2011" value="2" />
+      <Representation id="audio_no_drm" bandwidth="128000" />
+    </AdaptationSet>
+  </Period>
+</MPD>

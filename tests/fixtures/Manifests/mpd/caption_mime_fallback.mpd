@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<!-- Manifest with various caption/subtitle MIME types for fallback classification testing.
+     Each adaptation set uses a different caption MIME type without explicit contentType. -->
+<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT60S">
+  <Period duration="PT60S">
+    <!-- Standard video adaptation -->
+    <AdaptationSet id="video" mimeType="video/mp4" contentType="video" codecs="avc1.4d401e">
+      <SegmentTemplate timescale="1000" duration="2000" startNumber="1"
+        initialization="init.mp4" media="seg-$Number$.m4s" />
+      <Representation id="v1" bandwidth="1000000" width="1280" height="720" />
+    </AdaptationSet>
+    <!-- Standard audio adaptation -->
+    <AdaptationSet id="audio" mimeType="audio/mp4" contentType="audio" codecs="mp4a.40.2">
+      <SegmentTemplate timescale="1000" duration="2000" startNumber="1"
+        initialization="audio_init.mp4" media="audio_seg-$Number$.m4s" />
+      <AudioChannelConfiguration schemeIdUri="urn:mpeg:dash:23003:3:audio_channel_configuration:2011" value="2" />
+      <Representation id="a1" bandwidth="128000" />
+    </AdaptationSet>
+    <!-- application/x-rawcc caption (binary subtitle, e.g. closed captions) -->
+    <AdaptationSet id="rawcc" mimeType="application/x-rawcc" codecs="c608">
+      <Role schemeIdUri="urn:mpeg:dash:role:2011" value="caption" />
+      <Representation id="rawcc_1" bandwidth="0" />
+    </AdaptationSet>
+    <!-- application/x-subrip caption (SRT) -->
+    <AdaptationSet id="srt" mimeType="application/x-subrip" lang="en">
+      <Role schemeIdUri="urn:mpeg:dash:role:2011" value="subtitle" />
+      <Representation id="srt_1" bandwidth="0" />
+    </AdaptationSet>
+    <!-- application/ttml+xml caption (TTML) -->
+    <AdaptationSet id="ttml" mimeType="application/ttml+xml" lang="fr">
+      <Role schemeIdUri="urn:mpeg:dash:role:2011" value="subtitle" />
+      <Representation id="ttml_1" bandwidth="0" />
+    </AdaptationSet>
+  </Period>
+</MPD>

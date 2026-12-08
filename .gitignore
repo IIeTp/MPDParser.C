@@ -1,0 +1,9 @@
+**/bin/
+**/obj/
+.artifacts/
+artifacts/
+TestResults/
+*.dll
+*.pdb
+*.obj
+*.user

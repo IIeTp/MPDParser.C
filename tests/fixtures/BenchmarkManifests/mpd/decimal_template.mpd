@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<MPD xmlns="urn:mpeg:dash:schema:mpd:2011"
+     mediaPresentationDuration="PT300S"
+     minBufferTime="PT2S"
+     type="static">
+  <Period duration="PT300S">
+    <AdaptationSet contentType="video"
+                   mimeType="video/mp4"
+                   segmentAlignment="true">
+      <Representation id="video_1080"
+                      bandwidth="4500000"
+                      codecs="avc1.640028"
+                      width="1920"
+                      height="1080">
+        <BaseURL>https://benchmarks.example.com/dash/video/</BaseURL>
+        <SegmentTemplate initialization="init.mp4"
+                         media="chunk_$Number%08d$.m4s"
+                         startNumber="1000"
+                         timescale="1">
+          <SegmentTimeline>
+            <S t="0" d="4" r="49" />
+          </SegmentTimeline>
+        </SegmentTemplate>
+      </Representation>
+    </AdaptationSet>
+    <AdaptationSet contentType="audio"
+                   mimeType="audio/mp4"
+                   lang="en">
+      <Representation id="audio_en"
+                      bandwidth="192000"
+                      codecs="mp4a.40.2">
+        <BaseURL>https://benchmarks.example.com/dash/audio/</BaseURL>
+        <SegmentTemplate initialization="init.mp4"
+                         media="chunk_$Number%08d$.m4s"
+                         startNumber="500"
+                         timescale="1"
+                         duration="4" />
+      </Representation>
+    </AdaptationSet>
+  </Period>
+</MPD>

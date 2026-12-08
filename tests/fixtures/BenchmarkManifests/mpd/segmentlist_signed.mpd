@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<MPD xmlns="urn:mpeg:dash:schema:mpd:2011"
+     minBufferTime="PT1.5S"
+     mediaPresentationDuration="PT120S"
+     type="static">
+  <Period duration="PT120S">
+    <AdaptationSet contentType="video"
+                   mimeType="video/mp4"
+                   segmentAlignment="true">
+      <!-- Representation with SegmentList containing SegmentTimeline at representation level -->
+      <Representation id="video_720p"
+                      codecs="avc1.64001f"
+                      bandwidth="2500000"
+                      width="1280"
+                      height="720"
+                      frameRate="25">
+        <SegmentList timescale="90000" startNumber="1">
+          <Initialization sourceURL="https://cdn.example.com/video_720p/init.mp4?token=benchmark&amp;expires=123"/>
+          <SegmentTimeline>
+            <S t="0" d="180000" r="11"/>
+            <S t="2160000" d="90000" r="0"/>
+          </SegmentTimeline>
+          <SegmentURL media="https://cdn.example.com/video_720p/seg1.m4s?token=benchmark&amp;expires=123"/>
+          <SegmentURL media="https://cdn.example.com/video_720p/seg2.m4s?token=benchmark&amp;expires=123"/>
+          <SegmentURL media="https://cdn.example.com/video_720p/seg3.m4s?token=benchmark&amp;expires=123"/>
+          <SegmentURL media="https://cdn.example.com/video_720p/seg4.m4s?token=benchmark&amp;expires=123"/>
+          <SegmentURL media="https://cdn.example.com/video_720p/seg5.m4s?token=benchmark&amp;expires=123"/>
+          <SegmentURL media="https://cdn.example.com/video_720p/seg6.m4s?token=benchmark&amp;expires=123"/>
+          <SegmentURL media="https://cdn.example.com/video_720p/seg7.m4s?token=benchmark&amp;expires=123"/>
+          <SegmentURL media="https://cdn.example.com/video_720p/seg8.m4s?token=benchmark&amp;expires=123"/>
+          <SegmentURL media="https://cdn.example.com/video_720p/seg9.m4s?token=benchmark&amp;expires=123"/>
+          <SegmentURL media="https://cdn.example.com/video_720p/seg10.m4s?token=benchmark&amp;expires=123"/>
+          <SegmentURL media="https://cdn.example.com/video_720p/seg11.m4s?token=benchmark&amp;expires=123"/>
+          <SegmentURL media="https://cdn.example.com/video_720p/seg12.m4s?token=benchmark&amp;expires=123"/>
+          <SegmentURL media="https://cdn.example.com/video_720p/seg13.m4s?token=benchmark&amp;expires=123"/>
+        </SegmentList>
+      </Representation>
+      <!-- Representation with SegmentList having duration/timescale but no timeline -->
+      <Representation id="video_360p"
+                      codecs="avc1.4d401e"
+                      bandwidth="800000"
+                      width="640"
+                      height="360"
+                      frameRate="25">
+        <SegmentList timescale="1000" duration="4000" startNumber="0">
+          <Initialization sourceURL="https://cdn.example.com/video_360p/init.mp4?token=benchmark&amp;expires=123"/>
+          <SegmentURL media="https://cdn.example.com/video_360p/seg0.m4s?token=benchmark&amp;expires=123"/>
+          <SegmentURL media="https://cdn.example.com/video_360p/seg1.m4s?token=benchmark&amp;expires=123"/>
+          <SegmentURL media="https://cdn.example.com/video_360p/seg2.m4s?token=benchmark&amp;expires=123"/>
+          <SegmentURL media="https://cdn.example.com/video_360p/seg3.m4s?token=benchmark&amp;expires=123"/>
+          <SegmentURL media="https://cdn.example.com/video_360p/seg4.m4s?token=benchmark&amp;expires=123"/>
+        </SegmentList>
+      </Representation>
+    </AdaptationSet>
+  </Period>
+</MPD>

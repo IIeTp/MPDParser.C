@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<!-- Manifest with a text/vtt subtitle adaptation that omits the codecs attribute
+     (common for single-file WebVTT subtitles, e.g. Yandex DASH). The codec must be
+     classified from the MIME type / extension when codecs is absent. -->
+<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT60S">
+  <Period duration="PT60S">
+    <AdaptationSet contentType="video" mimeType="video/mp4" segmentAlignment="true" maxWidth="1920" maxHeight="1080">
+      <SegmentTemplate timescale="1000" duration="2000" startNumber="1"
+        initialization="init.mp4" media="seg-$Number$.m4s" />
+      <Representation id="v1" codecs="hvc1.1.6.L120.90" width="1920" height="1080" bandwidth="10071040" />
+    </AdaptationSet>
+    <AdaptationSet contentType="audio" mimeType="audio/mp4" codecs="mp4a.40.2" lang="rus">
+      <SegmentTemplate timescale="1000" duration="2000" startNumber="1"
+        initialization="audio_init.mp4" media="audio_seg-$Number$.m4s" />
+      <Representation id="a1" bandwidth="128000" />
+    </AdaptationSet>
+    <AdaptationSet contentType="text" mimeType="text/vtt" lang="rus" label="Русские">
+      <Role schemeIdUri="urn:mpeg:dash:role:2011" value="subtitle"></Role>
+      <Representation id="sid0" bandwidth="135">
+        <BaseURL>https://media.example.net/subtitles/sub_rus_0_0.vtt</BaseURL>
+      </Representation>
+    </AdaptationSet>
+  </Period>
+</MPD>
