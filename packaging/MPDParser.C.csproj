@@ -4,7 +4,7 @@
     <PackageId>MPDParser.C</PackageId>
     <VersionPrefix>0.1.0</VersionPrefix>
     <Authors>IIeTp</Authors>
-    <Description>Native C23 MPEG-DASH and HLS parser for .NET on Windows, Linux and macOS.</Description>
+    <Description>Native C23 MPEG-DASH and HLS parser for .NET on Windows and Linux.</Description>
     <PackageProjectUrl>https://github.com/IIeTp/MPDParser.C</PackageProjectUrl>
     <RepositoryUrl>https://github.com/IIeTp/MPDParser.C.git</RepositoryUrl>
     <RepositoryType>git</RepositoryType>
@@ -20,7 +20,5 @@
     <None Include="$(NativeAssets)/win-arm64/mpdparser_c.dll" Pack="true" PackagePath="runtimes/win-arm64/native/" />
     <None Include="$(NativeAssets)/linux-x64/libmpdparser_c.so" Pack="true" PackagePath="runtimes/linux-x64/native/" />
     <None Include="$(NativeAssets)/linux-arm64/libmpdparser_c.so" Pack="true" PackagePath="runtimes/linux-arm64/native/" />
-    <None Include="$(NativeAssets)/osx-x64/libmpdparser_c.dylib" Pack="true" PackagePath="runtimes/osx-x64/native/" />
-    <None Include="$(NativeAssets)/osx-arm64/libmpdparser_c.dylib" Pack="true" PackagePath="runtimes/osx-arm64/native/" />
   </ItemGroup>
 </Project>

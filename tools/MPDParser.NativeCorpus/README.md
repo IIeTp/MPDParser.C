@@ -20,4 +20,4 @@ The standalone `*-check.c` sources exercise individual API contracts. Checks dec
 
 Pass `-MemoryCsv` and `-ProcessMemoryCsv` to collect memory measurements alongside `corpus-native.csv`. The per-fixture report counts live requested payload bytes for the input buffer and corpus workspaces, including buffers used to compare parser paths. The source and remaining heap peaks may occur at different points. The process report covers peak resident memory for the entire corpus runner, including the loaded library, allocator, and stack. On Linux it reads `VmHWM` from `/proc/self/status` to measure the current address space.
 
-GitHub Actions compares corpus rows on all six runtimes and publishes the matching results and memory measurements in the `manifest-report` artifact.
+GitHub Actions compares corpus rows on Windows and Linux on x64 and ARM64 and publishes the matching results and memory measurements in the `manifest-report` artifact.

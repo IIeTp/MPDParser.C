@@ -7,9 +7,7 @@ from itertools import zip_longest
 from pathlib import Path
 
 
-RUNTIMES = (
-    "win-x64", "win-arm64", "linux-x64", "linux-arm64", "osx-x64", "osx-arm64",
-)
+RUNTIMES = ("win-x64", "win-arm64", "linux-x64", "linux-arm64")
 RESULT_FIELDS = [
     "document", "fixture", "format", "input_bytes", "projected", "segments", "url_bytes", "passed",
 ]

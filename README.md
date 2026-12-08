@@ -6,7 +6,7 @@ Include [mpdparser.h](native/MPDParser.C/mpdparser.h) from a C23 application. Fo
 
 ## NuGet
 
-GitHub Actions publishes one `MPDParser.C` package artifact for Windows, Linux (glibc) and macOS on x64 and ARM64. Download `MPDParser.C-nuget` from a successful [CI run](https://github.com/IIeTp/MPDParser.C/actions/workflows/native-ci.yml) and add a reference to `MPDParser.C` from the directory containing the extracted `.nupkg`. [.NET usage](packaging/NuGet.md)
+GitHub Actions publishes one `MPDParser.C` package artifact for Windows and Linux (glibc) on x64 and ARM64. Download `MPDParser.C-nuget` from a successful [CI run](https://github.com/IIeTp/MPDParser.C/actions/workflows/native-ci.yml) and add a reference to `MPDParser.C` from the directory containing the extracted `.nupkg`. [.NET usage](packaging/NuGet.md)
 
 ## Build and verify on Windows
 
