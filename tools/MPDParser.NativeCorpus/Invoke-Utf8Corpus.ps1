@@ -11,6 +11,7 @@ param(
     [string] $Csv,
     [string] $MemoryCsv,
     [string] $ProcessMemoryCsv,
+    [string] $SpeedCsv,
     [switch] $NoBuild
 )
 
@@ -140,4 +141,8 @@ if ($MemoryCsv) {
 }
 & $runner @arguments | Set-Content -LiteralPath $Csv -Encoding utf8
 if ($LASTEXITCODE -ne 0) { throw "Native corpus verification failed. See $Csv." }
+if ($SpeedCsv) {
+    & $runner $new $list --speed-csv $SpeedCsv
+    if ($LASTEXITCODE -ne 0) { throw "Native benchmark failed. See $SpeedCsv." }
+}
 Get-Item -LiteralPath $Csv | Select-Object FullName, Length

@@ -13,6 +13,7 @@ typedef union {
 
 static struct {
     FILE *csv;
+    bool tracking;
     size_t live[corpus_heap_kinds];
     size_t peak[corpus_heap_kinds];
     size_t peak_total, growth_calls;
@@ -21,7 +22,7 @@ static struct {
 
 static void *resize_corpus_heap(void *address, size_t bytes, enum corpus_heap_kind kind)
 {
-    if (!corpus_heap.csv)
+    if (!corpus_heap.tracking)
         return realloc(address, bytes);
     if (bytes > SIZE_MAX - sizeof(corpus_heap_block))
         return NULL;
@@ -50,7 +51,7 @@ static void release_corpus_heap(void *address)
 {
     if (!address)
         return;
-    if (!corpus_heap.csv) {
+    if (!corpus_heap.tracking) {
         free(address);
         return;
     }

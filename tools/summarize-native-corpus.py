@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Verify cross-runtime corpus results and collect native memory measurements."""
+"""Verify cross-runtime corpus results and collect native memory and release measurements."""
 
 import argparse
 import csv
 from itertools import zip_longest
+from math import isfinite
 from pathlib import Path
 
 
@@ -15,6 +16,16 @@ MEMORY_FIELDS = [
     "fixture", "format", "input_bytes", "peak_tracked_heap_bytes", "peak_source_buffer_bytes",
     "peak_other_tracked_heap_bytes", "heap_growth_calls", "peak_phase",
 ]
+SPEED_FIELDS = [
+    "fixture", "format", "input_bytes", "workload", "samples", "iterations", "median_ns", "min_ns", "max_ns",
+    "parse_source_bytes", "parse_workspace_bytes",
+]
+RUNNER_FIELDS = ["runtime", "runner_os", "runner_arch", "image_os", "image_version", "cpu", "compiler"]
+TIMING_SAMPLES = 7
+WORKLOADS = {
+    "DASH": {"dash_snapshot"},
+    "HLS": {"hls_streamed_master", "hls_compact_media"},
+}
 
 
 def read_results(path):
@@ -36,16 +47,28 @@ def read_results(path):
     return rows, fixtures
 
 
-def read_memory(path, fixtures):
+def read_csv(path, fields):
     with path.open(encoding="utf-8-sig", newline="") as stream:
         reader = csv.DictReader(stream)
-        if reader.fieldnames != MEMORY_FIELDS:
-            raise ValueError(f"{path}: unexpected memory header")
+        if reader.fieldnames != fields:
+            raise ValueError(f"{path}: unexpected CSV header")
         rows = list(reader)
+    if any(None in row or None in row.values() for row in rows):
+        raise ValueError(f"{path}: malformed CSV row")
+    return rows
+
+
+def read_fixture_metrics(path, fields, fixtures):
+    rows = read_csv(path, fields)
     if len(rows) != len(fixtures) or {
         row["fixture"]: (row["format"], row["input_bytes"]) for row in rows
     } != fixtures:
-        raise ValueError(f"{path}: memory rows do not match the manifest results")
+        raise ValueError(f"{path}: measurement rows do not match the manifest results")
+    return rows
+
+
+def read_memory(path, fixtures):
+    rows = read_fixture_metrics(path, MEMORY_FIELDS, fixtures)
     for row in rows:
         if any(int(row[key]) < 0 for key in MEMORY_FIELDS[2:-1]):
             raise ValueError(f"{path}: negative memory metric for {row['fixture']}")
@@ -70,7 +93,88 @@ def read_process_memory(path):
     return peak
 
 
-def summarize(inputs, output):
+def read_speed(path, fixtures):
+    rows = read_fixture_metrics(path, SPEED_FIELDS, fixtures)
+    for row in rows:
+        message = f"{path}: invalid speed measurement for {row['fixture']}"
+        try:
+            samples, iterations = int(row["samples"]), int(row["iterations"])
+            minimum, median, maximum = (float(row[key]) for key in ("min_ns", "median_ns", "max_ns"))
+            source, workspace = int(row["parse_source_bytes"]), int(row["parse_workspace_bytes"])
+            input_bytes = int(row["input_bytes"])
+        except ValueError as error:
+            raise ValueError(message) from error
+        if (row["workload"] not in WORKLOADS.get(row["format"], ()) or samples != TIMING_SAMPLES or iterations < 1
+                or not isfinite(maximum) or not 0 < minimum <= median <= maximum
+                or source <= 0 or source != input_bytes or workspace < 0):
+            raise ValueError(message)
+    return {row["fixture"]: row for row in rows}
+
+
+def read_runner(path, runtime):
+    rows = read_csv(path, RUNNER_FIELDS)
+    os_id, arch = runtime.split("-")
+    os_name = "windows" if os_id == "win" else "linux"
+    if len(rows) != 1:
+        raise ValueError(f"{path}: expected one runner record")
+    runner = rows[0]
+    if (runner["runtime"] != runtime or runner["runner_os"].lower() != os_name
+            or runner["runner_arch"].lower() != arch or not all(runner[key].strip() for key in ("cpu", "compiler"))):
+        raise ValueError(f"{path}: runner record does not match {runtime}")
+    return runner
+
+
+def write_release_reports(inputs, output, fixtures, memory_reports):
+    rows = []
+    workloads = {}
+    for runtime in RUNTIMES:
+        directory = inputs / f"report-{runtime}"
+        speed = read_speed(directory / "speed.csv", fixtures)
+        runner = read_runner(directory / "runner.csv", runtime)
+        memory = {row["fixture"]: row for row in memory_reports[runtime]}
+        for fixture in fixtures:
+            sample = speed[fixture]
+            if sample["workload"] != workloads.setdefault(fixture, sample["workload"]):
+                raise ValueError(f"{directory / 'speed.csv'}: workload differs from win-x64 for {fixture}")
+            rows.append({**runner, **memory[fixture], **sample})
+
+    fields = [*RUNNER_FIELDS, *SPEED_FIELDS, *MEMORY_FIELDS[3:]]
+    with (output / "manifest-performance.csv").open("w", encoding="utf-8", newline="") as stream:
+        writer = csv.DictWriter(stream, fieldnames=fields)
+        writer.writeheader()
+        writer.writerows(rows)
+
+    linux = [row for row in rows if row["runtime"] == "linux-x64"]
+    runner = linux[0]
+    image = " ".join(value for value in (runner["image_os"], runner["image_version"]) if value)
+    environment = " / ".join(" ".join(value.split()) for value in (image, runner["cpu"], runner["compiler"]) if value)
+    notes = [
+        "## Manifest performance on Linux x64",
+        "",
+        f"GitHub-hosted runner. {environment}.",
+        "",
+        "Timing starts with manifest bytes in memory and measures the native DASH snapshot, HLS streamed master, "
+        "or HLS compact media reader with pre-sized, reused buffers. File I/O, sizing, allocation, output validation, "
+        "and lazy row and URL reconstruction are outside the measured interval.",
+        f"Median and range are per-parse values from {TIMING_SAMPLES} warm batches targeting 10 ms each on the same runner.",
+        "Parse heap counts the input buffer and reusable caller workspace for the measured reader. "
+        "Verification peak counts live requested payload bytes for the input and corpus verification workspaces. "
+        "Both exclude stack, allocator overhead, and runtime memory.",
+        "",
+        "| Fixture | Format | Input (B) | Median (µs) | Min–max (µs) | Parse heap (KiB) | Verification peak (KiB) |",
+        "| --- | --- | ---: | ---: | ---: | ---: | ---: |",
+    ]
+    for row in linux:
+        name = row["fixture"].replace("|", r"\|")
+        median, minimum, maximum = (float(row[key]) / 1000 for key in ("median_ns", "min_ns", "max_ns"))
+        parse_heap = (int(row["parse_source_bytes"]) + int(row["parse_workspace_bytes"])) / 1024
+        verification_peak = int(row["peak_tracked_heap_bytes"]) / 1024
+        notes.append(f"| `{name}` | {row['format']} | {int(row['input_bytes']):,} | {median:.3f} | "
+                     f"{minimum:.3f}–{maximum:.3f} | {parse_heap:,.3f} | {verification_peak:,.3f} |")
+    (output / "release-linux-x64.md").write_text("\n".join(notes) + "\n", encoding="utf-8")
+
+
+def summarize(inputs, output, release=False):
     baseline, fixtures = read_results(inputs / "report-win-x64" / "corpus-native.csv")
     output.mkdir(parents=True, exist_ok=True)
     with (output / "corpus-results.csv").open("w", encoding="utf-8", newline="") as stream:
@@ -85,6 +189,7 @@ def summarize(inputs, output):
         "| --- | ---: | --- | --- | ---: |",
     ]
     process_memory = []
+    memory_reports = {}
     with (output / "manifest-memory.csv").open("w", encoding="utf-8", newline="") as stream:
         writer = csv.DictWriter(stream, fieldnames=["runtime", *MEMORY_FIELDS])
         writer.writeheader()
@@ -93,6 +198,7 @@ def summarize(inputs, output):
             rows, _ = read_results(directory / "corpus-native.csv")
             compare_results(runtime, baseline, rows)
             memory = read_memory(directory / "memory.csv", fixtures)
+            memory_reports[runtime] = memory
             writer.writerows({"runtime": runtime, **row} for row in memory)
             peak = max(memory, key=lambda row: int(row["peak_tracked_heap_bytes"]))
             resident = read_process_memory(directory / "process-memory.csv")
@@ -109,14 +215,17 @@ def summarize(inputs, output):
         "Process residency covers the entire corpus runner, including code, runtime, and stack.",
     ])
     (output / "summary.md").write_text("\n".join(summary) + "\n", encoding="utf-8")
+    if release:
+        write_release_reports(inputs, output, fixtures, memory_reports)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("inputs", type=Path)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--release", action="store_true", help="Require timing and runner reports for all runtimes")
     args = parser.parse_args()
     try:
-        summarize(args.inputs, args.output)
+        summarize(args.inputs, args.output, args.release)
     except (OSError, ValueError) as error:
         parser.exit(1, f"{error}\n")

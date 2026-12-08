@@ -1,4 +1,5 @@
 #if defined(__linux__)
+#define _POSIX_C_SOURCE 200809L
 #define _DEFAULT_SOURCE
 #elif defined(__APPLE__)
 #define _DARWIN_C_SOURCE
@@ -9,6 +10,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #if !defined(_WIN32)
 #include <sys/mman.h>
 #include <unistd.h>
@@ -776,6 +778,28 @@ static bool check_stream_timeline(const char *path, const uint8_t *input, int32_
 }
 
 
+static mpd_dash_workspace dash_buffered_workspace(int32_t capacity, mpd_xml_name *nesting,
+    uint8_t *clean, int32_t clean_capacity)
+{
+    return (mpd_dash_workspace){
+        .tokens = array_malloc((size_t)capacity, sizeof(mpd_xml_token)),
+        .names = array_malloc((size_t)capacity, sizeof(mpd_xml_resolved)),
+        .token_capacity = capacity,
+        .nesting = nesting, .max_depth = max_depth,
+        .scope = array_malloc((size_t)capacity, sizeof(mpd_xml_binding)), .scope_capacity = capacity,
+        .tracks = array_malloc((size_t)capacity, sizeof(mpd_dash_track)), .track_capacity = capacity,
+        .clean = clean, .clean_capacity = clean_capacity
+    };
+}
+
+static void free_dash_buffered_workspace(const mpd_dash_workspace *work)
+{
+    release_corpus_heap(work->tokens);
+    release_corpus_heap(work->names);
+    release_corpus_heap(work->scope);
+    release_corpus_heap(work->tracks);
+}
+
 static bool check_native_dash(const char *path, const uint8_t *bytes, int32_t length, int32_t *projected, uint64_t *segments, uint64_t *urls)
 {
     corpus_heap.phase = "dash-buffered-snapshot";
@@ -786,15 +810,7 @@ static bool check_native_dash(const char *path, const uint8_t *bytes, int32_t le
     uint8_t *clean = first_control < length ? array_malloc((size_t)length, 1) : NULL;
     int32_t status;
     do {
-        mpd_dash_workspace work = {
-            .tokens = array_malloc((size_t)capacity, sizeof(*work.tokens)),
-            .names = array_malloc((size_t)capacity, sizeof(*work.names)),
-            .token_capacity = capacity,
-            .nesting = nesting, .max_depth = max_depth,
-            .scope = array_malloc((size_t)capacity, sizeof(*work.scope)), .scope_capacity = capacity,
-            .tracks = array_malloc((size_t)capacity, sizeof(*work.tracks)), .track_capacity = capacity,
-            .clean = clean, .clean_capacity = clean ? length : 0
-        };
+        mpd_dash_workspace work = dash_buffered_workspace(capacity, nesting, clean, clean ? length : 0);
         mpd_dash_snapshot snapshot = {0};
         status = api.dash_snapshot(bytes, length, INT32_MAX, &work, NULL, &snapshot);
         doc = snapshot.document;
@@ -807,10 +823,7 @@ static bool check_native_dash(const char *path, const uint8_t *bytes, int32_t le
         if (status == 0 && strstr(path, "/timeline-32768.mpd") &&
             !check_stream_timeline(path, bytes, length, &work, doc.track_count, *segments, *urls))
             status = MPD_DASH_INVALID;
-        release_corpus_heap(work.tokens);
-        release_corpus_heap(work.names);
-        release_corpus_heap(work.scope);
-        release_corpus_heap(work.tracks);
+        free_dash_buffered_workspace(&work);
         if (capacity > length || capacity > INT32_MAX / 2)
             break;
         capacity *= 2;
@@ -892,6 +905,14 @@ static bool check_native_dash_file(const char *path, FILE *file, int32_t length,
 static const uint8_t hls_base[] = "https://example.test/a/b/playlist.m3u8?token=t%2Fx#position";
 enum { hls_base_length = sizeof hls_base - 1 };
 
+static mpd_hls_url_workspace master_test_urls(const mpd_hls_master_storage *size)
+{
+    return (mpd_hls_url_workspace){
+        array_malloc((size_t)size->urls, sizeof(mpd_hls_resolved_url)), size->urls,
+        array_malloc((size_t)size->text_bytes, 1), size->text_bytes
+    };
+}
+
 static bool check_native_master(const uint8_t *bytes, int32_t length, int32_t *projected, uint64_t *url_bytes)
 {
     corpus_heap.phase = "hls-master";
@@ -899,10 +920,7 @@ static bool check_native_master(const uint8_t *bytes, int32_t length, int32_t *p
     if (api.hls_measure_master(bytes, length, hls_base, hls_base_length, &size) != 0)
         return false;
     mpd_hls_streamed_master_ref *tracks = array_malloc((size_t)size.tracks, sizeof *tracks);
-    mpd_hls_url_workspace urls = {
-        array_malloc((size_t)size.urls, sizeof(*urls.rows)), size.urls,
-        array_malloc((size_t)size.text_bytes, 1), size.text_bytes
-    };
+    const mpd_hls_url_workspace urls = master_test_urls(&size);
     mpd_hls_streamed_master master;
     const int32_t status = api.hls_streamed_master(bytes, length, hls_base, hls_base_length,
         tracks, size.tracks, &urls, &master);
@@ -1247,6 +1265,7 @@ static bool dash_names(void)
 }
 
 #include "dash-completeness.h"
+#include "corpus-speed.h"
 
 static void report_process_memory(const test_path_char *path)
 {
@@ -1292,15 +1311,17 @@ int test_main(int argc, test_path_char **argv)
     }
     const bool measure_process = argc == 7 && !test_path_compare(argv[5], TEST_PATH("--process-memory-csv"));
     const bool measure_memory = (argc == 5 || measure_process) && !test_path_compare(argv[3], TEST_PATH("--memory-csv"));
-    if (argc != 3 && !measure_memory) {
+    const bool measure_speed_csv = argc == 5 && !test_path_compare(argv[3], TEST_PATH("--speed-csv"));
+    if (argc != 3 && !measure_memory && !measure_speed_csv) {
         fprintf(stderr, "Syntax: utf8-corpus candidate-library corpus-list.txt "
-            "[--dash-completeness|--dash-declared|--memory-csv path [--process-memory-csv path]]\n");
+            "[--dash-completeness|--dash-declared|--speed-csv path|--memory-csv path [--process-memory-csv path]]\n");
         return EXIT_FAILURE;
     }
     load_api(argv[1]);
     FILE *manifest = test_path_open(argv[2], TEST_PATH("rb"));
     if (!manifest)
         fail("Cannot open the fixture list.");
+    corpus_heap.tracking = measure_memory || measure_speed_csv;
     if (measure_memory) {
         corpus_heap.csv = test_path_open(argv[4], TEST_PATH("wb"));
         if (!corpus_heap.csv)
@@ -1308,7 +1329,16 @@ int test_main(int argc, test_path_char **argv)
         fputs("fixture,format,input_bytes,peak_tracked_heap_bytes,peak_source_buffer_bytes,"
             "peak_other_tracked_heap_bytes,heap_growth_calls,peak_phase\n", corpus_heap.csv);
     }
-    puts("document,fixture,format,input_bytes,projected,segments,url_bytes,passed");
+    FILE *speed_csv = NULL;
+    if (measure_speed_csv) {
+        speed_csv = test_path_open(argv[4], TEST_PATH("wb"));
+        if (!speed_csv)
+            fail("Cannot open the fixture speed report.");
+        fputs("fixture,format,input_bytes,workload,samples,iterations,median_ns,min_ns,max_ns,"
+            "parse_source_bytes,parse_workspace_bytes\n", speed_csv);
+    } else {
+        puts("document,fixture,format,input_bytes,projected,segments,url_bytes,passed");
+    }
     char path[2048];
     int cases = 0;
     bool equal = true;
@@ -1324,27 +1354,41 @@ int test_main(int argc, test_path_char **argv)
         const size_t name_length = strlen(path);
         const bool dash = name_length > 4 && strcmp(path + name_length - 4, ".mpd") == 0;
         begin_fixture_memory();
-        if (dash && api.dash_source_snapshot) {
+        if (dash && api.dash_source_snapshot && !speed_csv) {
             equal = run_native_dash_file(path, separator) && equal;
         } else {
             int32_t bytes = 0;
             const uint8_t *value = read_file(separator, &bytes);
-            equal = run_native_case(path, value, bytes, dash) && equal;
+            if (speed_csv) {
+                const corpus_speed_fixture fixture = {.name = path, .input = value, .length = bytes, .dash = dash};
+                measure_fixture_speed(speed_csv, &fixture);
+            } else {
+                equal = run_native_case(path, value, bytes, dash) && equal;
+            }
             release_corpus_heap((void *)value);
         }
         if (corpus_heap.live[corpus_source] || corpus_heap.live[corpus_work])
             fail("Fixture left tracked buffers allocated.");
         ++cases;
     }
-    fclose(manifest);
+    const bool read_failed = ferror(manifest) != 0;
+    if (fclose(manifest) != 0 || read_failed)
+        fail("Cannot read the fixture list.");
+    if (!cases)
+        fail("The fixture list is empty.");
+    if (speed_csv) {
+        const bool write_failed = ferror(speed_csv) != 0;
+        if (fclose(speed_csv) != 0 || write_failed)
+            fail("Cannot write the fixture speed report.");
+        fprintf(stderr, "%d fixtures timed.\n", cases);
+        return EXIT_SUCCESS;
+    }
     if (corpus_heap.csv) {
         const bool write_failed = ferror(corpus_heap.csv) != 0;
         if (fclose(corpus_heap.csv) != 0 || write_failed)
             fail("Cannot write the fixture memory report.");
         corpus_heap.csv = NULL;
     }
-    if (!cases)
-        fail("The fixture list is empty.");
     equal = invalid_utf8() && equal;
     equal = hls_context() && equal;
     equal = hls_test_expansion_measure(api.hls_measure_expansion, api.hls_expand) && equal;

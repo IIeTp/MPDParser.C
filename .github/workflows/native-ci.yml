@@ -6,12 +6,17 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      release_version:
+        description: Stable package version and performance report (leave blank for regular CI)
+        type: string
 
 permissions:
   contents: read
 
 env:
-  PACKAGE_VERSION: 0.1.0-ci.${{ github.run_number }}
+  RELEASE_VERSION: ${{ inputs.release_version }}
+  PACKAGE_VERSION: ${{ inputs.release_version || format('0.0.1-ci.{0}', github.run_number) }}
 
 defaults:
   run:
@@ -93,9 +98,34 @@ jobs:
       - name: Test DASH and HLS manifest corpus
         run: |
           $work = Join-Path $env:RUNNER_TEMP 'mpdparser-c-corpus'
-          ./tools/MPDParser.NativeCorpus/Invoke-Utf8Corpus.ps1 -Compiler $env:NATIVE_COMPILER -WorkDirectory $work -Candidate $env:NATIVE_LIBRARY -MemoryCsv (Join-Path $work 'memory.csv') -ProcessMemoryCsv (Join-Path $work 'process-memory.csv')
+          $performance = @{}
+          if ($env:RELEASE_VERSION) { $performance.SpeedCsv = Join-Path $work 'speed.csv' }
+          ./tools/MPDParser.NativeCorpus/Invoke-Utf8Corpus.ps1 -Compiler $env:NATIVE_COMPILER -WorkDirectory $work -Candidate $env:NATIVE_LIBRARY -MemoryCsv (Join-Path $work 'memory.csv') -ProcessMemoryCsv (Join-Path $work 'process-memory.csv') @performance
 
-      - name: Upload manifest and memory results
+      - name: Record benchmark runner
+        if: github.event_name == 'workflow_dispatch' && inputs.release_version != ''
+        run: |
+          $cpu = if ($IsWindows) {
+              (Get-CimInstance Win32_Processor -ErrorAction SilentlyContinue | Select-Object -First 1).Name
+          } else {
+              $details = lscpu --json | ConvertFrom-Json
+              ($details.lscpu | Where-Object field -eq 'Model name:' | Select-Object -First 1).data
+          }
+          if (!$cpu) { $cpu = $env:PROCESSOR_IDENTIFIER }
+          if (!$cpu) { $cpu = 'Not reported' }
+          $compiler = & $env:NATIVE_COMPILER --version | Select-Object -First 1
+          if ($LASTEXITCODE -ne 0 -or !$compiler) { throw 'Unable to identify benchmark compiler.' }
+          [pscustomobject]@{
+              runtime = '${{ matrix.rid }}'
+              runner_os = $env:RUNNER_OS
+              runner_arch = $env:RUNNER_ARCH
+              image_os = $env:ImageOS
+              image_version = $env:ImageVersion
+              cpu = $cpu.Trim()
+              compiler = $compiler.Trim()
+          } | Export-Csv -NoTypeInformation -Encoding utf8 -LiteralPath "$env:RUNNER_TEMP/mpdparser-c-corpus/runner.csv"
+
+      - name: Upload manifest and performance results
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: report-${{ matrix.rid }}
@@ -103,6 +133,8 @@ jobs:
             ${{ runner.temp }}/mpdparser-c-corpus/corpus-native.csv
             ${{ runner.temp }}/mpdparser-c-corpus/memory.csv
             ${{ runner.temp }}/mpdparser-c-corpus/process-memory.csv
+            ${{ runner.temp }}/mpdparser-c-corpus/speed.csv
+            ${{ runner.temp }}/mpdparser-c-corpus/runner.csv
           if-no-files-found: error
           retention-days: 7
           overwrite: true
@@ -134,7 +166,8 @@ jobs:
       - name: Compare all four reports
         run: |
           $report = Join-Path $env:RUNNER_TEMP 'manifest-report'
-          python3 tools/summarize-native-corpus.py "$env:RUNNER_TEMP/corpus-results" $report
+          $options = @(if ($env:RELEASE_VERSION) { '--release' })
+          python3 tools/summarize-native-corpus.py "$env:RUNNER_TEMP/corpus-results" $report @options
           if ($LASTEXITCODE -ne 0) { throw 'Corpus report comparison failed.' }
           Get-Content -LiteralPath (Join-Path $report 'summary.md') -Raw >> $env:GITHUB_STEP_SUMMARY
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -198,7 +231,11 @@ jobs:
           pattern: '{win,linux}-{x64,arm64}'
           path: ${{ runner.temp }}/native-assets
       - name: Make NuGet package
-        run: dotnet pack packaging/MPDParser.C.csproj -c Release -o "$env:RUNNER_TEMP/packages" "-p:PackageVersion=$env:PACKAGE_VERSION" "-p:NativeAssets=$env:RUNNER_TEMP/native-assets"
+        run: |
+          if ($env:RELEASE_VERSION -and $env:RELEASE_VERSION -cnotmatch '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$') {
+              throw 'Release version must be a stable three-component version.'
+          }
+          dotnet pack packaging/MPDParser.C.csproj -c Release -o "$env:RUNNER_TEMP/packages" "-p:PackageVersion=$env:PACKAGE_VERSION" "-p:NativeAssets=$env:RUNNER_TEMP/native-assets"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: MPDParser.C-nuget
