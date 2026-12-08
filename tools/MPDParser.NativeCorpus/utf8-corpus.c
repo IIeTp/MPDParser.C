@@ -11,8 +11,10 @@
 #include <string.h>
 #if !defined(_WIN32)
 #include <sys/mman.h>
-#include <sys/resource.h>
 #include <unistd.h>
+#endif
+#if defined(__APPLE__)
+#include <sys/resource.h>
 #endif
 
 #include "native-test-platform.h"
@@ -1253,15 +1255,25 @@ static void report_process_memory(const test_path_char *path)
     if (!K32GetProcessMemoryInfo(GetCurrentProcess(), &usage, sizeof(usage)))
         fail("Cannot measure peak working set.");
     const uint64_t peak = usage.PeakWorkingSetSize;
-#else
+#elif defined(__APPLE__)
     struct rusage usage;
     if (getrusage(RUSAGE_SELF, &usage) != 0 || usage.ru_maxrss < 0)
         fail("Cannot measure peak resident set.");
-#if defined(__APPLE__)
     const uint64_t peak = (uint64_t)usage.ru_maxrss;
 #else
-    const uint64_t peak = (uint64_t)usage.ru_maxrss * UINT64_C(1024);
-#endif
+    // VmHWM covers this address space. Linux getrusage can carry the launcher's peak across exec.
+    FILE *status = fopen("/proc/self/status", "r");
+    if (!status)
+        fail("Cannot read the process memory status.");
+    unsigned long long resident_kib = 0;
+    char line[256];
+    while (fgets(line, sizeof(line), status)) {
+        if (sscanf(line, "VmHWM: %llu kB", &resident_kib) == 1)
+            break;
+    }
+    if (fclose(status) != 0 || !resident_kib || resident_kib > UINT64_MAX / UINT64_C(1024))
+        fail("Cannot measure peak resident set.");
+    const uint64_t peak = (uint64_t)resident_kib * UINT64_C(1024);
 #endif
     FILE *csv = test_path_open(path, TEST_PATH("wb"));
     if (!csv)
