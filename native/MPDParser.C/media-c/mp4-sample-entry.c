@@ -40,9 +40,10 @@ int32_t mpd_parse_mp4_esds(const uint8_t *input, int32_t length, int32_t max_dep
     int32_t depth = 0;
     for (;;) {
         if (cursor < end) {
-            uint8_t tag = input[cursor++];
+            const int32_t tag_offset = cursor++;
             int32_t declared = read_descriptor_length(input, &cursor, end);
             if (declared >= 0) {
+                const uint8_t tag = input[tag_offset];
                 // A truncated body is clipped to its parent's end.
                 int32_t remaining = end - cursor;
                 int32_t size = declared < remaining ? declared : remaining;

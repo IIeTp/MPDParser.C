@@ -51,7 +51,8 @@ static inline int32_t dash_url_store_entropy_with(const uint8_t *text, int32_t l
 {
     if (length < dash_url_entropy_min_chars || length / 4 * 3 > scratch_capacity)
         return 0;
-    for (int32_t prefix = 0; length - prefix >= dash_url_entropy_min_chars;) {
+    int32_t prefix = 0;
+    do {
         if (!mpd_url_base64url_char(text[prefix])) {
             ++prefix;
             continue;
@@ -96,7 +97,7 @@ static inline int32_t dash_url_store_entropy_with(const uint8_t *text, int32_t l
             return bytes;
         }
         prefix += run;
-    }
+    } while (length - prefix >= dash_url_entropy_min_chars);
     return 0;
 }
 

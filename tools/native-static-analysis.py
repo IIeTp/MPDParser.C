@@ -12,21 +12,24 @@ TIDY_CHECKS = (
     "-*,bugprone-sizeof-expression,bugprone-suspicious-memory-comparison,"
     "bugprone-suspicious-memset-usage,bugprone-suspicious-semicolon"
 )
-# Report every default analyzer finding, and enforce these targeted safety checks.
-ANALYZER_GATE_CHECKS = {
+EXTRA_ANALYZER_CHECKS = (
     "core.DivideZero",
     "core.VLASize",
     "core.uninitialized.ArraySubscript",
     "security.ArrayBound",
     "unix.Malloc",
     "unix.MallocSizeof",
-}
+)
+SOURCE_LOCATION = r"(?P<path>.+?):(?P<line>\d+):(?P<column>\d+)"
 DIAGNOSTIC = re.compile(
-    r"^(?:(?P<path>.+?):(?P<line>\d+):\d+: )?(?P<level>warning|(?:fatal )?error): (?P<message>.+)$",
+    rf"^(?:{SOURCE_LOCATION}: |[^:\n/\\]+: )?"
+    r"(?P<level>warning|(?:fatal )?error): (?P<message>.+)$",
     re.MULTILINE,
 )
-CHECKER_ID = re.compile(r"\[([a-zA-Z0-9._-]+)]$")
-NATIVE_SOURCE = Path(__file__).resolve().parents[1] / "native" / "MPDParser.C"
+TRACE_NOTE = re.compile(rf"^{SOURCE_LOCATION}: note: ", re.MULTILINE)
+CHECKER_ID = re.compile(r"\s+\[([a-zA-Z0-9._-]+)(?:,\s*-warnings-as-errors)?\]$")
+REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
+NATIVE_SOURCE = REPOSITORY_ROOT / "native" / "MPDParser.C"
 
 
 def analyzer_arguments(entry):
@@ -41,20 +44,32 @@ def analyzer_arguments(entry):
     return result
 
 
-def known_analyzer_advisory(entry, diagnostic, checker):
-    # read_duration passes the exact stack array capacity to the writing decoder.
-    # The decoder guarantees the returned length fits. CSA cannot see that across TUs.
-    return (
-        checker == "security.ArrayBound"
-        and diagnostic["message"]
-        == "Out of bound access to memory after the end of 'bytes' [security.ArrayBound]"
-        and diagnostic["line"] == "124"
-        and Path(diagnostic["path"]).resolve() == NATIVE_SOURCE / "mpd-utf8.h"
-        and Path(entry["file"]).resolve() == NATIVE_SOURCE / "dash-c" / "dash-addressing.c"
-    )
+def source_finding(tool, entry, diagnostic, checker, trace):
+    if not diagnostic["path"]:
+        return None, None
+    directory = Path(entry["directory"])
+    location = diagnostic
+    path = (directory / location["path"]).resolve()
+    if not path.is_relative_to(REPOSITORY_ROOT) and tool == "clang-static-analyzer" and checker:
+        # A diagnostic in an intrinsic header belongs to the last project call
+        # site in the analyzer's path. Keep the original trace in the text log.
+        for note in TRACE_NOTE.finditer(trace):
+            note_path = (directory / note["path"]).resolve()
+            if note_path.is_relative_to(REPOSITORY_ROOT):
+                path, location = note_path, note
+    if not path.is_relative_to(REPOSITORY_ROOT):
+        return None, None
+    message = diagnostic["message"]
+    return {
+        "tool": tool,
+        "path": path.relative_to(REPOSITORY_ROOT).as_posix(),
+        "line": int(location["line"]),
+        "identifier": checker[1] if checker else "compiler",
+        "message": message[:checker.start()] if checker else message,
+    }, location["column"]
 
 
-def run_analysis(entries, label, command, report, analyzer_gate=None):
+def run_analysis(entries, label, tool, command, report):
     def analyze(entry):
         return subprocess.run(
             command(entry),
@@ -68,33 +83,35 @@ def run_analysis(entries, label, command, report, analyzer_gate=None):
     print(f"Running {label} on {len(entries)} translation units.", flush=True)
     report.write(f"\n{label}\n")
     failed = 0
-    findings = {}
+    findings = set()
+    source_findings = {}
     with ThreadPoolExecutor(max_workers=min(4, os.cpu_count() or 1)) as workers:
         for entry, result in zip(entries, workers.map(analyze, entries), strict=True):
             if result.stdout:
                 report.write(f"\n{entry['file']}\n{result.stdout}")
-            blocking = bool(result.returncode)
-            for diagnostic in DIAGNOSTIC.finditer(result.stdout):
+            diagnostics = list(DIAGNOSTIC.finditer(result.stdout))
+            for index, diagnostic in enumerate(diagnostics):
                 match = CHECKER_ID.search(diagnostic["message"])
-                checker = match[1] if match else None
-                required = (
-                    analyzer_gate is None
-                    or diagnostic["level"] != "warning"
-                    or checker is None
-                    or checker.startswith("-")
-                    or (checker in analyzer_gate and not known_analyzer_advisory(entry, diagnostic, checker))
-                )
-                findings[diagnostic[0]] = required
-                blocking |= required
-            if blocking:
+                end = diagnostics[index + 1].start() if index + 1 < len(diagnostics) else len(result.stdout)
+                trace = result.stdout[diagnostic.end():end]
+                finding, column = source_finding(tool, entry, diagnostic, match, trace)
+                displayed = diagnostic[0]
+                if finding is not None:
+                    displayed = (
+                        f"{finding['path']}:{finding['line']}:{column}: "
+                        f"{diagnostic['level']}: {diagnostic['message']}"
+                    )
+                    source_findings[displayed] = finding
+                findings.add(displayed)
+            if result.returncode or diagnostics:
                 failed += 1
-                if result.returncode and not DIAGNOSTIC.search(result.stdout):
+                if result.returncode and not diagnostics:
                     print(f"{entry['file']}: {label} exited with status {result.returncode}.")
 
-    for diagnostic, required in sorted(findings.items()):
-        print(f"{'Blocking' if required else 'Advisory'}: {diagnostic}")
+    for diagnostic in sorted(findings):
+        print(diagnostic)
     print(f"{label}: {len(findings)} distinct diagnostics, {failed} failed translation units.")
-    return failed
+    return failed, [source_findings[displayed] for displayed in sorted(source_findings)]
 
 
 def main():
@@ -111,9 +128,10 @@ def main():
 
     report_path = build_dir / "static-analysis.log"
     with report_path.open("w", encoding="utf-8") as report:
-        analyzer_failures = run_analysis(
+        analyzer_failures, analyzer_findings = run_analysis(
             entries,
             "Clang Static Analyzer",
+            "clang-static-analyzer",
             lambda entry: [
                 options.clang,
                 *analyzer_arguments(entry),
@@ -121,14 +139,14 @@ def main():
                 "--analyzer-output",
                 "text",
                 "-Xanalyzer",
-                f"-analyzer-checker={','.join(sorted(ANALYZER_GATE_CHECKS))}",
+                f"-analyzer-checker={','.join(EXTRA_ANALYZER_CHECKS)}",
                 "-fno-color-diagnostics",
             ],
             report,
-            analyzer_gate=ANALYZER_GATE_CHECKS,
         )
-        tidy_failures = run_analysis(
+        tidy_failures, tidy_findings = run_analysis(
             entries,
+            "clang-tidy",
             "clang-tidy",
             lambda entry: [
                 options.clang_tidy,
@@ -141,6 +159,9 @@ def main():
             ],
             report,
         )
+    findings_path = build_dir / "clang-findings.json"
+    findings_path.write_text(json.dumps(analyzer_findings + tidy_findings, indent=2) + "\n", encoding="utf-8")
+    print(f"Source findings: {findings_path}")
     print(f"Full diagnostics: {report_path}")
     return 1 if analyzer_failures or tidy_failures else 0
 

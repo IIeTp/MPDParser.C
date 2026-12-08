@@ -470,8 +470,10 @@ static bool xml_declaration(const uint8_t *source, int32_t begin, int32_t end)
         if (cursor < 0 || size == 0 || (unsigned)((source[start] | 32) - 'a') > 25)
             return false;
         for (int32_t i = 1; i < size; ++i) {
-            unsigned ch = source[start + i];
-            if ((ch | 32) - 'a' > 25 && ch - '0' > 9 && ch != '.' && ch != '_' && ch != '-')
+            const unsigned ch = source[start + i];
+            const unsigned letter = ch | 32;
+            if (!((letter >= 'a' && letter <= 'z') || (ch >= '0' && ch <= '9') ||
+                ch == '.' || ch == '_' || ch == '-'))
                 return false;
         }
         next = skip_space(source, end, cursor);
@@ -579,6 +581,8 @@ static inline int32_t sparse_list_value_end(const uint8_t *source, int32_t end, 
     const int32_t limit = end - value > maximum ? value + maximum + 1 : end;
     int32_t close;
     if (validate) {
+        if (!prefix)
+            return dash_projected_row_invalid;
         close = scan_projected_attribute_value(source, limit, value, quote, position, prefix);
     } else {
         int32_t resume = prefix && *prefix > value - position && *prefix <= limit - position ?

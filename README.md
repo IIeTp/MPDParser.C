@@ -33,6 +33,6 @@ cmake --build .artifacts/native --parallel --target mpdparser_c mpdparser_c_test
 
 The shared library is `libmpdparser_c.so` on Linux and `libmpdparser_c.dylib` on macOS. [Native test commands](tools/MPDParser.NativeCorpus/README.md)
 
-GitHub Actions runs Clang Static Analyzer and clang-tidy against the Release CMake compilation database. Selected bounds, arithmetic and allocation diagnostics and all enabled clang-tidy checks block packaging. The `native-static-analysis` artifact contains the full diagnostic traces.
+Native builds use C23 with `-pedantic-errors` on Windows, Linux and macOS. GitHub Actions runs Cppcheck, Clang Static Analyzer and clang-tidy against the Release CMake compilation database. Any diagnostic from these checks fails the workflow and blocks packaging. The `native-static-analysis` artifact contains the reports and full diagnostic traces.
 
 [Buffer ownership and parser coverage](docs/native-port.md) · [Native corpus verification](tools/MPDParser.NativeCorpus/README.md)

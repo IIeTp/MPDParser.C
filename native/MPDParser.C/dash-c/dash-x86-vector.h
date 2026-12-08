@@ -48,7 +48,7 @@ static inline enum dash_x86_vector_level dash_x86_vectors(void)
         if (registers[1] & (UINT32_C(1) << 5))
             return dash_x86_vector_avx2;
     }
-    return cpu_features & (UINT32_C(1) << 9) ? dash_x86_vector_ssse3 : dash_x86_vector_baseline;
+    return (cpu_features & (UINT32_C(1) << 9)) ? dash_x86_vector_ssse3 : dash_x86_vector_baseline;
 }
 
 #endif

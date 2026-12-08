@@ -5,7 +5,7 @@
 #include "../mpd-dash-plan.h"
 
 enum { dash_list_anchor_count = 8, dash_list_anchor_threshold = 512 };
-enum { dash_list_anchor_key_bytes = 64 };
+enum { dash_list_anchor_key_block = 16, dash_list_anchor_key_bytes = 4 * dash_list_anchor_key_block };
 #define DASH_LIST_ANCHOR_PACKET UINT32_C(0x80000000)
 
 typedef struct {
@@ -28,15 +28,14 @@ static_assert(sizeof(dash_list_anchor_packet) == 12, "DASH list anchor packet");
 static inline bool dash_list_anchor_key_equal(const uint8_t *left, const uint8_t *right)
 {
 #if defined(__SSE2__)
-    static_assert(dash_list_anchor_key_bytes == 64, "DASH long prefix comparison");
     const __m128i a = _mm_cmpeq_epi8(_mm_loadu_si128((const __m128i_u *)left),
         _mm_loadu_si128((const __m128i_u *)right));
-    const __m128i b = _mm_cmpeq_epi8(_mm_loadu_si128((const __m128i_u *)(left + 16)),
-        _mm_loadu_si128((const __m128i_u *)(right + 16)));
-    const __m128i c = _mm_cmpeq_epi8(_mm_loadu_si128((const __m128i_u *)(left + 32)),
-        _mm_loadu_si128((const __m128i_u *)(right + 32)));
-    const __m128i d = _mm_cmpeq_epi8(_mm_loadu_si128((const __m128i_u *)(left + 48)),
-        _mm_loadu_si128((const __m128i_u *)(right + 48)));
+    const __m128i b = _mm_cmpeq_epi8(_mm_loadu_si128((const __m128i_u *)(left + dash_list_anchor_key_block)),
+        _mm_loadu_si128((const __m128i_u *)(right + dash_list_anchor_key_block)));
+    const __m128i c = _mm_cmpeq_epi8(_mm_loadu_si128((const __m128i_u *)(left + 2 * dash_list_anchor_key_block)),
+        _mm_loadu_si128((const __m128i_u *)(right + 2 * dash_list_anchor_key_block)));
+    const __m128i d = _mm_cmpeq_epi8(_mm_loadu_si128((const __m128i_u *)(left + 3 * dash_list_anchor_key_block)),
+        _mm_loadu_si128((const __m128i_u *)(right + 3 * dash_list_anchor_key_block)));
     return _mm_movemask_epi8(_mm_and_si128(_mm_and_si128(a, b), _mm_and_si128(c, d))) == 0xffff;
 #else
     return mpd_matching_prefix(left, right, dash_list_anchor_key_bytes) == dash_list_anchor_key_bytes;

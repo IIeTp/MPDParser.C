@@ -164,7 +164,8 @@ int32_t mpd_parse_sidx_window(const uint8_t *input, int32_t length, int64_t rang
         return MPD_INDEX_MALFORMED;
 
     int32_t seen = 0;
-    for (int32_t offset = 0; length - offset >= 8;) {
+    int32_t offset = 0;
+    do {
         const uint8_t *box = input + offset;
         int32_t size;
         int32_t header_size;
@@ -178,7 +179,7 @@ int32_t mpd_parse_sidx_window(const uint8_t *input, int32_t length, int64_t rang
             return read_sidx(box + header_size, size - header_size, offset, range_start, header,
                 entries, capacity, max_subsegments, first, end_exclusive);
         }
-    }
+    } while (length - offset >= 8);
 
     return classify_absent(input, length);
 }

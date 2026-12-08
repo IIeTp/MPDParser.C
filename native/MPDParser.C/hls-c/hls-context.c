@@ -28,7 +28,9 @@ static bool absolute_url(const uint8_t *url, int32_t length)
         unsigned ch = url[i];
         if (ch == ':')
             return i < length - 1;
-        if ((ch | 32) - 'a' > 25 && ch - '0' > 9 && ch != '+' && ch != '-' && ch != '.')
+        if (ch == '+' || ch == '-' || ch == '.')
+            continue;
+        if ((ch | 32) - 'a' > 25 && ch - '0' > 9)
             return false;
     }
     return false;

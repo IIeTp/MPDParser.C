@@ -21,7 +21,7 @@ $linkArguments = @('/dll', '/noentry', '/nodefaultlib', '/debug:full', '/opt:ref
     "/out:$library", "/pdb:$pdb", "/implib:$output/mpdparser.lib")
 $target = if ($Architecture -eq 'arm64') { 'aarch64-pc-windows-msvc' } else { 'x86_64-pc-windows-msvc' }
 $compileArguments = @("--target=$target", '-std=c23', '-O3', '-ffreestanding', '-fno-builtin',
-    '-Wall', '-Wextra', '-Werror', '-c', '-g', '-gcodeview')
+    '-Wall', '-Wextra', '-Werror', '-pedantic-errors', '-c', '-g', '-gcodeview')
 $compiler = Join-Path $llvm 'clang.exe'
 $exports = Join-Path $PSScriptRoot 'exports.def'
 $linkArguments += "/def:$exports"

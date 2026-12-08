@@ -32,6 +32,10 @@ typedef struct {
     int32_t length, previous;
 } date_update;
 
+typedef struct {
+    int32_t buckets[date_index_buckets];
+} date_range_index;
+
 enum { compact_url_cache = 4 };
 
 typedef struct {
@@ -44,7 +48,7 @@ typedef struct {
     hls_url_reference_cache references;
     mpd_hls_live_text cached_urls[compact_url_cache];
     date_update *date_updates;
-    int32_t *date_index;
+    date_range_index *date_index;
     const mpd_hls_compact_workspace *compact_work;
     hls_duration_writer *duration_writers;
     hls_packed_view *row_writers;
@@ -259,9 +263,9 @@ static int32_t resolve(live_state *state, mpd_hls_live_text reference, mpd_hls_l
 {
     if (is_space_text(reference))
         return MPD_HLS_INVALID;
-    const int32_t index = find_url_reference(&state->references, reference);
-    if (index >= 0) {
-        *url = state->cached_urls[index];
+    const int32_t cached_index = find_url_reference(&state->references, reference);
+    if (cached_index >= 0) {
+        *url = state->cached_urls[cached_index];
         return 0;
     }
 
@@ -962,16 +966,15 @@ static int32_t retain_compact_prefix(live_state *state)
             return MPD_HLS_LIVE_MISSING_HISTORY;
         int32_t maps[inline_remap_slots], keys[inline_remap_slots];
         int32_t status = prepare_remap(state, &previous->media, maps, keys);
-        if (status < 0)
-            return status;
-        status = retain_rows(state, false, (int32_t)first, (int32_t)skipped);
-        if (status < 0)
-            return status;
-        if (previous->media.part_count > 0) {
-            status = retain_parts_between(state, previous, sequence, state->sequence);
-            if (status < 0)
-                return status;
+        if (status == 0) {
+            status = retain_rows(state, false, (int32_t)first, (int32_t)skipped);
+            if (status == 0 && previous->media.part_count > 0)
+                status = retain_parts_between(state, previous, sequence, state->sequence);
         }
+        state->map_remap = state->key_remap = NULL;
+        state->map_slots = state->key_slots = 0;
+        if (status < 0)
+            return status;
         if (state->work) {
             state->text_limit += state->remap_bytes;
             state->compact->history = state->compact_work->history;
@@ -997,16 +1000,19 @@ static bool urls_across_prefixes(mpd_hls_live_text a, mpd_hls_live_text a_prefix
     const int32_t common = a_prefix.length < b_prefix.length ? a_prefix.length : b_prefix.length;
     if (!hls_equal_bytes(a_prefix.bytes, b_prefix.bytes, common))
         return false;
+    const int32_t a_tail = ~a.length, b_tail = ~b.length;
+    if (a_prefix.length == b_prefix.length)
+        return a_tail == b_tail && hls_equal_bytes(a.bytes, b.bytes, a_tail);
     if (a_prefix.length > b_prefix.length) {
         const int32_t extra = a_prefix.length - common;
-        return extra <= ~b.length && ~a.length == ~b.length - extra &&
+        return b_tail - a_tail == extra && a_prefix.bytes &&
             hls_equal_bytes(a_prefix.bytes + common, b.bytes, extra) &&
-            hls_equal_bytes(a.bytes, b.bytes + extra, ~a.length);
+            hls_equal_bytes(a.bytes, b.bytes + extra, a_tail);
     }
     const int32_t extra = b_prefix.length - common;
-    return extra <= ~a.length && ~b.length == ~a.length - extra &&
+    return a_tail - b_tail == extra && b_prefix.bytes &&
         hls_equal_bytes(b_prefix.bytes + common, a.bytes, extra) &&
-        hls_equal_bytes(b.bytes, a.bytes + extra, ~b.length);
+        hls_equal_bytes(b.bytes, a.bytes + extra, b_tail);
 }
 
 static mpd_hls_live_text current_prefix(const live_state *state)
@@ -1521,7 +1527,7 @@ static inline uint32_t date_bucket(mpd_hls_live_text id)
 
 static void index_date_ranges(live_state *state)
 {
-    __builtin_memset(state->date_index, 0, date_index_buckets * sizeof *state->date_index);
+    *state->date_index = (date_range_index){0};
     // Keep the first matching declaration first even when indexing history.
     for (int32_t i = state->output.declaration_count; i > 0;) {
         --i;
@@ -1529,8 +1535,8 @@ static void index_date_ranges(live_state *state)
         if (row->kind != MPD_HLS_TAG_DATE_RANGE || !row->id.length)
             continue;
         const uint32_t bucket = date_bucket(row->id);
-        row->last_part = state->date_index[bucket];
-        state->date_index[bucket] = i + 1;
+        row->last_part = state->date_index->buckets[bucket];
+        state->date_index->buckets[bucket] = i + 1;
     }
     state->date_index_ready = true;
 }
@@ -1557,7 +1563,7 @@ static mpd_hls_live_declaration *find_date_range(live_state *state, mpd_hls_live
     }
 
     *bucket = date_bucket(id);
-    for (int32_t link = state->date_index[*bucket]; link != 0;) {
+    for (int32_t link = state->date_index->buckets[*bucket]; link != 0;) {
         mpd_hls_live_declaration *row = rows + link - 1;
         if (same_text(row->id, id))
             return row;
@@ -1629,8 +1635,8 @@ static int32_t read_declaration(live_state *state, int32_t kind, mpd_hls_live_te
     if (state->output.declaration_count == state->work->declaration_capacity)
         return MPD_HLS_CAPACITY;
     if (row.id.length > 0 && state->date_index_ready) {
-        row.last_part = state->date_index[bucket];
-        state->date_index[bucket] = state->output.declaration_count + 1;
+        row.last_part = state->date_index->buckets[bucket];
+        state->date_index->buckets[bucket] = state->output.declaration_count + 1;
     }
     state->work->declarations[state->output.declaration_count++] = row;
     return 0;
@@ -2131,7 +2137,7 @@ static void measure_run(media_run_measure *lane, mpd_hls_live_segment *row, int3
     lane->unknown_range = unknown;
     if (row->flags & MPD_HLS_LIVE_HAS_RANGE) {
         lane->range_end = row->range.end;
-        lane->range_uri = transient ? (mpd_hls_live_text){0} : uri;
+        lane->range_uri = transient ? ((mpd_hls_live_text){0}) : uri;
     }
 }
 
@@ -2214,7 +2220,6 @@ typedef struct {
     bool stored_prefix, distinct_segments, distinct_parts, date_conservative;
 
     date_range_measure date_ranges[4];
-    uint64_t *date_id_filter;
     media_timing_measure timing;
     int32_t date_range_count, date_update_count;
     int32_t date_count, date_bytes;
@@ -2237,9 +2242,8 @@ static mpd_hls_live_text measure_date_range_id(mpd_hls_live_text attributes)
 
 enum { date_maximum_only = -1, date_id_filter_only = -2 };
 
-static bool start_date_id_filter(media_storage_measure *measure, mpd_hls_live_text id)
+static bool start_date_id_filter(media_storage_measure *measure, mpd_hls_live_text id, uint64_t *filter)
 {
-    uint64_t *filter = measure->date_id_filter;
     if (!filter)
         return false;
     const date_range_measure *ranges = measure->date_ranges;
@@ -2257,7 +2261,8 @@ static bool start_date_id_filter(media_storage_measure *measure, mpd_hls_live_te
     return true;
 }
 
-static int32_t measure_date_range(media_storage_measure *measure, mpd_hls_live_text attributes, bool transient)
+static int32_t measure_date_range(media_storage_measure *measure, mpd_hls_live_text attributes, bool transient,
+    uint64_t *date_id_filter)
 {
     // Keep a bound on all possible updates in case ID order or transient
     // input prevents continued exact tracking.
@@ -2287,7 +2292,7 @@ static int32_t measure_date_range(media_storage_measure *measure, mpd_hls_live_t
 
     if (measure->date_range_count < 0) {
         const bool may_update = measure->date_range_count == date_id_filter_only
-            ? remember_date_text(measure->date_id_filter, date_id_filter_words, date_id_filter_shift, id)
+            ? remember_date_text(date_id_filter, date_id_filter_words, date_id_filter_shift, id)
             : !date_id_after(id, first->id);
         if (!may_update) {
             if (measure->date_range_count == date_maximum_only)
@@ -2310,7 +2315,7 @@ static int32_t measure_date_range(media_storage_measure *measure, mpd_hls_live_t
     }
 
     if ((size_t)measure->date_range_count == sizeof measure->date_ranges / sizeof *measure->date_ranges) {
-        if (start_date_id_filter(measure, id))
+        if (start_date_id_filter(measure, id, date_id_filter))
             return 0;
         // This ID was checked against every prior ID. Later rows only
         // need the maximum to prove that they cannot replace any earlier row.
@@ -2547,13 +2552,14 @@ static inline bool count_media_tag(mpd_hls_live_text *previous, mpd_hls_live_tex
 {
     if (!transient && previous->bytes && same_text(*previous, value))
         return false;
-    *previous = transient ? (mpd_hls_live_text){0} : value;
+    *previous = transient ? ((mpd_hls_live_text){0}) : value;
     return true;
 }
 
 // Align the hot event dispatch for packed sizing on x64.
 [[gnu::aligned(32)]] static int32_t measure_media_events(const uint8_t *source, const mpd_hls_event *events, int32_t count,
-    mpd_hls_media_capacity *counts, media_storage_measure *measure, packed_media_measure *packed, bool transient)
+    mpd_hls_media_capacity *counts, media_storage_measure *measure, packed_media_measure *packed, bool transient,
+    uint64_t *date_id_filter)
 {
     for (int32_t i = 0; i < count; ++i) {
         const mpd_hls_event *event = events + i;
@@ -2610,7 +2616,7 @@ static inline bool count_media_tag(mpd_hls_live_text *previous, mpd_hls_live_tex
         case MPD_HLS_EVENT_BYTERANGE: {
             mpd_hls_live_segment row = {0};
             // Replay owns transient values and represents an empty copy as absent.
-            const mpd_hls_live_text range = transient && value.length == 0 ? (mpd_hls_live_text){0} : value;
+            const mpd_hls_live_text range = transient && value.length == 0 ? ((mpd_hls_live_text){0}) : value;
             measure->timing.implicit_size = read_range(&row, range);
             measure->timing.segment_range = row.range;
             measure->timing.range_flags = row.flags;
@@ -2647,7 +2653,7 @@ static inline bool count_media_tag(mpd_hls_live_text *previous, mpd_hls_live_tex
             if (kind == MPD_HLS_TAG_DATE_RANGE) {
                 const mpd_hls_live_text attributes = {line + tag.attributes_start,
                     event->line_length - tag.attributes_start};
-                status = measure_date_range(measure, attributes, transient);
+                status = measure_date_range(measure, attributes, transient, date_id_filter);
                 if (status < 0)
                     return status;
                 counts->declarations -= status;
@@ -2704,12 +2710,11 @@ static int32_t measure_media_storage(const uint8_t *source, int32_t length, mpd_
     mpd_hls_media_capacity counts = {0};
     mpd_hls_event events[media_event_batch_capacity];
     uint64_t date_id_filter[date_id_filter_words];
-    measure->date_id_filter = date_id_filter;
     bool pending_uri = false;
     while (cursor != end) {
         int32_t count = mpd_hls_read_media_event_batch(source, end, &cursor, &pending_uri, events,
             media_event_batch_capacity);
-        status = measure_media_events(source, events, count, &counts, measure, packed, false);
+        status = measure_media_events(source, events, count, &counts, measure, packed, false, date_id_filter);
         if (status < 0)
             return status;
     }
@@ -2729,7 +2734,7 @@ static int32_t measure_expanded_storage(const mpd_hls_compact_workspace *work, m
         int32_t status = next_expanded_event(work, &reader, &item);
         if (status <= 0)
             return status;
-        status = measure_media_events(item.source, &item.event, 1, output, measure, packed, item.scratch_backed);
+        status = measure_media_events(item.source, &item.event, 1, output, measure, packed, item.scratch_backed, NULL);
         if (status < 0)
             return status;
     }
@@ -2935,11 +2940,11 @@ static int32_t read_media(const uint8_t *source, int32_t length, const uint8_t *
         return status;
 
     date_update updates[date_updates_inline];
-    int32_t date_index[date_index_buckets];
+    date_range_index date_index;
     // Both lane layouts stay intact while rows are appended.
     hls_packed_view row_writers[2];
     live_state state = {
-        .work = work, .date_updates = updates, .date_index = date_index,
+        .work = work, .date_updates = updates, .date_index = &date_index,
         .max_date_index = -1, .text_limit = work->byte_capacity,
         .url_prefix = prefix,
         .previous_prefix = compact_previous ? compact_previous->segments.prefix : (mpd_hls_live_text){0},

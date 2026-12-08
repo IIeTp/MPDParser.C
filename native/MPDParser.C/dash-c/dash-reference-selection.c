@@ -29,14 +29,15 @@ static inline uint64_t hash_url(const uint8_t *text, int32_t offset, int32_t len
     if (length >= 512) {
         uint64_t first = hash, second = hash ^ UINT64_C(0x9e3779b97f4a7c15);
         uint64_t third = hash ^ UINT64_C(0xbf58476d1ce4e5b9), fourth = hash ^ UINT64_C(0x94d049bb133111eb);
-        for (; length - i >= 4 * (int32_t)units_per_word; i += 4 * (int32_t)units_per_word) {
+        do {
             uint64_t words[4];
             __builtin_memcpy(words, url + i, sizeof words);
             first = (first ^ words[0]) * prime;
             second = (second ^ words[1]) * prime;
             third = (third ^ words[2]) * prime;
             fourth = (fourth ^ words[3]) * prime;
-        }
+            i += 4 * (int32_t)units_per_word;
+        } while (length - i >= 4 * (int32_t)units_per_word);
         hash = first ^ __builtin_rotateleft64(second, 13) ^ __builtin_rotateleft64(third, 27) ^
             __builtin_rotateleft64(fourth, 41);
     }

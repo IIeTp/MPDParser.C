@@ -247,6 +247,15 @@ static int32_t duration_pattern_row(dash_xml_view xml, int32_t element, mpd_dash
     return 0;
 }
 
+// Every P has already been validated by find_duration_pattern on the immutable XML view.
+static mpd_dash_timeline_run validated_pattern_row(dash_xml_view xml, int32_t element)
+{
+    uint64_t duration = 0, repeat = 0;
+    pattern_value(xml, element, "d", 1, INT64_MAX, &duration);
+    pattern_value(xml, element, "r", 1, UINT32_MAX, &repeat);
+    return (mpd_dash_timeline_run){.duration = (int64_t)duration, .count = (int64_t)repeat + 1};
+}
+
 static int32_t find_duration_pattern(dash_xml_view xml, int32_t begin, int32_t end, uint64_t id,
     dash_duration_pattern *output)
 {
@@ -366,8 +375,7 @@ static dash_pattern_position locate_pattern_position(dash_xml_view xml, const da
     dash_pattern_position location = {.token = pattern->first, .group = cycles * (uint64_t)pattern->groups,
         .offset = cycles * pattern->duration};
     for (;;) {
-        mpd_dash_timeline_run row;
-        duration_pattern_row(xml, location.token, &row);
+        const mpd_dash_timeline_run row = validated_pattern_row(xml, location.token);
         if (position < (uint64_t)row.count) {
             location.count = row.count - (int64_t)position;
             location.duration = row.duration;
@@ -388,8 +396,7 @@ static void advance_pattern_position(dash_xml_view xml, const dash_duration_patt
     location->token = next_pattern_run(xml, xml.names[location->token].after_token, pattern->end);
     if (location->token == pattern->end)
         location->token = pattern->first;
-    mpd_dash_timeline_run row;
-    duration_pattern_row(xml, location->token, &row);
+    const mpd_dash_timeline_run row = validated_pattern_row(xml, location->token);
     location->count = row.count;
     location->duration = row.duration;
 }

@@ -20,7 +20,9 @@ int32_t hls_compact_append(mpd_hls_compact_rows *rows, const mpd_hls_compact_row
     if (index >= buffer->capacity)
         return MPD_HLS_CAPACITY;
     if (!hls_rows_packed(rows)) {
-        int32_t offset = row->url.bytes ? (int32_t)(row->url.bytes - rows->text) : 0;
+        if (row->url.bytes && !rows->text)
+            return MPD_HLS_INVALID;
+        const int32_t offset = row->url.bytes ? (int32_t)(row->url.bytes - rows->text) : 0;
         mpd_hls_line url = {offset, row->url.length};
         if (index == 0) {
             rows->shared_url = url;

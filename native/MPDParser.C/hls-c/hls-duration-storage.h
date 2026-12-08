@@ -276,7 +276,7 @@ static inline int64_t hls_duration_bytes(hls_duration_header format)
         format.period == 0 && format.count > hls_duration_table_size)
         return hls_duration_header_bytes + hls_duration_word_bytes + (int64_t)format.count * (int64_t)sizeof(uint16_t);
     if (format.count <= 0 || format.values < 0 || format.values > hls_duration_table_size || format.values > format.count ||
-        format.period < 0 || (format.period && (format.period != format.values || format.period > format.count)))
+        (format.period != 0 && format.period != format.values))
         return -1;
     const int64_t values = format.values ? format.values : format.count;
     const unsigned width = hls_duration_width(format);
@@ -305,8 +305,9 @@ static inline mpd_hls_duration_storage hls_duration_measure_plan(const hls_durat
                 bytes = hls_duration_bytes(best);
             }
             uint64_t palette[hls_duration_table_size];
-            values = 0;
-            for (int32_t i = 0; i < period; ++i)
+            palette[0] = measure->table[0];
+            values = 1;
+            for (int32_t i = 1; i < period; ++i)
                 hls_duration_collect(palette, &values, measure->table[i]);
         }
     }

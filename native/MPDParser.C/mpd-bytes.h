@@ -31,21 +31,27 @@ static inline bool mpd_bytes_equal_short(const uint8_t *left, const uint8_t *rig
 {
     if (length >= 8) {
         uint64_t first_left, first_right, last_left, last_right;
+        const size_t last = length - sizeof last_left;
         __builtin_memcpy(&first_left, left, sizeof first_left);
         __builtin_memcpy(&first_right, right, sizeof first_right);
-        __builtin_memcpy(&last_left, left + length - sizeof last_left, sizeof last_left);
-        __builtin_memcpy(&last_right, right + length - sizeof last_right, sizeof last_right);
+        __builtin_memcpy(&last_left, left + last, sizeof last_left);
+        __builtin_memcpy(&last_right, right + last, sizeof last_right);
         return ((first_left ^ first_right) | (last_left ^ last_right)) == 0;
     }
     if (length >= 4) {
         uint32_t first_left, first_right, last_left, last_right;
+        const size_t last = length - sizeof last_left;
         __builtin_memcpy(&first_left, left, sizeof first_left);
         __builtin_memcpy(&first_right, right, sizeof first_right);
-        __builtin_memcpy(&last_left, left + length - sizeof last_left, sizeof last_left);
-        __builtin_memcpy(&last_right, right + length - sizeof last_right, sizeof last_right);
+        __builtin_memcpy(&last_left, left + last, sizeof last_left);
+        __builtin_memcpy(&last_right, right + last, sizeof last_right);
         return ((first_left ^ first_right) | (last_left ^ last_right)) == 0;
     }
-    return mpd_matching_prefix(left, right, length) == length;
+    for (size_t i = 0; i < length; ++i) {
+        if (left[i] != right[i])
+            return false;
+    }
+    return true;
 }
 
 #if defined(__SSE2__)

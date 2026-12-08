@@ -131,7 +131,7 @@ static inline void mpd_trim_utf8(const uint8_t **begin, const uint8_t **end)
             --last;
         uint32_t scalar;
         const int32_t width = mpd_read_utf8_scalar(last, (int32_t)(*end - last), &scalar);
-        if (width != *end - last || !mpd_utf8_whitespace(scalar))
+        if (width == 0 || width != *end - last || !mpd_utf8_whitespace(scalar))
             break;
         *end = last;
     }

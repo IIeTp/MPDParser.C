@@ -191,7 +191,7 @@ static inline bool mpd_url_numeric_next(mpd_url_numeric_recipe *recipe, const ui
             update = true;
         }
 
-        uint8_t pad = natural & bit ? 0 : recipe->widths[field];
+        uint8_t pad = (natural & bit) ? 0 : recipe->widths[field];
         if (update || rule.pad != pad) {
             rule.pad = pad;
             updates[field] = rule;
@@ -295,7 +295,8 @@ static inline bool mpd_url_numeric_matches(const mpd_url_numeric_recipe *recipe,
     const uint8_t *cursor = url, *end = url + length, *literal = recipe->literals;
     const uint8_t *literal_end = literal + recipe->literal_bytes;
     uint8_t number[mpd_url_numeric_max_digits];
-    uint8_t *number_end = number + sizeof number, *digits = number_end;
+    uint8_t *number_end = number + sizeof number;
+    const uint8_t *digits = number_end;
     for (int32_t i = 0;; ++i) {
         const uint16_t span = recipe->literal_lengths[i];
         if (span > end - cursor || span > literal_end - literal ||

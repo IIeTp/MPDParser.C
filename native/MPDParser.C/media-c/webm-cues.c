@@ -154,7 +154,8 @@ int32_t mpd_parse_webm_cues_window(const uint8_t *input, int32_t length, int64_t
     int64_t segment_size = -1;
     int32_t cues_start = -1;
     int32_t cues_end = 0;
-    for (int32_t cursor = 0; length - cursor >= 2;) {
+    int32_t cursor = 0;
+    do {
         webm_element element;
         int32_t status = read_element(input, cursor, length, &max_elements, &element);
         if (status == WEBM_LIMIT)
@@ -178,7 +179,7 @@ int32_t mpd_parse_webm_cues_window(const uint8_t *input, int32_t length, int64_t
         } else {
             cursor = element.unknown_size ? length : element.end;
         }
-    }
+    } while (length - cursor >= 2);
 
     if (cues_start < 0 || segment_size < 0)
         return classify_absent(input, length);
@@ -187,7 +188,7 @@ int32_t mpd_parse_webm_cues_window(const uint8_t *input, int32_t length, int64_t
     int32_t written = 0;
     uint64_t previous = 0;
     uint64_t next_after_window = 0;
-    for (int32_t cursor = cues_start; cues_end - cursor >= 2;) {
+    for (cursor = cues_start; cues_end - cursor >= 2;) {
         webm_element cue;
         int32_t status = read_element(input, cursor, cues_end, &max_elements, &cue);
         if (status == WEBM_LIMIT)

@@ -195,13 +195,14 @@ static inline bool needs_xml_attribute_decode(slice value)
         const __m128i carriage_return = _mm_set1_epi8('\r');
         const __m128i line_feed = _mm_set1_epi8('\n');
         const __m128i tab = _mm_set1_epi8('\t');
-        for (; value.length - i >= 16; i += 16) {
+        do {
             const __m128i input = _mm_loadu_si128((const __m128i_u *)(value.text + i));
             const __m128i whitespace = _mm_or_si128(_mm_cmpeq_epi8(input, carriage_return),
                 _mm_or_si128(_mm_cmpeq_epi8(input, line_feed), _mm_cmpeq_epi8(input, tab)));
             if (_mm_movemask_epi8(_mm_or_si128(_mm_cmpeq_epi8(input, ampersand), whitespace)))
                 return true;
-        }
+            i += 16;
+        } while (value.length - i >= 16);
     }
 #endif
     for (; i < value.length; ++i) {
@@ -665,7 +666,7 @@ static int32_t read_packed_list_values(const plan *p, slice media, slice range_t
     return status;
 }
 
-static int32_t validate_list_tail(plan *p, const mpd_url_base *base, slice media, slice range_token, int32_t literal)
+static int32_t validate_list_tail(const plan *p, const mpd_url_base *base, slice media, slice range_token, int32_t literal)
 {
     slice reference, range;
     int32_t status = read_packed_list_values(p, media, range_token, literal, &reference, &range);
@@ -829,7 +830,7 @@ static unsigned list_replay_flags(slice notes)
                 cursor->replay.position = run->source_first;
                 cursor->replay_end = run->source_last;
                 if (use_notes) {
-                    const slice notes = cursor->replay_prefix.length ? (slice){0} : list_replay_notes(p, child, run);
+                    const slice notes = cursor->replay_prefix.length ? ((slice){0}) : list_replay_notes(p, child, run);
                     cursor->replay_notes = notes.length ? (slice){notes.text + 1, notes.length - 1} : notes;
                     cursor->replay_common_media_prefix = (list_replay_flags(notes) & dash_replay_common_media_prefix) != 0;
                     cursor->replay_literal = p->packed_list && run->longest_value_bytes >= 1024 &&
@@ -1164,10 +1165,10 @@ typedef struct {
             return MPD_DASH_COMPACT_UNSUPPORTED;
         if (count > 1 && try_raw && media.length <= p->size &&
             mpd_url_numeric_matches(&raw, (uint32_t)count, media.text, (size_t)media.length)) {
-            const int32_t length = media.length - raw.literal_bytes + recipe.literal_bytes;
-            if (length <= p->size && length <= mpd_url_numeric_bytes) {
-                if (length > longest)
-                    longest = length;
+            const int32_t url_length = media.length - raw.literal_bytes + recipe.literal_bytes;
+            if (url_length <= p->size && url_length <= mpd_url_numeric_bytes) {
+                if (url_length > longest)
+                    longest = url_length;
                 ++count;
                 continue;
             }
@@ -1233,7 +1234,7 @@ static bool canonical_query_head(slice media)
     int32_t i = host;
     while (i < limit) {
         const unsigned byte = media.text[i];
-        if (byte - 'a' > 25 && byte - '0' > 9 && byte != '.' && byte != '-')
+        if (!((byte >= 'a' && byte <= 'z') || (byte >= '0' && byte <= '9') || byte == '.' || byte == '-'))
             break;
         ++i;
     }
@@ -1377,7 +1378,7 @@ static int32_t packed_list_location(plan *p, const mpd_url_base *base, slice med
             scratch - raw >= (size_t)range_token.length) &&
         dash_read_short_range_utf8(range_token.text, range_token.length, &first, &last);
     slice reference, range;
-    int32_t status = read_packed_list_values(p, media, short_range ? (slice){0} : range_token,
+    int32_t status = read_packed_list_values(p, media, short_range ? ((slice){0}) : range_token,
         literal, &reference, &range);
     if (status < 0 || (reference.length == 0 && !short_range && trim(range).length == 0))
         return status;
@@ -1871,7 +1872,7 @@ static int32_t list_plan(plan *p, const mpd_dash_addressing *address)
                 const uint32_t packet_hash = cache_urls && !same_media ?
                     list_url_cache_hash(p->work->urls, &resource) : previous_packet_hash;
                 if (cache_urls && !same_media && resource.length > 0 && resource.offset == used) {
-                    uint8_t *urls = p->work->urls;
+                    const uint8_t *urls = p->work->urls;
                     url_slot = url_cache + (packet_hash & (list_url_cache_slots - 1));
                     if (url_slot->length == resource.length && url_slot->prefix_bytes == resource.reserved &&
                         mpd_matching_prefix(urls + url_slot->offset, urls + used, (size_t)resource.length) ==
@@ -1965,6 +1966,8 @@ static int32_t set_ordered_list_timing(plan *p, int32_t element, int32_t count);
 
 static int32_t ordered_list_plan(plan *p, const mpd_dash_addressing *address)
 {
+    if (!p->doc->source)
+        return MPD_DASH_INVALID;
     const int32_t element = address->element;
     const int32_t end = child_end(p, element);
     const int32_t init = inherited_list_child(p, element, MPD_DASH_INITIALIZATION);
@@ -2764,7 +2767,7 @@ static int32_t write_expanded_number_span(const plan *p, const dash_bound_templa
     }
 }
 
-static int32_t write_expanded_template(plan *p, const template_window *window, mpd_dash_render_request *request,
+static int32_t write_expanded_template(plan *p, const template_window *window, const mpd_dash_render_request *request,
     bool variable, mpd_dash_location constant, const dash_bound_template *bound)
 {
     int32_t written = 0, source = 0;
@@ -2918,11 +2921,12 @@ static int32_t template_plan(plan *p, const mpd_dash_addressing *address)
 {
     const bool clocked = p->options->now_utc_ticks > 0;
     prepared_template_scope *cache = p->prepared ? &p->prepared->template_scope : NULL;
-    const bool matched = cache && cache->element == address->element && cache->related == address->related &&
-        cache->scratch_capacity == p->size && cache->clocked == clocked;
-    template_attributes attributes = matched ? cache->attributes : read_template_attributes(p, address);
+    const prepared_template_scope *matched =
+        cache && cache->element == address->element && cache->related == address->related &&
+        cache->scratch_capacity == p->size && cache->clocked == clocked ? cache : NULL;
+    template_attributes attributes = matched ? matched->attributes : read_template_attributes(p, address);
     const mpd_xml_token *media = attributes.media;
-    int32_t inherited = matched ? cache->inherited : 0;
+    int32_t inherited = matched ? matched->inherited : 0;
     if (!media || media->length == 0) {
         if (!media) {
             inherited = inherit_period_template(p, address, &attributes);
@@ -2940,10 +2944,10 @@ static int32_t template_plan(plan *p, const mpd_dash_addressing *address)
     int64_t scale, offset, first_number, duration, bandwidth;
     int32_t status = 0;
     if (matched) {
-        scale = cache->scale;
-        offset = cache->offset;
-        first_number = cache->first_number;
-        duration = cache->duration;
+        scale = matched->scale;
+        offset = matched->offset;
+        first_number = matched->first_number;
+        duration = matched->duration;
     } else {
         status = attr_integer(p, attributes.timescale, 1, &scale);
         if (status >= 0)
@@ -2964,7 +2968,7 @@ static int32_t template_plan(plan *p, const mpd_dash_addressing *address)
     p->result.timescale = scale;
     p->result.presentation_time_offset = offset;
 
-    int32_t timeline = matched ? cache->timeline : template_timeline_element(p, address);
+    int32_t timeline = matched ? matched->timeline : template_timeline_element(p, address);
     if (!matched && timeline == 0 && inherited)
         timeline = child_kind(p, inherited, MPD_DASH_SEGMENTTIMELINE);
     if (timeline < 0)
@@ -3011,8 +3015,8 @@ static int32_t template_plan(plan *p, const mpd_dash_addressing *address)
     if (number_limit > 0 && first_number <= number_limit && ckd_add(&declared, number_limit - first_number, 1))
         declared = INT64_MAX;
     int64_t total = number_limit > 0 ? declared : mpd_count_dash_duration_segments(period_ticks, scale, duration);
-    int64_t live_first = p->first, live_last = p->last;
     int32_t timeline_budget = p->last;
+    int64_t live_first = p->first, live_last = timeline_budget;
     int64_t bounded_budget = (int64_t)p->first + p->options->max_references;
     if (!clocked && bounded_budget < timeline_budget)
         timeline_budget = (int32_t)bounded_budget;
@@ -3281,10 +3285,12 @@ static int32_t resolve_template_auxiliary(plan *p, dash_xml_view xml, const mpd_
     slice id, value;
     int64_t bandwidth;
     int32_t status = decode(p, attribute(p, p->track.representation, "id", 2), buffer(p, 4), &id);
-    if (status >= 0)
-        status = attr_integer(p, attribute(p, p->track.representation, "bandwidth", 9), 0, &bandwidth);
-    if (status >= 0)
-        status = decode(p, token, buffer(p, 2), &value);
+    if (status < 0)
+        return status;
+    status = attr_integer(p, attribute(p, p->track.representation, "bandwidth", 9), 0, &bandwidth);
+    if (status < 0)
+        return status;
+    status = decode(p, token, buffer(p, 2), &value);
     if (status < 0 || value.length == 0)
         return status;
 
@@ -3610,6 +3616,7 @@ int32_t mpd_dash_visit_affine_list_segments_utf8(const mpd_dash_affine_list_plan
     uint8_t previous_widths[mpd_url_numeric_fields] = {0};
     uint8_t digits[mpd_url_numeric_max_digits];
     int32_t field_offsets[mpd_url_numeric_fields];
+    field_offsets[0] = recipe.lengths[0];
     int32_t digit_width = 0, previous_length = 0;
     for (int32_t i = 0; i < count; ++i) {
         mpd_dash_plan_segment segment;
@@ -3629,8 +3636,8 @@ int32_t mpd_dash_visit_affine_list_segments_utf8(const mpd_dash_affine_list_plan
             if (increment) {
                 if (digit_width != previous_widths[0]) {
                     digit_width = previous_widths[0];
-                    int32_t offset = 0;
-                    for (int32_t field = 0; field < recipe.fields; ++field) {
+                    int32_t offset = field_offsets[0] + digit_width;
+                    for (int32_t field = 1; field < recipe.fields; ++field) {
                         offset += recipe.lengths[field];
                         field_offsets[field] = offset;
                         offset += digit_width;
@@ -4360,7 +4367,7 @@ static inline bool read_recipe_request(const mpd_dash_recipe_plan *plan, const m
     return length;
 }
 
-static inline bool advance_scaled_time_digits(uint8_t *first, uint8_t *digit, int32_t step)
+static inline bool advance_scaled_time_digits(const uint8_t *first, uint8_t *digit, int32_t step)
 {
     const int32_t sum = *digit + step;
     if (sum <= '9') {
@@ -4530,9 +4537,10 @@ static inline uint8_t next_hex_recipe_digit(uint8_t previous, uint8_t first_lett
     return previous == '9' ? first_letter : previous + 1;
 }
 
-static inline bool increment_hex_recipe_url(uint8_t *first, uint8_t *end, uint8_t first_letter, uint8_t last_letter)
+static inline bool increment_hex_recipe_url(const uint8_t *first, uint8_t *digit, uint8_t first_letter, uint8_t last_letter)
 {
-    uint8_t *digit = end - 1;
+    const uint8_t *end = digit;
+    --digit;
     if (*digit != last_letter) {
         *digit = next_hex_recipe_digit(*digit, first_letter);
         return true;
@@ -4561,7 +4569,7 @@ static inline bool increment_hex_recipe_url(uint8_t *first, uint8_t *end, uint8_
 
     const uint8_t first_letter = bound->kind == DASH_TEMPLATE_HEX_LOWER ? 'a' : 'A';
     const uint8_t last_letter = first_letter + 5;
-    uint8_t *first = output + bound->prefix_length;
+    const uint8_t *first = output + bound->prefix_length;
     row->resource = (mpd_dash_location){.length = length};
     for (int32_t i = 0;;) {
         if (!visitor(context, position, row, output, length))

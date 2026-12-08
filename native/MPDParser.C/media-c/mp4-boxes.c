@@ -24,7 +24,8 @@ int32_t mpd_scan_mp4_boxes(const uint8_t *input, int32_t length, mpd_box_record 
 
     int32_t seen = 0;
     int32_t status = MPD_BOX_SUCCESS;
-    for (int32_t offset = 0; length - offset >= 8;) {
+    int32_t offset = 0;
+    do {
         const uint8_t *box = input + offset;
         int32_t size;
         int32_t header;
@@ -46,7 +47,7 @@ int32_t mpd_scan_mp4_boxes(const uint8_t *input, int32_t length, mpd_box_record 
 
         ++seen;
         offset += size;
-    }
+    } while (length - offset >= 8);
 
     *count = seen;
     // Keep counting a valid prefix past the output capacity, then retry with a larger buffer.

@@ -66,7 +66,8 @@ static inline bool hls_packed_hex_read(const uint8_t *text, int32_t size, int32_
     const __m128i decimal_base = _mm_set1_epi8('0'), fold = _mm_set1_epi8(known_case ? 0 : 0x20);
     const __m128i alpha_base = _mm_set1_epi8((char)(known_case ? known_case : 'a'));
     const __m128i nine = _mm_set1_epi8(9), five = _mm_set1_epi8(5);
-    for (; size - i >= 16; i += 16) {
+    const int32_t full_blocks_end = size & ~15;
+    for (; i < full_blocks_end; i += 16) {
         const __m128i input = _mm_loadu_si128((const __m128i_u *)(text + i));
         const __m128i digit = _mm_sub_epi8(input, decimal_base);
         const __m128i alpha = _mm_sub_epi8(_mm_or_si128(input, fold), alpha_base);
@@ -558,10 +559,11 @@ static inline const uint8_t *hls_packed_literals(const hls_packed_header *header
 static inline int32_t hls_packed_store(hls_packed_view *view, int32_t index, const uint8_t *url, int32_t size)
 {
     const hls_packed_header header = view->header;
-    uint8_t *layout = view->layout, *body = view->body;
+    uint8_t *body = view->body;
     if ((uint32_t)index >= (uint32_t)header.count)
         return MPD_HLS_INVALID;
     if (header.mode == hls_packed_affixes) {
+        const uint8_t *layout = view->layout;
         // A certified relative literal already lives in this lane's header.
         if (size < 0 && url == view->relative_literal.bytes && size == view->relative_literal.length)
             return 0;
@@ -726,12 +728,13 @@ static inline int32_t hls_packed_write_open(hls_packed_header header, const uint
     uint16_t spans[mpd_url_numeric_fields + 1];
     uint8_t widths[mpd_url_numeric_fields];
     int32_t literal_bytes = 0, size = 0;
-    for (int32_t i = 0; i <= header.head; ++i) {
+    // The layout includes the final literal span even with no numeric fields.
+    for (int32_t i = 0;; ++i) {
         uint8_t pad;
         uint64_t value;
         if (fields) {
             spans[i] = fields->spans[i];
-            if (i < header.head) {
+            if (i != header.head) {
                 const mpd_url_numeric_rule *rule = &fields->rules[i];
                 pad = rule->pad;
                 if (!mpd_url_numeric_at(rule, (uint32_t)index, &value))
@@ -741,12 +744,12 @@ static inline int32_t hls_packed_write_open(hls_packed_header header, const uint
             return MPD_HLS_INVALID;
         }
         literal_bytes += spans[i];
-        if (i < header.head) {
-            values[i] = value;
-            const uint8_t natural = mpd_url_numeric_width(value);
-            widths[i] = pad > natural ? pad : natural;
-            size += widths[i];
-        }
+        if (i == header.head)
+            break;
+        values[i] = value;
+        const uint8_t natural = mpd_url_numeric_width(value);
+        widths[i] = pad > natural ? pad : natural;
+        size += widths[i];
     }
     const int32_t digits = header.mode == hls_packed_token ? hls_packed_token_width(header.unit, header.token_flags) : 0;
     size += literal_bytes;

@@ -542,10 +542,13 @@ int32_t mpd_dash_live_window(const mpd_dash_live_metadata *metadata, const mpd_d
     if (status != DASH_LIVE_FILTER_ACTIVE)
         return status;
 
-    mpd_dash_timeline_run numbered = { timing->numbered_start_time, timing->numbered_duration, timing->numbered_count };
-    if (run_count == 0 && numbered.count > 0) {
-        runs = &numbered;
-        run_count = 1;
+    if (run_count == 0) {
+        if (timing->numbered_count <= 0)
+            return 0;
+        const mpd_dash_timeline_run numbered = {timing->numbered_start_time, timing->numbered_duration,
+            timing->numbered_count};
+        status = dash_filter_live_run(&filter, numbered, result);
+        return status < 0 ? status : 0;
     }
 
     mpd_dash_live_range selected = {0};

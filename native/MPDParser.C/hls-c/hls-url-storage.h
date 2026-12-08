@@ -10,13 +10,13 @@ static inline bool hls_valid_prefixed_url(mpd_hls_live_text prefix, mpd_hls_live
 {
     if (url.length >= 0)
         return url.length == 0 || url.bytes != NULL;
-    int32_t size = ~url.length;
-    return prefix.length > 0 && prefix.bytes && (size == 0 || url.bytes) && size <= INT32_MAX - prefix.length;
+    return prefix.length > 0 && prefix.bytes && (url.bytes || url.length == -1) &&
+        ~url.length <= INT32_MAX - prefix.length;
 }
 
 static inline bool hls_equal_bytes(const uint8_t *a, const uint8_t *b, int32_t size)
 {
-    return size == 0 || a == b || mpd_bytes_equal(a, b, (size_t)size);
+    return size == 0 || (a && b && (a == b || mpd_bytes_equal(a, b, (size_t)size)));
 }
 
 static inline bool hls_equal_urls(const mpd_hls_live_text *prefix, mpd_hls_live_text a, mpd_hls_live_text b)
@@ -27,9 +27,10 @@ static inline bool hls_equal_urls(const mpd_hls_live_text *prefix, mpd_hls_live_
         return false;
     const mpd_hls_live_text full = a.length < 0 ? b : a;
     const mpd_hls_live_text tail = a.length < 0 ? a : b;
-    return prefix && full.length >= prefix->length && full.length - prefix->length == ~tail.length &&
+    const int32_t tail_size = ~tail.length;
+    return prefix && full.length >= prefix->length && full.length - prefix->length == tail_size &&
         hls_equal_bytes(full.bytes, prefix->bytes, prefix->length) &&
-        hls_equal_bytes(full.bytes + prefix->length, tail.bytes, ~tail.length);
+        (tail_size == 0 || (full.bytes && hls_equal_bytes(full.bytes + prefix->length, tail.bytes, tail_size)));
 }
 
 static inline void hls_append_shared_prefix(mpd_url_span shared, mpd_hls_live_text *prefix,
@@ -87,18 +88,23 @@ static inline int32_t hls_store_url(const mpd_url_base *base, mpd_url_span share
         return size;
     if (size > room)
         return MPD_HLS_CAPACITY;
-    if (split) {
-        const hls_url_split_sizes sizes = hls_split_url_sizes(size, shared, prefix->length != 0);
+    uint8_t *prefix_destination = NULL;
+    if (split && prefix) {
+        const bool prefix_stored = prefix->length != 0;
+        const hls_url_split_sizes sizes = hls_split_url_sizes(size, shared, prefix_stored);
         if (sizes.full > INT32_MAX)
             return MPD_HLS_INVALID;
-        if (sizes.stored > (size_t)room)
-            return MPD_HLS_CAPACITY;
+        if (!prefix_stored) {
+            if (!out || sizes.stored > (size_t)room)
+                return MPD_HLS_CAPACITY;
+            prefix_destination = out + size;
+        }
     }
 
-    *url = (mpd_hls_live_text){out, split ? ~size : size};
+    *url = (mpd_hls_live_text){out, split && prefix ? ~size : size};
     *used += size;
-    if (split && prefix->length == 0)
-        hls_append_shared_prefix(shared, prefix, out + size, used);
+    if (prefix_destination)
+        hls_append_shared_prefix(shared, prefix, prefix_destination, used);
     return 0;
 }
 

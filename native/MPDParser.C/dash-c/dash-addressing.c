@@ -471,8 +471,9 @@ typedef struct {
     uint8_t *scratch;
     int32_t capacity;
     int32_t *required;
-    bool *over_start_capacity;
-    bool *decoded_value;
+    bool check_start_capacity;
+    bool over_start_capacity;
+    bool decoded_value;
 } duration_scratch;
 
 typedef enum {
@@ -497,7 +498,7 @@ static bool matching_duration_name(dash_xml_view view, int32_t attribute, durati
 }
 
 static int32_t read_duration(dash_xml_view view, int32_t element, duration_name name,
-    duration_scratch scratch, int64_t *ticks)
+    duration_scratch *scratch, int64_t *ticks)
 {
     for (int32_t a = element + 1; a < view.token_count && view.tokens[a].kind == MPD_XML_ATTRIBUTE; ++a) {
         if (!matching_duration_name(view, a, name))
@@ -516,15 +517,18 @@ static int32_t read_duration(dash_xml_view view, int32_t element, duration_name 
             if (value[i] != '&')
                 continue;
 
-            if (scratch.decoded_value)
-                *scratch.decoded_value = true;
-            int32_t decoded = mpd_decode_dash_xml_value_utf8(value, length, scratch.scratch, scratch.capacity, 1);
+            scratch->decoded_value = true;
+            int32_t decoded = mpd_decode_dash_xml_value_utf8(value, length, scratch->scratch, scratch->capacity, 1);
             if (decoded == -2)
-                *scratch.required = length;
+                *scratch->required = length;
+            if (decoded < 0)
+                return decoded;
+            if (decoded > scratch->capacity)
+                return MPD_DASH_INVALID;
 
-            if (decoded > DASH_PERIOD_START_SCRATCH && scratch.over_start_capacity)
-                *scratch.over_start_capacity = true;
-            return decoded < 0 ? decoded : mpd_dash_parse_duration_utf8(scratch.scratch, decoded, ticks);
+            if (decoded > DASH_PERIOD_START_SCRATCH && scratch->check_start_capacity)
+                scratch->over_start_capacity = true;
+            return mpd_dash_parse_duration_utf8(scratch->scratch, decoded, ticks);
         }
         return 0;
     }
@@ -544,19 +548,19 @@ static int32_t following_period(dash_xml_view view, int32_t child, int32_t end)
 }
 
 [[gnu::always_inline]] static inline int32_t scan_period_prefix(dash_xml_view view, int32_t root, int32_t end, int32_t selected,
-    duration_scratch scratch, int32_t *successor, int64_t *ticks, dash_period_scan *scan)
+    duration_scratch *scratch, int32_t *successor, int64_t *ticks, dash_period_scan *scan)
 {
     int64_t start = 0;
     bool known = true;
-    const bool check_start_capacity = scratch.over_start_capacity != NULL;
+    const bool check_start_capacity = scratch->check_start_capacity;
     int32_t child;
-    if (scan && scan->period > 0 && scan->period <= selected && scan->scratch_capacity == scratch.capacity &&
+    if (scan && scan->period > 0 && scan->period <= selected && scan->scratch_capacity == scratch->capacity &&
         scan->check_start_capacity == check_start_capacity) {
         child = scan->period;
         start = scan->start;
         known = scan->known;
         if (check_start_capacity)
-            *scratch.over_start_capacity = scan->over_start_capacity;
+            scratch->over_start_capacity = scan->over_start_capacity;
     } else {
         child = next_period(view, root + 1, end);
     }
@@ -565,9 +569,9 @@ static int32_t following_period(dash_xml_view view, int32_t child, int32_t end)
         if (child == selected && scan) {
             scan->start = start;
             scan->period = child;
-            scan->scratch_capacity = scratch.capacity;
+            scan->scratch_capacity = scratch->capacity;
             scan->known = known;
-            scan->over_start_capacity = check_start_capacity && *scratch.over_start_capacity;
+            scan->over_start_capacity = check_start_capacity && scratch->over_start_capacity;
             scan->check_start_capacity = check_start_capacity;
         }
         int32_t status = read_duration(view, child, period_start_name, scratch, &start);
@@ -604,12 +608,6 @@ static int32_t following_period(dash_xml_view view, int32_t child, int32_t end)
     return MPD_DASH_INVALID;
 }
 
-static int32_t scan_period_start(dash_xml_view view, int32_t root, int32_t end, int32_t selected,
-    duration_scratch scratch, int32_t *successor, int64_t *ticks)
-{
-    return scan_period_prefix(view, root, end, selected, scratch, successor, ticks, NULL);
-}
-
 [[gnu::always_inline]] static inline int32_t resolve_period_timing(dash_xml_view view, int32_t root, int32_t selected,
     uint8_t *scratch, int32_t scratch_capacity, int32_t *scratch_required, int64_t *ticks,
     dash_period_start *period_start, dash_period_scan *scan)
@@ -620,8 +618,8 @@ static int32_t scan_period_start(dash_xml_view view, int32_t root, int32_t end, 
         return MPD_DASH_INVALID;
 
     *scratch_required = 0;
-    duration_scratch decoding = {scratch, scratch_capacity, scratch_required, NULL, NULL};
-    int32_t declared = read_duration(view, selected, period_duration_name, decoding, ticks);
+    duration_scratch decoding = {.scratch = scratch, .capacity = scratch_capacity, .required = scratch_required};
+    int32_t declared = read_duration(view, selected, period_duration_name, &decoding, ticks);
     if (declared != 0)
         return declared;
 
@@ -631,13 +629,10 @@ static int32_t scan_period_start(dash_xml_view view, int32_t root, int32_t end, 
         mpd_duration = scan->mpd_duration;
         have_mpd_duration = scan->mpd_duration_status;
     } else {
-        bool decoded = false;
-        if (scan)
-            decoding.decoded_value = &decoded;
-        have_mpd_duration = read_duration(view, root, mpd_duration_name, decoding, &mpd_duration);
-        decoding.decoded_value = NULL;
+        decoding.decoded_value = false;
+        have_mpd_duration = read_duration(view, root, mpd_duration_name, &decoding, &mpd_duration);
         // Entity decoding can write to the current request's scratch.
-        if (scan && !decoded && have_mpd_duration >= 0) {
+        if (scan && !decoding.decoded_value && have_mpd_duration >= 0) {
             scan->mpd_duration = mpd_duration;
             scan->mpd_duration_status = have_mpd_duration;
             scan->mpd_duration_cached = true;
@@ -646,20 +641,16 @@ static int32_t scan_period_start(dash_xml_view view, int32_t root, int32_t end, 
     if (have_mpd_duration < 0)
         return have_mpd_duration;
 
-    bool over_start_capacity = false;
-    if (period_start && scratch_capacity > DASH_PERIOD_START_SCRATCH)
-        decoding.over_start_capacity = &over_start_capacity;
+    decoding.check_start_capacity = period_start && scratch_capacity > DASH_PERIOD_START_SCRATCH;
     int32_t successor;
     int64_t start = 0;
-    const int32_t has_start = scan
-        ? scan_period_prefix(view, root, end, selected, decoding, &successor, &start, scan)
-        : scan_period_start(view, root, end, selected, decoding, &successor, &start);
+    const int32_t has_start = scan_period_prefix(view, root, end, selected, &decoding, &successor, &start, scan);
     if (has_start < 0)
         return has_start;
     if (period_start)
-        *period_start = (dash_period_start){start, over_start_capacity ? MPD_DASH_CAPACITY : has_start};
+        *period_start = (dash_period_start){start, decoding.over_start_capacity ? MPD_DASH_CAPACITY : has_start};
 
-    decoding.over_start_capacity = NULL;
+    decoding.check_start_capacity = false;
     int64_t boundary = mpd_duration;
     int32_t has_boundary = have_mpd_duration;
     if (successor > 0) {
@@ -667,11 +658,9 @@ static int32_t scan_period_start(dash_xml_view view, int32_t root, int32_t end, 
             boundary = scan->successor_start;
             has_boundary = scan->successor_start_status;
         } else {
-            bool decoded = false;
-            if (scan)
-                decoding.decoded_value = &decoded;
-            has_boundary = read_duration(view, successor, period_start_name, decoding, &boundary);
-            if (scan && !decoded && has_boundary >= 0) {
+            decoding.decoded_value = false;
+            has_boundary = read_duration(view, successor, period_start_name, &decoding, &boundary);
+            if (scan && !decoding.decoded_value && has_boundary >= 0) {
                 scan->successor = successor;
                 scan->successor_start = boundary;
                 scan->successor_start_status = has_boundary;
@@ -725,10 +714,8 @@ int32_t mpd_dash_resolve_period_duration_utf8(const uint8_t *text, int32_t text_
 
     uint8_t bytes[DASH_PERIOD_START_SCRATCH];
     int32_t required = 0;
-    duration_scratch scratch = {bytes, sizeof bytes, &required, NULL, NULL};
-    return scan
-        ? scan_period_prefix(view, document->root, end, period, scratch, NULL, result, scan)
-        : scan_period_start(view, document->root, end, period, scratch, NULL, result);
+    duration_scratch scratch = {.scratch = bytes, .capacity = sizeof bytes, .required = &required};
+    return scan_period_prefix(view, document->root, end, period, &scratch, NULL, result, scan);
 }
 
 int32_t mpd_dash_read_period_start_utf8(const mpd_dash_document *document, const mpd_xml_token *tokens,

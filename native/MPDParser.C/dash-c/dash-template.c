@@ -495,7 +495,7 @@ int32_t mpd_format_dash_template_numbers_utf8(const mpd_dash_segment_values *inp
     for (int32_t index = 0; index < count; ++index) {
         uint8_t *end = destination + stride;
         int64_t value = kind == PART_TIME ? input[index].time : input[index].number;
-        uint8_t *start = write_number(end, value, kind, width);
+        const uint8_t *start = write_number(end, value, kind, width);
         lengths[index] = (uint8_t)(end - start);
         destination = end;
     }

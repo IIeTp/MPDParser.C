@@ -70,9 +70,9 @@ static int32_t read_document(const uint8_t *source, int32_t length, int32_t max_
         if (written <= 0)
             return written < 0 ? written : MPD_DASH_INVALID;
 
-        source = workspace->clean;
+        source = clean;
         length = written;
-        if (remove_one && cleanup == dash_c0_single_valid_xml && source == clean &&
+        if (remove_one && cleanup == dash_c0_single_valid_xml &&
             (scan == mpd_scan_dash_xml_document_utf8 || scan == dash_scan_buffered_sparse_document)) {
             count = dash_scan_valid_buffered_document(source, length, workspace->tokens,
                 workspace->token_capacity, scan == dash_scan_buffered_sparse_document);

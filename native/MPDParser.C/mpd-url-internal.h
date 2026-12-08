@@ -77,7 +77,7 @@ static inline mpd_url_span mpd_url_flat_relative_tail(mpd_url_span text)
 
 static inline bool mpd_uri_unreserved(unsigned c)
 {
-    return (c | 32u) - 'a' <= 'z' - 'a' || c - '0' <= 9 ||
+    return (c | 32u) - 'a' <= 'z' - 'a' || (c >= '0' && c <= '9') ||
         c == '-' || c == '.' || c == '_' || c == '~';
 }
 

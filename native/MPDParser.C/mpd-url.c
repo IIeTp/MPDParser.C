@@ -80,11 +80,11 @@ __attribute__((noinline))
 const uint8_t *mpd_url_first_path_marker_block(const uint8_t *start, const uint8_t *end)
 {
     const __m128i query = _mm_set1_epi8('?'), fragment = _mm_set1_epi8('#');
-    const __m128i slash = _mm_set1_epi8('/'), colon = _mm_set1_epi8(':'), escape = _mm_set1_epi8('%');
+    const __m128i slash_bytes = _mm_set1_epi8('/'), colon = _mm_set1_epi8(':'), escape = _mm_set1_epi8('%');
     for (; end - start >= 16; start += 16) {
         const __m128i bytes = _mm_loadu_si128((const __m128i_u *)start);
         const __m128i endings = _mm_or_si128(_mm_cmpeq_epi8(bytes, query), _mm_cmpeq_epi8(bytes, fragment));
-        const __m128i separators = _mm_or_si128(_mm_cmpeq_epi8(bytes, slash), _mm_cmpeq_epi8(bytes, colon));
+        const __m128i separators = _mm_or_si128(_mm_cmpeq_epi8(bytes, slash_bytes), _mm_cmpeq_epi8(bytes, colon));
         const __m128i markers = _mm_or_si128(_mm_or_si128(endings, separators), _mm_cmpeq_epi8(bytes, escape));
         const unsigned mask = (unsigned)_mm_movemask_epi8(markers);
         if (mask != 0)
@@ -630,7 +630,7 @@ static int32_t write_plan(url_plan plan, url_path_scan scan, uint8_t *out, int32
 }
 
 static bool valid_reference(const uint8_t *reference, int32_t reference_length, int32_t mode,
-                            uint8_t *output, int32_t capacity)
+                            const uint8_t *output, int32_t capacity)
 {
     return reference_length >= 0 && capacity >= 0 &&
         (reference || reference_length == 0) && (output || capacity == 0) &&

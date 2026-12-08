@@ -23,7 +23,7 @@ set_target_properties(mpdparser_c_objects PROPERTIES
     C_STANDARD_REQUIRED ON
     C_EXTENSIONS OFF
     POSITION_INDEPENDENT_CODE ON)
-target_compile_options(mpdparser_c_objects PRIVATE -ffreestanding -fno-builtin -Wall -Wextra -Werror)
+target_compile_options(mpdparser_c_objects PRIVATE -ffreestanding -fno-builtin -Wall -Wextra -Werror -pedantic-errors)
 
 add_library(mpdparser_c SHARED $<TARGET_OBJECTS:mpdparser_c_objects>)
 add_library(mpdparser_c_test STATIC EXCLUDE_FROM_ALL $<TARGET_OBJECTS:mpdparser_c_objects>)
