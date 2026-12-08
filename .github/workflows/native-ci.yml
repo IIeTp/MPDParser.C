@@ -22,13 +22,13 @@ jobs:
 
       - name: Install LLVM-MinGW
         run: |
-          $release = '20260922'
+          $release = '20261202'
           $distribution = "llvm-mingw-$release-ucrt-x86_64"
           $archive = Join-Path $env:RUNNER_TEMP "$distribution.zip"
           $url = "https://github.com/mstorsjo/llvm-mingw/releases/download/$release/$distribution.zip"
           curl.exe --fail --location --retry 3 --silent --show-error --output $archive $url
           if ($LASTEXITCODE -ne 0) { throw 'LLVM-MinGW download failed.' }
-          $expected = 'e3ad77d117a4bea19a7a3b333341824d79a5a371004a10e25b8504e7b3047666'
+          $expected = '89853ceeae5863c9e69b13576d0da910b586aff5b250a3a4c2951cd71b497158'
           if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ine $expected) {
               throw 'LLVM-MinGW archive checksum mismatch.'
           }
