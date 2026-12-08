@@ -44,4 +44,14 @@ static inline test_library test_library_open(const test_path_char *path)
 }
 #endif
 
+static inline void test_clear_bytes(void *memory, size_t count)
+{
+    /* Keep the overwrite observable when the test frees its input next. */
+    volatile unsigned char *bytes = memory;
+    while (count != 0) {
+        *bytes++ = 0;
+        --count;
+    }
+}
+
 #endif

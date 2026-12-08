@@ -345,7 +345,7 @@ static void check_signed_affixes(typeof(&mpd_hls_measure_packed_media_utf8) meas
     memcpy(mutable_base, base, sizeof base);
     assert(read(input, length, mutable_base, sizeof mutable_base - 1, NULL, &workspace, &plan, &snapshot) == 0);
     memset(mutable_base, 0, sizeof mutable_base);
-    SecureZeroMemory(playlist, (size_t)length);
+    test_clear_bytes(playlist, (size_t)length);
     free(playlist);
     for (int32_t i = 0; i < count; ++i) {
         const char *tail = urls[i][0] == '.' ? urls[i] + 2 : urls[i];

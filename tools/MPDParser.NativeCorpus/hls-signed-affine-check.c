@@ -127,7 +127,7 @@ int test_main(int argc, test_path_char **argv)
     };
     mpd_hls_compact_snapshot view;
     assert(read(input, length, base, sizeof base - 1, NULL, &work, &plan, &view) == 0);
-    SecureZeroMemory(input, (size_t)length);
+    test_clear_bytes(input, (size_t)length);
     free(input);
     check_urls(write, &view, 0, seed_rows, false);
 
