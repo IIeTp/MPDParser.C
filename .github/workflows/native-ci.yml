@@ -51,7 +51,7 @@ jobs:
             compiler: clang
             library: libmpdparser_c.dylib
           - rid: osx-arm64
-            runner: macos-26
+            runner: macos-15
             compiler: clang
             library: libmpdparser_c.dylib
 
@@ -89,6 +89,13 @@ jobs:
       - name: Build Windows C23 library
         if: runner.os == 'Windows'
         run: ./native/MPDParser.C/Build-Native.ps1 -LlvmBin $env:LLVM_BIN -OutputDirectory $env:NATIVE_BUILD -Architecture ${{ matrix.architecture }}
+
+      - name: Select Xcode on macOS ARM64
+        if: matrix.rid == 'osx-arm64'
+        run: |
+          $xcode = '/Applications/Xcode_26.3.app/Contents/Developer'
+          if (!(Test-Path -LiteralPath $xcode -PathType Container)) { throw 'Xcode 26.3 is missing.' }
+          "DEVELOPER_DIR=$xcode" >> $env:GITHUB_ENV
 
       - name: Build POSIX C23 library
         if: runner.os != 'Windows'
