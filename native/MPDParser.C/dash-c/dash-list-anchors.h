@@ -65,13 +65,14 @@ static inline bool dash_list_anchor_key_equal(const uint8_t *left, const uint8_t
     const dash_list_anchor anchor = new_anchor ?
         (dash_list_anchor){.offset = *used, .length = length} : anchors->entries[index];
     const int32_t common = anchor.length < length ? anchor.length : length;
-    const int32_t prefix_limit = common < UINT16_MAX ? common : UINT16_MAX;
+    const int32_t max_affix = (int32_t)UINT16_MAX;
+    const int32_t prefix_limit = common < max_affix ? common : max_affix;
     const uint8_t *anchor_bytes = new_anchor ? url : arena + anchor.offset;
     const int32_t prefix = new_anchor ? prefix_limit :
         dash_list_anchor_key_bytes + (int32_t)mpd_matching_prefix(
             anchor_bytes + dash_list_anchor_key_bytes, url + dash_list_anchor_key_bytes,
             (size_t)(prefix_limit - dash_list_anchor_key_bytes));
-    const int32_t suffix_limit = common - prefix < UINT16_MAX ? common - prefix : UINT16_MAX;
+    const int32_t suffix_limit = common - prefix < max_affix ? common - prefix : max_affix;
     const int32_t suffix = new_anchor ? suffix_limit : (int32_t)mpd_matching_suffix(
         anchor_bytes + anchor.length, url + length, (size_t)suffix_limit);
 

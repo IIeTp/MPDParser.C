@@ -587,7 +587,7 @@ static int32_t project_run(projection *p, const uint8_t *name_prefix, int32_t pr
         value.has_range |= ranged;
         const int32_t longest = ranged && range.length > media.length ? range.length : media.length;
         if (longest > value.longest_value_bytes)
-            value.longest_value_bytes = longest > UINT16_MAX ? UINT16_MAX : (uint16_t)longest;
+            value.longest_value_bytes = longest > (int32_t)UINT16_MAX ? UINT16_MAX : (uint16_t)longest;
         if (media.length >= dash_list_anchor_threshold && value.long_prefixes <= dash_list_anchor_count + 1)
             value.long_prefixes = count_long_prefix(long_keys, value.long_prefixes, &recent_prefix, input + media.offset);
         const int32_t skipped = skip_space(&p->cursor, p->source, input, capacity, end);

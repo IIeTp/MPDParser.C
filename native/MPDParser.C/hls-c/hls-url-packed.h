@@ -355,7 +355,7 @@ static inline int32_t hls_packed_storage_size(const hls_packed_header *header, i
         return -1;
     }
     if ((header->unit < 0 ? minimum > header->body : minimum != header->body) ||
-        (header->unit == hls_packed_end16 && header->body - minimum > UINT16_MAX) ||
+        (header->unit == hls_packed_end16 && header->body - minimum > (int32_t)UINT16_MAX) ||
         ckd_add(&total, layout, header->body))
         return -1;
     return total;
@@ -383,8 +383,8 @@ static inline void hls_packed_choose_affixes(const hls_packed_probe *probe, int3
         return;
     // At most seven extra bytes per row fit cumulative corrections in a byte.
     const int32_t unit = probe->fixed ? probe->first_size - saved
-        : probe->longest - probe->shortest <= UINT8_MAX / hls_packed_block_rows ? hls_packed_end8
-        : core <= UINT16_MAX ? hls_packed_end16 : hls_packed_end32;
+        : probe->longest - probe->shortest <= (int32_t)UINT8_MAX / hls_packed_block_rows ? hls_packed_end8
+        : core <= (int32_t)UINT16_MAX ? hls_packed_end16 : hls_packed_end32;
     const int32_t index_bytes = unit < 0 ? hls_packed_index_bytes(unit, probe->count) : 0;
     int32_t body;
     if (index_bytes < 0 || ckd_add(&body, core, index_bytes))
