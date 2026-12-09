@@ -37,6 +37,63 @@ static mpd_hls_compact_workspace workspace(const mpd_hls_media_storage *plan, ui
     };
 }
 
+static void check_direct_declarations(typeof(&mpd_hls_prepare_packed_media_source_utf8) prepare,
+    typeof(&mpd_hls_read_prepared_packed_media_source_utf8) read)
+{
+    enum { date_count = 64 };
+    static const char header[] = "#EXTM3U\n#EXT-X-TARGETDURATION:4\n";
+    static const char footer[] = "#EXTINF:4,\nmedia.m4s\n";
+    static const uint8_t base[] = "https://example.test/a/index.m3u8";
+    char source[8192];
+    memcpy(source, header, sizeof header - 1);
+    int32_t used = sizeof header - 1;
+    for (int32_t i = 0; i < date_count; ++i) {
+        const int32_t remaining = (int32_t)sizeof source - used;
+        const int written = snprintf(source + used, (size_t)remaining,
+            "#EXT-X-DATERANGE:ID=\"event-%02d\",START-DATE=\"2026-03-05T00:00:00Z\",X-MODE=\"stable\"\n", i);
+        assert(written > 0 && written < remaining);
+        used += written;
+    }
+    memcpy(source + used, footer, sizeof footer - 1);
+    used += sizeof footer - 1;
+
+    uint8_t window[128], retained[512];
+    fixture_source reader = {(const uint8_t *)source, used, 0};
+    mpd_hls_seekable_source input = {
+        .read_at = read_one, .context = &reader, .length = used,
+        .window = window, .window_capacity = sizeof window,
+        .retained = retained, .retained_capacity = sizeof retained
+    };
+    mpd_hls_prepared_packed_media_source prepared;
+    assert(prepare(&input, base, sizeof base - 1, &prepared) == 0);
+    const mpd_hls_media_storage *size = &prepared.storage.media;
+    assert(size->rows.declarations == date_count && size->rows.segments == 1 && size->segment_runs == 1);
+    uint8_t text[8192];
+    mpd_hls_live_declaration declarations[date_count];
+    mpd_hls_compact_run run;
+    assert(size->text_bytes > 0 && (size_t)size->text_bytes <= sizeof text);
+    const mpd_hls_compact_workspace work = {
+        .media = {.bytes = text, .byte_capacity = size->text_bytes,
+            .declarations = declarations, .declaration_capacity = date_count},
+        .segments = {.runs = &run, .run_capacity = 1, .capacity = 1}
+    };
+    mpd_hls_compact_snapshot result;
+    assert(read(&prepared, &work, &result) == 0);
+    assert(result.media.segment_count == 1 && result.media.declaration_count == date_count);
+    test_clear_bytes(window, sizeof window);
+    test_clear_bytes(retained, sizeof retained);
+    test_clear_bytes(source, sizeof source);
+    for (int32_t i = 0; i < date_count; ++i) {
+        char expected[96];
+        const int length = snprintf(expected, sizeof expected,
+            "ID=\"event-%02d\",START-DATE=\"2026-03-05T00:00:00Z\",X-MODE=\"stable\"", i);
+        const mpd_hls_live_declaration *row = result.media.declarations + i;
+        assert(row->kind == MPD_HLS_TAG_DATE_RANGE && row->attributes.length == length);
+        assert(memcmp(row->attributes.bytes, expected, (size_t)length) == 0);
+        assert(row->id.length == 8 && memcmp(row->id.bytes, expected + 4, 8) == 0);
+    }
+}
+
 int test_main(int argc, test_path_char **argv)
 {
     assert(argc == 2);
@@ -129,6 +186,7 @@ int test_main(int argc, test_path_char **argv)
     reader = (fixture_source){(const uint8_t *)embedded_variable, sizeof embedded_variable - 1, 0};
     tagged.length = reader.length;
     assert(prepare(&tagged, base, sizeof base - 1, &prepared) == MPD_HLS_MEDIA_UNSUPPORTED);
+    check_direct_declarations(prepare, read);
     test_library_close(library);
     puts("HLS packed prepared source refill and ownership passed");
     return 0;

@@ -78,7 +78,7 @@ typedef struct {
     bool duration_valid, sequence_exhausted, gap, reuse_previous_prefix;
     bool transient_line, had_resolved, adaptive_prefix, checked_prefix;
     bool capture_segment_decimal, capture_part_decimal;
-    bool date_index_ready;
+    bool date_index_ready, own_source_declarations;
 } live_state;
 
 #define LIVE_LIT(text, literal) \
@@ -1660,7 +1660,7 @@ static int32_t read_declaration(live_state *state, int32_t kind, mpd_hls_live_te
         if (status < 0)
             return status;
     }
-    if (state->transient_line) {
+    if (state->transient_line || state->own_source_declarations) {
         const int32_t status = own_declaration_attributes(state, &row);
         if (status < 0)
             return status;
@@ -1671,6 +1671,8 @@ static int32_t read_declaration(live_state *state, int32_t kind, mpd_hls_live_te
         // Keep past attribute lists as views until all updates have been seen.
         int32_t history = (int32_t)prior->last_msn;
         if (!same_text(prior->attributes, row.attributes)) {
+            if (state->own_source_declarations)
+                return MPD_HLS_INVALID;
             history = remember_date_update(state, prior);
             if (history < 0)
                 return history;
@@ -3276,7 +3278,8 @@ static int32_t prepare_packed_writer(const mpd_hls_compact_rows *rows, hls_packe
 }
 static int32_t read_media(const uint8_t *source, int32_t length, const uint8_t *effective_url, int32_t url_length,
 #ifdef MPD_HLS_PREPARED_TU
-    const mpd_hls_seekable_source *seekable, const mpd_hls_compact_workspace *compact_work, const mpd_hls_compact_snapshot *compact_previous,
+    const mpd_hls_seekable_source *seekable, bool own_source_declarations,
+    const mpd_hls_compact_workspace *compact_work, const mpd_hls_compact_snapshot *compact_previous,
 #else
     const mpd_hls_compact_workspace *compact_work, const mpd_hls_compact_snapshot *compact_previous,
 #endif
@@ -3337,9 +3340,10 @@ static int32_t read_media(const uint8_t *source, int32_t length, const uint8_t *
         .media_sequence_event = -1, .discontinuity_event = -1, .skip_event = -1, .old_key = -1, .old_map = -1
     };
 #ifdef MPD_HLS_PREPARED_TU
-    if (seekable)
+    if (seekable) {
+        state.own_source_declarations = own_source_declarations;
         status = read_seekable_media_events(&state, seekable, effective_url, url_length);
-    else
+    } else
         status = lines.edit_count ? read_expanded_lines(&state, lines, effective_url, url_length)
             : read_streamed_events(&state, source, length, effective_url, url_length, lines.source != NULL);
 #else
@@ -3455,6 +3459,7 @@ static bool packed_rows_complete(const mpd_hls_compact_rows *rows)
 
 #ifdef MPD_HLS_PREPARED_TU
 static int32_t read_compact_media(const uint8_t *source, int32_t length, const mpd_hls_seekable_source *seekable,
+    bool own_source_declarations,
 #else
 static int32_t read_compact_media(const uint8_t *source, int32_t length,
 #endif
@@ -3515,7 +3520,7 @@ static int32_t read_compact_media(const uint8_t *source, int32_t length,
 
     mpd_hls_live_text prefix = {0};
 #ifdef MPD_HLS_PREPARED_TU
-    const int32_t status = read_media(source, length, effective_url, url_length, seekable, workspace, previous, &view,
+    const int32_t status = read_media(source, length, effective_url, url_length, seekable, own_source_declarations, workspace, previous, &view,
 #else
     const int32_t status = read_media(source, length, effective_url, url_length, workspace, previous, &view,
 #endif

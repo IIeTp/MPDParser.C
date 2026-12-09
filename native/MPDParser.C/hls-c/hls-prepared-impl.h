@@ -1,9 +1,13 @@
 // Source-side implementation included only by the prepared HLS unit.
 
+static_assert(sizeof(mpd_hls_prepared_media_source) == 152 &&
+    sizeof(mpd_hls_prepared_packed_media_source) == 2920, "HLS prepared source ABI");
+enum { source_direct_declarations = 1, source_retry_declarations = 1 };
+
 typedef struct {
     const mpd_hls_seekable_source *source;
     int32_t fetched, buffered, consumed, retained, borrowed, longest_media;
-    bool pending_uri;
+    bool pending_uri, declaration_capacity;
 } hls_source_reader;
 
 static bool source_overlap(const uint8_t *a, int32_t a_size, const uint8_t *b, int32_t b_size)
@@ -151,7 +155,7 @@ static int32_t retain_source_text(hls_source_reader *reader, const uint8_t **tex
 
 // Zero means the whole batch still refers to the window. On error, count
 // contains the accepted prefix, which can still contain retained events.
-static int32_t retain_source_events(hls_source_reader *reader, hls_media_event *events, int32_t *count, bool check_pending)
+static int32_t retain_source_events(hls_source_reader *reader, hls_media_event *events, int32_t *count, bool check_pending, bool direct_declarations)
 {
     bool retained = false;
     for (int32_t i = 0; i < *count; ++i) {
@@ -159,7 +163,8 @@ static int32_t retain_source_events(hls_source_reader *reader, hls_media_event *
         const uint8_t *text = reader->source->window + event->start;
         switch (event->kind) {
         case MPD_HLS_EVENT_OTHER: {
-            if (mpd_match_ascii_prefix(text, (size_t)event->length, "#EXT-X-PART:", 12, false))
+            if (direct_declarations ||
+                mpd_match_ascii_prefix(text, (size_t)event->length, "#EXT-X-PART:", 12, false))
                 break;
             hls_snapshot_tag tag;
             if (hls_read_snapshot_with_decimal(text, event->length, false, &tag, NULL) <= MPD_HLS_TAG_NONE)
@@ -170,6 +175,7 @@ static int32_t retain_source_events(hls_source_reader *reader, hls_media_event *
             const int32_t status = retain_source_text(reader, &text, event->length);
             if (status < 0) {
                 *count = i;
+                reader->declaration_capacity = event->kind == MPD_HLS_EVENT_OTHER && status == MPD_HLS_CAPACITY;
                 return status;
             }
             event->start = INT32_MIN + (int32_t)(text - reader->source->retained);
@@ -193,7 +199,7 @@ static int32_t retain_source_events(hls_source_reader *reader, hls_media_event *
     return retained;
 }
 
-enum { borrowed_reference_limit = 2 * compact_url_cache + 8 };
+enum { borrowed_reference_limit = 2 * compact_url_cache + 16 };
 
 typedef struct {
     mpd_hls_live_text *slot;
@@ -343,7 +349,7 @@ static int32_t read_seekable_media_events(live_state *state, const mpd_hls_seeka
         while (cursor < end) {
             int32_t count = mpd_hls_read_media_event_batch(source->window, end, &cursor,
                 &reader.pending_uri, events, media_event_batch_capacity);
-            const int32_t prepared = retain_source_events(&reader, events, &count, false);
+            const int32_t prepared = retain_source_events(&reader, events, &count, false, state->own_source_declarations);
             if (prepared < 0)
                 return prepared;
             for (int32_t i = 0; i < count;) {
@@ -373,7 +379,7 @@ static int32_t read_seekable_media_events(live_state *state, const mpd_hls_seeka
 }
 
 [[gnu::noinline]] static int32_t preserve_source_measurement(hls_source_reader *reader, media_storage_measure *measure,
-    packed_media_measure *packed)
+    packed_media_measure *packed, bool direct_declarations)
 {
     mpd_hls_live_text key = {measure->last_key.bytes, measure->last_key.length};
     mpd_hls_live_text map = {measure->last_map.bytes, measure->last_map.length};
@@ -400,6 +406,17 @@ static int32_t read_seekable_media_events(live_state *state, const mpd_hls_seeka
                 slots[count++] = packed->ordinary.references.entries + i;
         }
     }
+    if (direct_declarations) {
+        const int32_t dates = measure->date_range_count;
+        if (dates == date_maximum_only) {
+            slots[count++] = &measure->date_ranges[0].id;
+        } else {
+            for (int32_t i = 0; i < dates; ++i) {
+                slots[count++] = &measure->date_ranges[i].attributes;
+                slots[count++] = &measure->date_ranges[i].id;
+            }
+        }
+    }
     const int32_t status = preserve_source_texts(reader, slots, count);
     measure->last_key.bytes = key.bytes;
     measure->last_map.bytes = map.bytes;
@@ -407,7 +424,7 @@ static int32_t read_seekable_media_events(live_state *state, const mpd_hls_seeka
 }
 
 [[gnu::noinline]] static int32_t measure_seekable_storage(const mpd_hls_seekable_source *source,
-    media_storage_measure *measure, packed_media_measure *packed, mpd_hls_media_capacity *counts)
+    media_storage_measure *measure, packed_media_measure *packed, mpd_hls_media_capacity *counts, bool direct_declarations)
 {
     hls_source_reader reader = {.source = source};
     hls_source_scan scan = {.utf8 = true};
@@ -425,18 +442,21 @@ static int32_t read_seekable_media_events(live_state *state, const mpd_hls_seeka
         while (cursor < end && measure_status >= 0) {
             int32_t count = mpd_hls_read_media_event_batch(source->window, end, &cursor,
                 &reader.pending_uri, events, sizing_batch_capacity);
-            const int32_t prepared_events = retain_source_events(&reader, events, &count, true);
+            const int32_t prepared_events = retain_source_events(&reader, events, &count, true, direct_declarations);
             for (int32_t i = 0; i < count && measure_status >= 0;) {
                 const uint8_t *bytes = source->window;
                 const int32_t group = prepared_events == 0 ? count : next_source_group(events + i, count - i, source, &bytes);
                 measure_status = hls_source_kernels.measure_media_events(bytes, events + i, group, counts, measure, packed, false, date_id_filter);
                 i += group;
             }
-            if (measure_status >= 0 && prepared_events < 0)
+            if (measure_status >= 0 && prepared_events < 0) {
+                if (reader.declaration_capacity && !direct_declarations)
+                    return source_retry_declarations;
                 measure_status = prepared_events;
+            }
         }
         if (measure_status >= 0 && reader.fetched < source->length)
-            measure_status = preserve_source_measurement(&reader, measure, packed);
+            measure_status = preserve_source_measurement(&reader, measure, packed, direct_declarations);
     }
     if (status < 0)
         return status;
@@ -444,7 +464,7 @@ static int32_t read_seekable_media_events(live_state *state, const mpd_hls_seeka
     if (status < 0)
         return status;
     if (measure_status < 0)
-        return measure_status;
+        return direct_declarations ? MPD_HLS_CAPACITY : measure_status;
     // Auxiliary tags can change the playback URL cache order. Keep room for
     // its media keys independently of the exact sizing cache order.
     if (reader.fetched > reader.buffered && reader.retained != 0) {
@@ -452,6 +472,32 @@ static int32_t read_seekable_media_events(live_state *state, const mpd_hls_seeka
         if (reader.longest_media > (source->retained_capacity - reader.retained) / keys)
             return MPD_HLS_CAPACITY;
     }
+    return 0;
+}
+
+[[gnu::noinline]] static int32_t measure_source_declarations(const mpd_hls_seekable_source *source,
+    media_storage_measure *measure, packed_media_measure *packed, mpd_hls_media_capacity *counts, uint32_t *flags)
+{
+    const int32_t status = measure_seekable_storage(source, measure, packed, counts, false);
+    if (status != source_retry_declarations)
+        return status;
+    *measure = (media_storage_measure){.base = measure->base, .shared = measure->shared,
+        .timing = {.program_date_time = -1, .range_flags = MPD_HLS_LIVE_RANGE_VALID}};
+    *counts = (mpd_hls_media_capacity){0};
+    if (packed) {
+        *packed->segments = (hls_packed_probe){.allow_wide = true};
+        *packed->parts = (hls_packed_probe){.allow_wide = true};
+        *packed = (packed_media_measure){.segments = packed->segments, .parts = packed->parts,
+            .keep_ordinary = true, .ordinary.available = true};
+    }
+    // Validate the entire input on this pass. Only the exact no-update case
+    // has enough output space to own declarations directly during playback.
+    const int32_t retry = measure_seekable_storage(source, measure, packed, counts, true);
+    if (retry < 0)
+        return retry;
+    if (measure->date_conservative || measure->date_update_count)
+        return MPD_HLS_CAPACITY;
+    *flags = source_direct_declarations;
     return 0;
 }
 
@@ -469,7 +515,7 @@ int32_t mpd_hls_prepare_media_source_utf8(const mpd_hls_seekable_source *source,
     mpd_url_prepare_base(&measure.base, effective_url, (size_t)url_length);
     measure.shared = mpd_url_shared_directory(&measure.base);
     mpd_hls_media_storage *storage = &prepared->storage;
-    int32_t status = measure_seekable_storage(source, &measure, NULL, &storage->rows);
+    int32_t status = measure_source_declarations(source, &measure, NULL, &storage->rows, &prepared->private_flags);
     if (status < 0)
         return status;
     status = finish_ordinary_storage(&measure, measure.bytes, storage);
@@ -496,28 +542,31 @@ int32_t mpd_hls_read_prepared_compact_media_source_utf8(const mpd_hls_prepared_m
         return MPD_HLS_MEDIA_UNSUPPORTED;
     mpd_hls_compact_workspace work = *workspace;
     work.storage = &prepared->storage;
-    return read_compact_media(NULL, 0, &prepared->source, prepared->effective_url, prepared->url_length,
+    return read_compact_media(NULL, 0, &prepared->source, prepared->private_flags == source_direct_declarations,
+        prepared->effective_url, prepared->url_length,
         NULL, &work, NULL, NULL, result);
 }
 
 [[gnu::noinline]] static int32_t finish_seekable_packed_storage(const mpd_hls_seekable_source *source,
     const uint8_t *effective_url, int32_t url_length, packed_media_measure *packed,
-    mpd_hls_packed_media_storage *storage)
+    mpd_hls_packed_media_storage *storage, uint32_t *flags)
 {
     media_storage_measure measure = {
         .timing = {.program_date_time = -1, .range_flags = MPD_HLS_LIVE_RANGE_VALID}
     };
     mpd_url_prepare_base(&measure.base, effective_url, (size_t)url_length);
     measure.shared = mpd_url_shared_directory(&measure.base);
-    const int32_t measured = measure_seekable_storage(source, &measure, packed, &storage->media.rows);
+    const int32_t measured = measure_source_declarations(source, &measure, packed, &storage->media.rows, flags);
     if (measured < 0)
         return measured;
     const int32_t status = finish_packed_storage(&measure, packed, true, NULL, storage);
     if (status == MPD_HLS_CAPACITY && !storage->segments.bytes && !storage->parts.bytes) {
         mpd_hls_prepared_media_source ordinary;
         const int32_t retry = mpd_hls_prepare_media_source_utf8(source, effective_url, url_length, &ordinary);
-        if (retry == 0)
+        if (retry == 0) {
             storage->media = ordinary.storage;
+            *flags = ordinary.private_flags;
+        }
         return retry;
     }
     if (status < 0)
@@ -539,11 +588,11 @@ int32_t mpd_hls_read_prepared_compact_media_source_utf8(const mpd_hls_prepared_m
 
 [[gnu::noinline]] static int32_t prepare_seekable_packed_parts(const mpd_hls_seekable_source *source,
     const uint8_t *effective_url, int32_t url_length, hls_packed_probe *segments,
-    mpd_hls_packed_media_storage *storage)
+    mpd_hls_packed_media_storage *storage, uint32_t *flags)
 {
     hls_packed_probe parts = {.allow_wide = true};
     packed_media_measure packed = {.segments = segments, .parts = &parts, .keep_ordinary = true, .ordinary.available = true};
-    return finish_seekable_packed_storage(source, effective_url, url_length, &packed, storage);
+    return finish_seekable_packed_storage(source, effective_url, url_length, &packed, storage, flags);
 }
 
 int32_t mpd_hls_prepare_packed_media_source_utf8(const mpd_hls_seekable_source *source,
@@ -554,13 +603,14 @@ int32_t mpd_hls_prepare_packed_media_source_utf8(const mpd_hls_seekable_source *
     prepared->source = (mpd_hls_seekable_source){0};
     prepared->effective_url = NULL;
     prepared->url_length = 0;
+    prepared->private_flags = 0;
     mpd_hls_packed_media_storage *storage = &prepared->storage;
     storage->media = (mpd_hls_media_storage){0};
     storage->segments.bytes = storage->segments.header_bytes = storage->parts.bytes = storage->parts.header_bytes = 0;
     if (!valid_buffer(effective_url, url_length) || !valid_seekable_source(source))
         return MPD_HLS_INVALID;
     hls_packed_probe segments = {.allow_wide = true};
-    const int32_t status = prepare_seekable_packed_parts(source, effective_url, url_length, &segments, storage);
+    const int32_t status = prepare_seekable_packed_parts(source, effective_url, url_length, &segments, storage, &prepared->private_flags);
     if (status < 0)
         return status;
     prepared->source = *source;
@@ -581,6 +631,7 @@ int32_t mpd_hls_read_prepared_packed_media_source_utf8(const mpd_hls_prepared_pa
     if (workspace->expansion || workspace->variables)
         return MPD_HLS_MEDIA_UNSUPPORTED;
     uint8_t row_url[hls_packed_affix_bytes];
-    return read_compact_media(NULL, 0, &prepared->source, prepared->effective_url, prepared->url_length,
+    return read_compact_media(NULL, 0, &prepared->source, prepared->private_flags == source_direct_declarations,
+        prepared->effective_url, prepared->url_length,
         NULL, workspace, &prepared->storage, row_url, result);
 }

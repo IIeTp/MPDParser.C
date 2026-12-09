@@ -97,7 +97,8 @@ int32_t mpd_hls_read_compact_media_utf8(const uint8_t *source, int32_t length,
 // source bytes, result buffers and each other. The reader needs one
 // full LF-framed line in window. Retained holds the live URI references,
 // current KEY and MAP attributes, and declarations and playlist type values
-// needed through the end of the read. Ignored comments need no retained space.
+// needed through the end of the read. Declarations with no attribute updates
+// may instead be stored directly in the output. Ignored comments need no retained space.
 // Pending preserves a BYTERANGE until its following media event.
 // A short buffer returns MPD_HLS_CAPACITY. Variable expansion and delta
 // history use the contiguous interfaces; this route returns
@@ -120,6 +121,7 @@ typedef struct {
     mpd_hls_seekable_source source;
     const uint8_t *effective_url;
     int32_t url_length;
+    uint32_t private_flags;
 } mpd_hls_prepared_media_source;
 
 // Validates the input and measures storage in one call. After a successful
@@ -149,6 +151,7 @@ typedef struct {
     mpd_hls_seekable_source source;
     const uint8_t *effective_url;
     int32_t url_length;
+    uint32_t private_flags;
 } mpd_hls_prepared_packed_media_source;
 
 // Uses the seekable reader contract and owns the same metadata and row output.
