@@ -483,13 +483,16 @@ static int32_t read_stream_snapshot(const mpd_dash_source *source, int32_t max_i
     if (!workspace || !result || max_items <= 0)
         return MPD_DASH_INVALID;
     int32_t count;
-    bool has_timeline, has_repeated_timeline;
+    bool has_timeline, has_repeated_timeline, ordered_run;
     const int32_t length = dash_project_stream(source, stream, grow_input, grow_context, &count, &has_timeline,
-        &has_repeated_timeline, NULL);
+        &has_repeated_timeline, &ordered_run, NULL);
     if (length <= 0)
         return length < 0 ? length : MPD_DASH_INVALID;
-    return read_projected_snapshot(source, max_items, stream, workspace, length, count, has_timeline,
+    const int32_t status = read_projected_snapshot(source, max_items, stream, workspace, length, count, has_timeline,
         has_repeated_timeline, NULL, result);
+    if (status == 0 && ordered_run)
+        result->snapshot.live.reserved |= dash_stream_ordered_run_tag;
+    return status;
 }
 
 int32_t mpd_dash_read_stream_snapshot_utf8(const mpd_dash_source *source, int32_t max_items,
@@ -553,7 +556,7 @@ int32_t mpd_dash_read_source_snapshot_utf8(const mpd_dash_source *source, int32_
             int32_t count;
             bool has_timeline, has_repeated_timeline;
             const int32_t length = dash_project_stream(source, stream, grow_input, grow_context, &count, &has_timeline,
-                &has_repeated_timeline, &retained);
+                &has_repeated_timeline, NULL, &retained);
             if (length > 0) {
                 storage->projected_length = length;
                 storage->projected_run_count = count;

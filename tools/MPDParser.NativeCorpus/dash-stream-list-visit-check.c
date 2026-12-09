@@ -25,6 +25,7 @@ static const uint8_t effective_url[] = "https://example.test/a/manifest.mpd";
 
 typedef struct {
     int32_t length, max_read, fail_from;
+    int64_t read_bytes;
 } source_data;
 
 typedef struct {
@@ -34,7 +35,7 @@ typedef struct {
 
 static int32_t read_at(void *context, int32_t offset, uint8_t *destination, int32_t capacity)
 {
-    const source_data *source = context;
+    source_data *source = context;
     if (offset >= source->fail_from)
         return -1;
     int32_t left = source->length - offset;
@@ -42,6 +43,7 @@ static int32_t read_at(void *context, int32_t offset, uint8_t *destination, int3
         left = source->max_read;
     const int32_t count = left < capacity ? left : capacity;
     memcpy(destination, document + offset, (size_t)count);
+    source->read_bytes += count;
     return count;
 }
 
@@ -133,7 +135,7 @@ static bool consume_numeric(void *context, int32_t position, const mpd_dash_plan
 
 int main(void)
 {
-    source_data file = {build_document(), read_bytes, INT32_MAX};
+    source_data file = {.length = build_document(), .max_read = read_bytes, .fail_from = INT32_MAX};
     CHECK((size_t)file.length < sizeof document);
     const mpd_dash_source source = {.read_at = read_at, .context = &file, .length = file.length};
     const mpd_dash_stream_workspace storage = {
@@ -194,7 +196,7 @@ int main(void)
         "<SegmentURL media='short-01191d.m4s'/></SegmentList><Representation id='v'/>"
         "</AdaptationSet></Period></MPD>";
     memcpy(document, collision, sizeof collision);
-    file = (source_data){sizeof collision - 1, read_bytes, INT32_MAX};
+    file = (source_data){.length = sizeof collision - 1, .max_read = read_bytes, .fail_from = INT32_MAX};
     mpd_dash_source small = source;
     small.length = file.length;
     CHECK(mpd_dash_read_stream_snapshot_utf8(&small, options.max_declarations, &storage, &parse, &snapshot) == 0);
@@ -211,12 +213,37 @@ int main(void)
     file.length = small.length = sizeof numbered - 1;
     CHECK(mpd_dash_read_stream_snapshot_utf8(&small, options.max_declarations, &storage, &parse, &snapshot) == 0);
     state = (visit_state){.matches = true};
+    file.read_bytes = 0;
     CHECK(mpd_dash_visit_stream_list_track_utf8(&snapshot, 0, &options, &work, input, sizeof input,
         NULL, 0, consume_numeric, &state, &track) == 3 && state.matches && state.seen == 3);
+    CHECK(snapshot.run_count == 1 && file.read_bytes == snapshot.runs[0].source_last - snapshot.runs[0].source_first);
+    mpd_dash_stream_list_slot unused_slot = {.hash = 42, .row = 17};
+    state = (visit_state){.matches = true};
+    CHECK(mpd_dash_visit_stream_list_track_utf8(&snapshot, 0, &options, &work, input, sizeof input,
+        &unused_slot, 1, consume_numeric, &state, &track) == 3 && state.matches && state.seen == 3);
+    CHECK(unused_slot.hash == 42 && unused_slot.row == 17);
+    mpd_dash_plan_options limited = options;
+    limited.max_declarations = 2;
+    state = (visit_state){.matches = true};
+    file.read_bytes = 0;
+    CHECK(mpd_dash_visit_stream_list_track_utf8(&snapshot, 0, &limited, &work, input, sizeof input,
+        NULL, 0, consume_numeric, &state, &track) == MPD_DASH_ITEM_LIMIT && state.seen == 0 && file.read_bytes == 0);
     char *third = strstr((char *)document, "8.m4s");
     CHECK(third);
     *third = '7';
     CHECK(mpd_dash_read_stream_snapshot_utf8(&small, options.max_declarations, &storage, &parse, &snapshot) == 0);
+    state = (visit_state){.matches = true};
+    CHECK(mpd_dash_visit_stream_list_track_utf8(&snapshot, 0, &options, &work, input, sizeof input,
+        NULL, 0, consume_numeric, &state, &track) == MPD_DASH_COMPACT_UNSUPPORTED && state.seen == 0);
+
+    static const char mixed[] = "<MPD><Period><AdaptationSet><SegmentList>"
+        "<SegmentURL media='../part/0.m4s' index='other.idx'/>"
+        "<SegmentURL media='../part/0.m4s'/><SegmentURL media='../part/8.m4s'/>"
+        "</SegmentList><Representation id='v'/></AdaptationSet></Period></MPD>";
+    memcpy(document, mixed, sizeof mixed);
+    file.length = small.length = sizeof mixed - 1;
+    CHECK(mpd_dash_read_stream_snapshot_utf8(&small, options.max_declarations, &storage, &parse, &snapshot) == 0);
+    CHECK(snapshot.run_count == 1);
     state = (visit_state){.matches = true};
     CHECK(mpd_dash_visit_stream_list_track_utf8(&snapshot, 0, &options, &work, input, sizeof input,
         NULL, 0, consume_numeric, &state, &track) == MPD_DASH_COMPACT_UNSUPPORTED && state.seen == 0);

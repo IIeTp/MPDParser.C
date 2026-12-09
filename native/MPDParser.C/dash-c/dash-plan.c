@@ -2422,43 +2422,28 @@ static int32_t stream_list_keep(plan *p, const mpd_url_base *base, list_row_curs
     return MPD_DASH_CAPACITY;
 }
 
-static bool stream_list_number(slice media, uint64_t *number)
+static bool uses_ordered_stream_run(const plan *p, int32_t element, int32_t end, int32_t first_run)
 {
-    media = trim(media);
-    if (media.length == 0 || (media.length >= 2 && media.text[0] == '/' && media.text[1] == '/') ||
-        mpd_url_has_scheme((mpd_url_span){media.text, (size_t)media.length}))
+    const mpd_dash_stream_snapshot *snapshot = p->stream->snapshot;
+    if (!(snapshot->snapshot.live.reserved & dash_stream_ordered_run_tag) || first_run != 0 || snapshot->run_count != 1)
         return false;
-    const uint8_t *const end = media.text + media.length;
-    const uint8_t *name = media.text;
-    const uint8_t *limit = name;
-    for (; limit < end && *limit != '?' && *limit != '#'; ++limit) {
-        const uint8_t c = *limit;
-        if (c == '&' || c == '\\' || c <= 32)
-            return false;
-        if (c == '/')
-            name = limit + 1;
-    }
-    if (name == limit || (unsigned)(*name - '0') > 9)
-        return false;
-    uint64_t value = 0;
-    do {
-        if (ckd_mul(&value, value, UINT64_C(10)) || ckd_add(&value, value, (unsigned)(*name - '0')))
-            return false;
-        ++name;
-    } while (name < limit && (unsigned)(*name - '0') <= 9);
-    for (; name < limit; ++name) {
-        const unsigned c = *name;
-        const unsigned lowercase = c | 32u;
-        if (c != '.' && c != '-' && c != '_' &&
-            (c < '0' || c > '9') && (lowercase < 'a' || lowercase > 'z'))
+    const dash_xml_view xml = {p->doc->source, p->snapshot->tokens, p->snapshot->names,
+        p->doc->source_length, p->doc->token_count};
+    bool found = false;
+    for (int32_t child = element + 1; child < end;) {
+        if (dash_xml_element_kind(xml, child) == MPD_DASH_SEGMENTURL) {
+            const mpd_xml_token *token = xml.tokens + child;
+            if (found || !(token->flags & MPD_XML_DASH_LIST_RUN) || token->offset != snapshot->runs[0].xml_offset)
+                return false;
+            found = true;
+        }
+        child = dash_xml_next_child(xml.tokens, xml.names, child, end);
+        if (child < 0)
             return false;
     }
-    *number = value;
-    return true;
+    return found;
 }
 
-// Relative filenames made of preserved URL bytes keep their leading number
-// after resolution. A strictly increasing number proves distinct URLs.
 [[gnu::noinline]] static int32_t prove_stream_list_order(const plan *p, int32_t element, int32_t end, int32_t first_run)
 {
     list_row_cursor cursor = {.child = element + 1, .end = end, .run_index = first_run};
@@ -2470,7 +2455,7 @@ static bool stream_list_number(slice media, uint64_t *number)
         if (count == p->options->max_declarations)
             return MPD_DASH_ITEM_LIMIT;
         uint64_t number;
-        if (!stream_list_number(media, &number) || (count && number <= previous))
+        if (!dash_stream_list_number(media.text, media.length, &number) || (count && number <= previous))
             return MPD_DASH_COMPACT_UNSUPPORTED;
         previous = number;
         ++count;
@@ -2499,7 +2484,11 @@ static bool stream_list_number(slice media, uint64_t *number)
     if (visit->fragment)
         return visit_literal_stream_list(p, address->element, end, &base);
     const int32_t first_run = first_list_run(p, address->element);
-    if (visit->slots) {
+    const bool ordered = uses_ordered_stream_run(p, address->element, end, first_run);
+    if (ordered) {
+        if (!visit->slots && p->stream->snapshot->runs[0].rows > p->options->max_declarations)
+            return MPD_DASH_ITEM_LIMIT;
+    } else if (visit->slots) {
         __builtin_memset(visit->slots, 0, (size_t)visit->slot_count * sizeof(*visit->slots));
     } else {
         status = prove_stream_list_order(p, address->element, end, first_run);
@@ -2535,7 +2524,7 @@ static bool stream_list_number(slice media, uint64_t *number)
         const bool borrowed = status > 0;
         status = 0;
         if (url.length && !is_list_initialization(p, url)) {
-            status = visit->slots ?
+            status = visit->slots && !ordered ?
                 stream_list_keep(p, &base, &cursor, &segment.resource, &url, source_row, borrowed) : 1;
         }
         p->result.url_bytes = retained;

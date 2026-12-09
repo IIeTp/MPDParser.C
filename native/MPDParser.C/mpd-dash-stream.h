@@ -142,9 +142,10 @@ static_assert(sizeof(mpd_dash_stream_list_slot) == 8, "DASH stream list slot ABI
 // removing equal URL/range pairs. Slots store source offsets, independently of
 // URL lengths. Supply a power-of-two slot count with room for unique rows up
 // to the selected window. The function initializes the slots before use.
-// With null slots and zero count, the visitor first checks whether relative
-// filenames have strictly increasing leading numbers. If it cannot prove
-// uniqueness before visiting, it returns COMPACT_UNSUPPORTED.
+// A projected list of relative filenames with certified increasing numbers
+// can skip the table and the uniqueness pass. With null slots and zero count,
+// other lists need a separate check for increasing numbers before visiting.
+// A failed check returns COMPACT_UNSUPPORTED.
 // The URL workspace needs space for base and initialization URLs and up to two
 // resolved media URLs. The input, scratch, URL workspace and slots must be
 // disjoint. Keep the source, snapshot, and workspace unchanged in the callback.

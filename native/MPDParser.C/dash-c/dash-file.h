@@ -6,7 +6,7 @@
 #include "../mpd-utf8.h"
 #include "dash-xml-nesting.h"
 
-enum { dash_stream_snapshot_tag = 2u };
+enum { dash_stream_snapshot_tag = 2u, dash_stream_ordered_run_tag = 128u };
 
 int32_t dash_read_projected_xml_snapshot(const uint8_t *source, int32_t length, int32_t max_items,
     const mpd_dash_workspace *workspace, const dash_xml_projection *projection, bool *characters_valid,
@@ -76,7 +76,9 @@ int32_t dash_scan_prefixed_stream_list_row(const uint8_t *source, int32_t end, i
 
 int32_t dash_project_stream(const mpd_dash_source *source, mpd_dash_stream_workspace *workspace,
     mpd_dash_grow_input_fn grow_input, void *grow_context, int32_t *run_count, bool *has_timeline,
-    bool *has_repeated_timeline, dash_stream_cursor *retained);
+    bool *has_repeated_timeline, bool *ordered_run, dash_stream_cursor *retained);
+
+bool dash_stream_list_number(const uint8_t *text, int32_t length, uint64_t *number);
 
 typedef struct {
     int32_t xml_offset, rows; // Negative rows preserve explicit starts or a duration cycle.

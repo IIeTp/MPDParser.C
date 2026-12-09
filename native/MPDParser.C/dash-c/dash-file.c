@@ -7,6 +7,8 @@
 #include "../mpd-utf8.h"
 #include "../mpd-url-internal.h"
 
+#include <stdckdint.h>
+
 static int32_t fill_input(dash_stream_cursor *cursor, const mpd_dash_source *source,
     uint8_t *input, int32_t capacity, int32_t end)
 {
@@ -248,6 +250,7 @@ typedef struct {
     void *grow_context;
     dash_stream_cursor cursor;
     int32_t written, run_count, timeline_runs;
+    bool check_order, ordered;
 #if defined(__clang__) && defined(__x86_64__)
     enum dash_x86_vector_level comment_vectors;
 #endif
@@ -650,6 +653,45 @@ static uint64_t list_tail_key(const uint8_t *tail, int32_t length)
     return words[0] ^ __builtin_rotateleft64(words[1], 13) ^ (uint32_t)length;
 }
 
+// Relative filenames made of preserved URL bytes keep their leading number
+// after resolution. A strictly increasing number proves distinct URLs.
+bool dash_stream_list_number(const uint8_t *text, int32_t length, uint64_t *number)
+{
+    if (length <= 0)
+        return false;
+    const uint8_t *end = text + length;
+    mpd_trim_utf8(&text, &end);
+    if (text == end || (end - text >= 2 && text[0] == '/' && text[1] == '/') ||
+        mpd_url_has_scheme((mpd_url_span){text, (size_t)(end - text)}))
+        return false;
+    const uint8_t *name = text;
+    const uint8_t *limit = name;
+    for (; limit < end && *limit != '?' && *limit != '#'; ++limit) {
+        const uint8_t c = *limit;
+        if (c == '&' || c == '\\' || c <= 32)
+            return false;
+        if (c == '/')
+            name = limit + 1;
+    }
+    if (name == limit || (unsigned)(*name - '0') > 9)
+        return false;
+    uint64_t value = 0;
+    do {
+        if (ckd_mul(&value, value, UINT64_C(10)) || ckd_add(&value, value, (unsigned)(*name - '0')))
+            return false;
+        ++name;
+    } while (name < limit && (unsigned)(*name - '0') <= 9);
+    for (; name < limit; ++name) {
+        const unsigned c = *name;
+        const unsigned lowercase = c | 32u;
+        if (c != '.' && c != '-' && c != '_' &&
+            (c < '0' || c > '9') && (lowercase < 'a' || lowercase > 'z'))
+            return false;
+    }
+    *number = value;
+    return true;
+}
+
 static bool record_distinct_tail(uint64_t *keys, int32_t count, uint64_t key)
 {
     for (int32_t i = 0; i < count; ++i)
@@ -767,6 +809,8 @@ static int32_t project_run(projection *p, const uint8_t *name_prefix, int32_t pr
     bool note_rows = prefix_bytes == 0 && note_space >= dash_replay_record_bytes;
     bool relative_paths = note_rows && !p->grow_input;
     bool split_row = false;
+    bool ordered = p->check_order && p->run_count == 0;
+    uint64_t previous_number = 0;
     bool distinct_tails = true;
     bool common_media_prefix = note_rows;
     // Keep an exact first suffix beyond all possible notes, outside the resulting XML.
@@ -789,6 +833,7 @@ static int32_t project_run(projection *p, const uint8_t *name_prefix, int32_t pr
                     return status;
                 if (status > 0) {
                     split_row = true;
+                    ordered = false;
                     common_media_prefix = equal_media = false;
                     if (distinct_tails)
                         distinct_tails = record_distinct_tail(tail_keys, value.rows, key);
@@ -823,6 +868,14 @@ static int32_t project_run(projection *p, const uint8_t *name_prefix, int32_t pr
             break;
 
         const int32_t row_start = p->cursor.position;
+        if (ordered) {
+            uint64_t number;
+            ordered = media.length < dash_list_anchor_threshold &&
+                dash_stream_list_number(input + media.offset, media.length, &number) &&
+                (value.rows == 0 || number > previous_number);
+            if (ordered)
+                previous_number = number;
+        }
         p->cursor.position += bytes;
         value.source_last = p->cursor.position;
         const bool ranged = range.kind == MPD_XML_ATTRIBUTE;
@@ -886,6 +939,7 @@ static int32_t project_run(projection *p, const uint8_t *name_prefix, int32_t pr
         return MPD_DASH_COMPACT_UNSUPPORTED;
     if (p->run_count == p->work->run_capacity)
         return MPD_DASH_CAPACITY;
+    p->ordered = ordered;
     if (note_rows) {
         __builtin_memcpy(p->work->xml + p->written, note_prefix, sizeof note_prefix - 1);
         const unsigned flags = (distinct_tails ? dash_replay_distinct_tails : 0u) |
@@ -1231,7 +1285,7 @@ static int32_t projected_result(const projection *p, dash_stream_cursor *retaine
 
 int32_t dash_project_stream(const mpd_dash_source *source, mpd_dash_stream_workspace *workspace,
     mpd_dash_grow_input_fn grow_input, void *grow_context, int32_t *run_count, bool *has_timeline,
-    bool *has_repeated_timeline, dash_stream_cursor *retained)
+    bool *has_repeated_timeline, bool *ordered_run, dash_stream_cursor *retained)
 {
     if (!source || !source->read_at || source->length <= 0 || !workspace || !run_count ||
         !workspace->input || !workspace->xml || workspace->xml_capacity <= 0 ||
@@ -1240,7 +1294,8 @@ int32_t dash_project_stream(const mpd_dash_source *source, mpd_dash_stream_works
     if (workspace->input_capacity < MPD_DASH_STREAM_MIN_INPUT)
         return MPD_DASH_CAPACITY;
 
-    projection p = {.source = source, .work = workspace, .grow_input = grow_input, .grow_context = grow_context};
+    projection p = {.source = source, .work = workspace, .grow_input = grow_input, .grow_context = grow_context,
+        .check_order = ordered_run != NULL};
     int32_t depth = 0, list_depth = 0, timeline_depth = 0;
     const uint8_t *list_prefix = NULL, *timeline_prefix = NULL;
     int32_t list_prefix_bytes = 0, timeline_prefix_bytes = 0;
@@ -1375,6 +1430,8 @@ int32_t dash_project_stream(const mpd_dash_source *source, mpd_dash_stream_works
     *run_count = p.run_count;
     *has_timeline = timeline;
     *has_repeated_timeline = p.timeline_runs != 0;
+    if (ordered_run)
+        *ordered_run = p.run_count == 1 && p.ordered;
     if (p.timeline_runs) {
         const int32_t bytes = p.timeline_runs * (int32_t)sizeof(dash_projected_timeline_run);
         const uint8_t *start = workspace->xml + workspace->xml_capacity - bytes;
