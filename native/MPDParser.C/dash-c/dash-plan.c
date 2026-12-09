@@ -1304,6 +1304,20 @@ static bool can_borrow_list_url(const plan *p)
         !buffers_overlap(work->scratch, (size_t)work->scratch_capacity, work->urls, (size_t)work->url_capacity);
 }
 
+static inline int32_t decode_canonical_query_tail(slice media, int32_t literal, uint8_t *decoded,
+    int32_t capacity, slice *tail)
+{
+    const int32_t decoded_bytes = mpd_decode_dash_xml_value_utf8(media.text + literal, media.length - literal,
+        decoded + 1, capacity - 1, 1);
+    if (decoded_bytes < 0)
+        return decoded_bytes;
+    decoded[0] = '?';
+    const uint8_t *first = decoded, *last = decoded + 1 + decoded_bytes;
+    mpd_trim_utf8(&first, &last);
+    *tail = (slice){decoded + 1, (int32_t)(last - decoded - 1)};
+    return 0;
+}
+
 [[gnu::noinline]] static int32_t save_canonical_list_query(plan *p, slice media, slice range_token, int32_t literal,
     int32_t media_run, int32_t *anchor_media_run, mpd_dash_location *location)
 {
@@ -1325,21 +1339,16 @@ static bool can_borrow_list_url(const plan *p)
 
     // The certified literal head stays in the source window. Only the
     // decoded suffix and its trim sentinel occupy the first two spans.
-    uint8_t *decoded = buffer(p, 0);
-    const int32_t decoded_bytes = mpd_decode_dash_xml_value_utf8(media.text + literal, media.length - literal,
-        decoded + 1, 2 * p->size - 1, 1);
-    if (decoded_bytes < 0)
-        return decoded_bytes;
-    decoded[0] = '?';
-    const uint8_t *first = decoded, *last = decoded + 1 + decoded_bytes;
-    mpd_trim_utf8(&first, &last);
+    slice tail;
+    int32_t status = decode_canonical_query_tail(media, literal, buffer(p, 0), 2 * p->size, &tail);
+    if (status < 0)
+        return status;
     const slice head = {media.text, literal};
-    const slice tail = {decoded + 1, (int32_t)(last - decoded - 1)};
     const int32_t length = head.length + tail.length;
     if (length == p->result.initialization.length || (!tail.length && head.text[head.length - 1] == ' '))
         return 0;
     slice range;
-    int32_t status = decode_list_range(p, range_token, &range);
+    status = decode_list_range(p, range_token, &range);
     if (status < 0)
         return status;
     if (!packed) {
@@ -1394,12 +1403,57 @@ static bool can_borrow_list_url(const plan *p)
     return 1;
 }
 
+[[gnu::noinline]] static int32_t pack_canonical_list_query(plan *p, slice media, slice range, int32_t literal,
+    dash_base64url_pack_fn pack, mpd_dash_location *location)
+{
+    int64_t first = -1, last = -1;
+    if ((range.length && !dash_read_short_range_utf8(range.text, range.length, &first, &last)) ||
+        !can_borrow_list_url(p) ||
+        !mpd_url_absolute_query_unchanged((mpd_url_span){media.text, (size_t)literal}))
+        return 0;
+
+    slice tail;
+    const int32_t status = decode_canonical_query_tail(media, literal, buffer(p, 3), 2 * p->size, &tail);
+    if (status < 0)
+        return status;
+    const int32_t length = literal + tail.length;
+    const uint8_t edge = media.text[literal - 1];
+    // A short, separate suffix cannot contribute another packed span.
+    if (length == p->result.initialization.length || (!tail.length && edge == ' ') ||
+        (tail.length && mpd_url_base64url_char(edge) && mpd_url_base64url_char(tail.text[0])))
+        return 0;
+
+    const int32_t offset = p->result.url_bytes;
+    const int32_t available = p->work->url_capacity - offset;
+    if (tail.length > available)
+        return MPD_DASH_CAPACITY;
+    uint8_t *const destination = available ? p->work->urls + offset : NULL;
+    const int32_t stored = dash_url_store_entropy_with(media.text, literal, buffer(p, 0), 3 * p->size,
+        destination, available - tail.length, pack);
+    if (stored <= 0)
+        return stored;
+    if (tail.length)
+        __builtin_memcpy(destination + stored, tail.text, (size_t)tail.length);
+    mpd_dash_packed_list_plan *packed = p->packed_list->result;
+    if (length > packed->max_url_bytes)
+        packed->max_url_bytes = length;
+    packed->prefix.reserved |= entropy_list_encoding;
+    *location = (mpd_dash_location){.offset = offset, .length = stored + tail.length, .reserved = LIST_ENTROPY_PACKET};
+    set_range(first, last, location);
+    p->result.url_bytes += location->length;
+    return 1;
+}
+
 static int32_t packed_list_location(plan *p, const mpd_url_base *base, slice media, slice range_token,
     int32_t literal, int32_t media_run, int32_t *anchor_media_run, dash_base64url_pack_fn pack,
     mpd_dash_location *location)
 {
-    if (literal >= MPD_DASH_STREAM_INITIAL_INPUT && literal < media.length && !pack) {
-        const int32_t status = save_canonical_list_query(p, media, range_token, literal, media_run, anchor_media_run, location);
+    if (literal >= 1024 && literal < media.length) {
+        int32_t status = 0;
+        if (pack && media.length - literal < dash_url_entropy_min_chars)
+            status = pack_canonical_list_query(p, media, range_token, literal, pack, location);
+        else if (!pack && literal >= MPD_DASH_STREAM_INITIAL_INPUT)
+            status = save_canonical_list_query(p, media, range_token, literal, media_run, anchor_media_run, location);
         if (status != 0)
             return status < 0 ? status : 0;
     }

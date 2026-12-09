@@ -29,6 +29,8 @@ void mpd_url_prepare_base(mpd_url_base *result, const uint8_t *bytes, size_t len
 int32_t mpd_url_resolve_from_base(const mpd_url_base *base, const uint8_t *reference, int32_t reference_length,
                                  int32_t mode, uint8_t *output, int32_t capacity);
 
+// A literal prefix through '?' can be used without DASH path normalization.
+bool mpd_url_absolute_query_unchanged(mpd_url_span prefix);
 
 mpd_url_span mpd_url_shared_directory(const mpd_url_base *base);
 // HLS keeps references with a scheme verbatim. The input is already trimmed.

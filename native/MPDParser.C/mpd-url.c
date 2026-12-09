@@ -647,6 +647,26 @@ static bool valid_reference(const uint8_t *reference, int32_t reference_length, 
         (mode == MPD_URL_DASH || mode == MPD_URL_HLS);
 }
 
+bool mpd_url_absolute_query_unchanged(mpd_url_span prefix)
+{
+    const size_t scheme = scheme_length(prefix);
+    const url_span scheme_bytes = {prefix.bytes, scheme};
+    if ((!ascii_equal(scheme_bytes, "https", 5) && !ascii_equal(scheme_bytes, "http", 4)) ||
+        !is_lowercase(scheme_bytes))
+        return false;
+    url_path_scan scan = {.first_escape = SIZE_MAX};
+    url_parts parts = split_url(prefix, scheme, &scan);
+    if (!parts.has_authority || !parts.authority.length || !parts.path.length || !parts.query.length ||
+        scan.first_escape == SIZE_MAX || scan.first_escape < parts.path.length || scan.last_dot_end)
+        return false;
+
+    const size_t authority_bytes = parts.authority.length;
+    size_t host_start, host_end;
+    plan_authority(parts.scheme, &parts.authority, &host_start, &host_end);
+    return parts.authority.length == authority_bytes &&
+        is_lowercase((url_span){parts.authority.bytes + host_start, host_end - host_start});
+}
+
 static int32_t resolve(const mpd_url_base *base, url_span raw_base, const uint8_t *reference,
                        int32_t reference_length, int32_t mode, uint8_t *output, int32_t capacity)
 {

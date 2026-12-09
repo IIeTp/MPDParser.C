@@ -269,10 +269,57 @@ static int run_case(int32_t first, int32_t last)
     return 0;
 }
 
+static int check_borrowed_entropy(const char *prefix, bool canonical)
+{
+    fill_token(0);
+    const int32_t length = snprintf((char *)input, sizeof input,
+        "<MPD><Period><AdaptationSet><SegmentList>"
+        "<SegmentURL media=\"%s/%s.m4s?p=0&amp;mode=1#seg\" mediaRange=\"10-20\"/>"
+        "</SegmentList><Representation id=\"video\"/></AdaptationSet></Period></MPD>", prefix, token);
+    CHECK(length > 0 && (size_t)length < sizeof input);
+    source_state state = {.bytes = input, .size = length};
+    const mpd_dash_source source = {read_short, &state, length};
+    const mpd_dash_workspace parse = parse_space(&streamed_xml);
+    mpd_dash_stream_snapshot snapshot;
+    CHECK(mpd_dash_read_stream_snapshot_utf8(&source, 1, &stream, &parse, &snapshot) == 0);
+    CHECK(snapshot.run_count == 1 && snapshot.runs[0].rows == 1);
+    mpd_dash_plan_workspace work = plan_space(streamed_urls, sizeof streamed_urls);
+    work.scratch_capacity = 5 * 400;
+    mpd_dash_compact_list_plan plan;
+    if (!canonical) {
+        CHECK(mpd_dash_plan_stream_compact_ranges_track_utf8(&snapshot, 0, &full, &work,
+            &streamed_saved, hash, 2 * row_capacity, 8, true, chunk, sizeof chunk, &plan) == MPD_DASH_CAPACITY);
+        work.scratch_capacity = sizeof scratch;
+    }
+    CHECK(mpd_dash_plan_stream_compact_ranges_track_utf8(&snapshot, 0, &full, &work,
+        &streamed_saved, hash, 2 * row_capacity, 8, true, chunk, sizeof chunk, &plan) == 0);
+    CHECK(plan.packed.track.segment_count == 1);
+    work.url_capacity = plan.packed.track.url_bytes - 1;
+    CHECK(mpd_dash_plan_stream_compact_ranges_track_utf8(&snapshot, 0, &full, &work,
+        &streamed_saved, hash, 2 * row_capacity, 8, true, chunk, sizeof chunk, &plan) == MPD_DASH_CAPACITY);
+    ++work.url_capacity;
+    CHECK(mpd_dash_plan_stream_compact_ranges_track_utf8(&snapshot, 0, &full, &work,
+        &streamed_saved, hash, 2 * row_capacity, 8, true, chunk, sizeof chunk, &plan) == 0);
+
+    memset(input, 0xa5, (size_t)length);
+    memset(chunk, 0xa5, sizeof chunk);
+    memset(scratch, 0xa5, sizeof scratch);
+    mpd_dash_plan_segment segment;
+    CHECK(mpd_dash_compact_list_segment(&plan, &streamed_saved, 0, &segment) == 0);
+    const int32_t expanded = mpd_dash_write_packed_list_url_utf8(&plan.packed, streamed_urls,
+        &segment.resource, streamed_output, sizeof streamed_output);
+    expected[0] = (list_row){.key = 0, .first = 10, .last = 20};
+    CHECK(expanded > segment.resource.length && check_row(&segment, 1, streamed_output, expanded));
+    return 0;
+}
+
 int main(void)
 {
     CHECK(run_case(0, 0) == 0);
     CHECK(run_case(3, 12) == 0);
+    CHECK(check_borrowed_entropy("https://edge-00.example.test/media", true) == 0);
+    CHECK(check_borrowed_entropy("https://edge-00.example.test:443/media", false) == 0);
+    CHECK(check_borrowed_entropy("https://edge-00.example.test/temp/../media", false) == 0);
     puts("DASH packed alphabet URLs, raw fallback, ranges and ownership passed");
     return 0;
 }
