@@ -2592,11 +2592,37 @@ static int32_t render_compact_fixed_number_span(const plan *p, const dash_bound_
     return dash_render_fixed_number_span(bound, number, end - first, destination, offset, available, ends);
 }
 
+static inline bool disjoint_time_output(const mpd_dash_plan_workspace *workspace,
+    const mpd_dash_compact_workspace *compact, uint8_t *urls, size_t available, const void *rows, size_t row_bytes)
+{
+    // Keep the old write/reload order for overlapping caller storage.
+    return !buffers_overlap(urls, available, workspace, sizeof(*workspace)) &&
+        !buffers_overlap(rows, row_bytes, workspace, sizeof(*workspace)) &&
+        !buffers_overlap(rows, row_bytes, urls, available) &&
+        (!compact || (!buffers_overlap(urls, available, compact, sizeof(*compact)) &&
+                      !buffers_overlap(rows, row_bytes, compact, sizeof(*compact))));
+}
+
 [[gnu::noinline]] static int32_t render_compact_bound_time_span(plan *p, const dash_bound_template *bound,
     int32_t first, int32_t end, int64_t time, int64_t duration)
 {
     const mpd_dash_plan_workspace *workspace = p->work;
     const mpd_dash_compact_workspace *compact = p->compact;
+    const int32_t start = p->result.url_bytes;
+    const int32_t available = workspace->url_capacity - start;
+    if (available <= 0)
+        return MPD_DASH_CAPACITY;
+
+    uint8_t *urls = workspace->urls + start;
+    int32_t *ends = compact->url_ends + first;
+    if (disjoint_time_output(workspace, compact, urls, (size_t)available, ends, (size_t)(end - first) * sizeof(*ends))) {
+        const int32_t bytes = dash_render_compact_time_span(bound, time, duration, end - first, urls, start, available, ends);
+        if (bytes < 0)
+            return bytes;
+        p->result.url_bytes = start + bytes;
+        return 0;
+    }
+
     for (int32_t i = first;;) {
         const int32_t offset = p->result.url_bytes;
         const int32_t available = workspace->url_capacity - offset;
@@ -2768,6 +2794,26 @@ static int32_t write_expanded_number_span(const plan *p, const dash_bound_templa
     }
 }
 
+static int32_t write_expanded_time_span(const plan *p, const dash_bound_template *bound, int32_t first,
+    int32_t end, int64_t number, int64_t time, int64_t duration)
+{
+    if (!bound || bound->kind != DASH_TEMPLATE_TIME || end - first < minimum_bound_segments)
+        return 0;
+
+    const mpd_dash_plan_workspace *work = p->work;
+    const int32_t offset = p->result.url_bytes;
+    const int32_t available = work->url_capacity - offset;
+    if (available <= 0)
+        return MPD_DASH_CAPACITY;
+
+    uint8_t *urls = work->urls + offset;
+    mpd_dash_plan_segment *segments = work->segments + first;
+    if (!disjoint_time_output(work, NULL, urls, (size_t)available, segments, (size_t)(end - first) * sizeof(*segments)))
+        return 0;
+
+    return dash_render_expanded_time_span(bound, number, time, duration, end - first, urls, offset, available, segments);
+}
+
 static int32_t write_expanded_template(plan *p, const template_window *window, const mpd_dash_render_request *request,
     bool variable, mpd_dash_location constant, const dash_bound_template *bound)
 {
@@ -2804,7 +2850,11 @@ static int32_t write_expanded_template(plan *p, const template_window *window, c
         // Emit the representable prefix first. A URL capacity failure there must
         // still win over a later number or time overflow.
         const int32_t end = written + steps + 1;
-        const int32_t bytes = write_expanded_number_span(p, bound, written, end, number, time, span.duration);
+        int32_t bytes = write_expanded_number_span(p, bound, written, end, number, time, span.duration);
+        if (bytes == 0)
+            bytes = write_expanded_time_span(p, bound, written, end, number, time, span.duration);
+        if (bytes < 0)
+            return bytes;
         if (bytes > 0) {
             p->result.url_bytes += bytes;
             if (end < span.end)

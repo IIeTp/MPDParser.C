@@ -38,7 +38,8 @@ static inline uint64_t pack_events(int32_t count, uint32_t state)
     return ((uint64_t)state << 32) | (uint32_t)count;
 }
 
-static int32_t tag_kind(const uint8_t *line, size_t length, int32_t *prefix)
+// Keep URI classification small enough to inline without the tag dispatch.
+[[gnu::noinline]] static int32_t tag_kind(const uint8_t *line, size_t length, int32_t *prefix)
 {
     // The caller has already checked the initial '#'.
     if (length < 8 || !mpd_match_ascii_prefix(line + 1, 3, "ext", 3, true))

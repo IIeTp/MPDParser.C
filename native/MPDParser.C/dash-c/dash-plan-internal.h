@@ -49,7 +49,7 @@ typedef struct {
 
 // Collect the private AdaptationSet absence flags for a multi-track snapshot.
 int32_t dash_catalog_document(dash_xml_view view, int32_t root, int32_t limit, mpd_dash_track *output,
-    int32_t capacity, uint32_t *adaptation_absence);
+    int32_t capacity, uint32_t *adaptation_absence, bool has_xlink);
 
 int32_t dash_select_base_urls_cached(dash_xml_view view, const int32_t *scopes, int32_t scope_count,
     int64_t alternative, int32_t *output, dash_base_selection cache[dash_shared_base_scope_count]);

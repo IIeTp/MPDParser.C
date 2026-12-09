@@ -822,7 +822,22 @@ static inline const uint8_t *scan_short_explicit_timeline_row(const uint8_t *row
 
     // Both digit spans fit in int64_t. The lexer only needs their boundaries.
     const uint8_t *time = row + 6;
-    const uint8_t *after = skip_short_timeline_digits(time, end);
+    const uint8_t *after = time;
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    // The minimum row length ensures eight readable bytes after the quote.
+    // Short fields use the scalar scan. A long numeric field starts with a full word of digits.
+    if ((unsigned)(time[3] - '0') <= 9 && (unsigned)(time[7] - '0') <= 9) {
+        uint64_t block;
+        __builtin_memcpy(&block, time, sizeof block);
+        // Earlier digits cannot carry or borrow into the first non-digit lane.
+        const uint64_t mask = (block | (block - UINT64_C(0x3030303030303030)) |
+            (block + UINT64_C(0x4646464646464646))) & UINT64_C(0x8080808080808080);
+        if (mask)
+            return NULL;
+        after += 8;
+    }
+#endif
+    after = skip_short_timeline_digits(after, end - time > 18 ? time + 18 : end);
     if (after == time || end - after < 9 || *after != row[5] ||
         after[1] != ' ' || after[2] != 'd' || after[3] != '=' ||
         (after[4] != '"' && after[4] != '\''))

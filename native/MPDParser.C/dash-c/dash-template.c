@@ -327,6 +327,57 @@ int32_t dash_render_bound_template(const dash_bound_template *bound, int64_t num
     return total;
 }
 
+[[clang::always_inline]] static inline int32_t render_time_span(const dash_bound_template *bound,
+    int64_t number, int64_t time, int64_t duration, int32_t count,
+    uint8_t *destination, int32_t offset, int32_t available, int32_t *ends, mpd_dash_plan_segment *segments,
+    bool compact)
+{
+    // Both fragments fit one scratch span (at most INT32_MAX / 5).
+    const uint8_t *fixed = bound->fixed;
+    const int32_t prefix = bound->prefix_length, suffix = bound->suffix_length, width = bound->width;
+    uint8_t numeric[MAX_NUMBER_LENGTH];
+    uint8_t *const numeric_end = numeric + sizeof numeric;
+    int32_t written = 0;
+    for (int32_t i = 0;;) {
+        const uint8_t *digits = write_number(numeric_end, time, PART_TIME, width);
+        const int32_t length = (int32_t)(numeric_end - digits);
+        const int32_t size = prefix + length + suffix;
+        if (size > available - written)
+            return STATUS_CAPACITY;
+
+        copy_bound_bytes(destination, fixed, (size_t)prefix);
+        copy_bound_bytes(destination + prefix, digits, (size_t)length);
+        copy_bound_bytes(destination + prefix + length, fixed + prefix, (size_t)suffix);
+        if (compact) {
+            ends[i] = offset + written + size;
+        } else {
+            segments[i] = (mpd_dash_plan_segment){
+                .resource = {.offset = offset + written, .length = size},
+                .number = number, .time = time, .duration = duration};
+        }
+        written += size;
+        if (++i == count)
+            return written;
+
+        destination += size;
+        time += duration;
+        if (!compact)
+            ++number;
+    }
+}
+
+int32_t dash_render_compact_time_span(const dash_bound_template *bound, int64_t time, int64_t duration,
+    int32_t count, uint8_t *destination, int32_t offset, int32_t available, int32_t *ends)
+{
+    return render_time_span(bound, 0, time, duration, count, destination, offset, available, ends, NULL, true);
+}
+
+int32_t dash_render_expanded_time_span(const dash_bound_template *bound, int64_t number, int64_t time, int64_t duration,
+    int32_t count, uint8_t *destination, int32_t offset, int32_t available, mpd_dash_plan_segment *segments)
+{
+    return render_time_span(bound, number, time, duration, count, destination, offset, available, NULL, segments, false);
+}
+
 static inline int32_t fixed_number_stride(const dash_bound_template *bound, int64_t first_number, int32_t count,
     int32_t available)
 {

@@ -154,9 +154,16 @@ static inline bool mpd_hls_read_plain_decimal_utf8(const uint8_t *value, const u
 static inline bool mpd_hls_trim_line_utf8(const uint8_t *source, const uint8_t *start,
                                         const uint8_t *end, mpd_hls_line *line)
 {
-    mpd_trim_utf8(&start, &end);
     if (start == end)
         return false;
+    // Undo CRLF framing before checking whether the value needs trimming.
+    if (end[-1] == '\r' && end - start > 1)
+        --end;
+    if ((int8_t)*start <= ' ' || (int8_t)end[-1] <= ' ') {
+        mpd_trim_utf8(&start, &end);
+        if (start == end)
+            return false;
+    }
     *line = (mpd_hls_line){(int32_t)(start - source), (int32_t)(end - start)};
     return true;
 }

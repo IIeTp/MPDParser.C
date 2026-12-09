@@ -108,7 +108,7 @@ static int32_t read_fragment(const uint8_t *fragment, int32_t length, const mpd_
     if (root == count)
         return MPD_DASH_INVALID;
     const int32_t status = dash_resolve_document_xml_names(fragment, length, scratch->tokens, count,
-        scratch->names, scratch->scope, scratch->scope_capacity, scratch->nesting, scratch->max_depth, NULL);
+        scratch->names, scratch->scope, scratch->scope_capacity, scratch->nesting, scratch->max_depth, NULL, NULL);
     if (status < 0)
         return status == -2 ? MPD_DASH_DUPLICATE_ATTRIBUTE : status == -3 ? MPD_DASH_CAPACITY : status;
     const dash_xml_view view = {fragment, scratch->tokens, scratch->names, length, count};

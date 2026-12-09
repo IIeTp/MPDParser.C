@@ -97,9 +97,11 @@ static int32_t read_document(const uint8_t *source, int32_t length, int32_t max_
     }
 
     uint32_t descriptor_flags = 0;
+    bool has_xlink = false;
     int32_t status = dash_resolve_document_xml_names(source, length, workspace->tokens, count,
         workspace->names, workspace->scope, workspace->scope_capacity,
-        shared_scratch ? NULL : workspace->nesting, workspace->max_depth, content_flags ? &descriptor_flags : NULL);
+        shared_scratch ? NULL : workspace->nesting, workspace->max_depth, content_flags ? &descriptor_flags : NULL,
+        &has_xlink);
     if (status == MPD_DASH_DEPTH)
         return status;
     if (status < 0) {
@@ -122,11 +124,9 @@ static int32_t read_document(const uint8_t *source, int32_t length, int32_t max_
     while (workspace->tokens[root].kind != MPD_XML_OPEN)
         ++root;
 
-    int32_t tracks = content_flags ? dash_catalog_document(
+    int32_t tracks = dash_catalog_document(
         (dash_xml_view){source, workspace->tokens, workspace->names, length, count},
-        root, max_items, workspace->tracks, workspace->track_capacity, content_flags) :
-        mpd_dash_catalog_utf8(source, length, workspace->tokens, workspace->names, count, root,
-            max_items, workspace->tracks, workspace->track_capacity);
+        root, max_items, workspace->tracks, workspace->track_capacity, content_flags, has_xlink);
     if (tracks < 0)
         return tracks == -2 || tracks == -3 ? MPD_DASH_ITEM_LIMIT : MPD_DASH_INVALID;
 

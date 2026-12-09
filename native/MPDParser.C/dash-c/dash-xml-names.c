@@ -246,7 +246,7 @@ static int has_previous_attribute(const uint8_t *source, const mpd_xml_resolved 
 static int32_t resolve_dash_xml_names(
     const uint8_t *source, int32_t length, const mpd_xml_token *tokens, int32_t count,
     mpd_xml_resolved *output, mpd_xml_binding *scope,
-    int32_t repairs, int32_t scope_capacity, uint32_t *content_flags)
+    int32_t repairs, int32_t scope_capacity, uint32_t *content_flags, bool *has_xlink)
 {
     if (scope_capacity <= 0 || !source || length <= 0 || !tokens || count <= 0 ||
         !output || !scope)
@@ -363,6 +363,8 @@ static int32_t resolve_dash_xml_names(
                                          scope, last_binding, repairs, cached);
                 if (attr_ns == -1)
                     return -1;
+                if (attr_ns == NS_XLINK && has_xlink)
+                    *has_xlink = true;
             }
 
             output[attr].namespace_id = attr_ns;
@@ -582,7 +584,7 @@ static bool distinct_large_attributes(const uint8_t *source, mpd_xml_resolved *n
 
 static inline int32_t resolve_xml_names(const uint8_t *source, int32_t length, const mpd_xml_token *tokens,
     int32_t count, mpd_xml_resolved *output, mpd_xml_binding *scope, int32_t scope_capacity,
-    mpd_xml_name *nesting_stack, int32_t max_depth, uint32_t *content_flags)
+    mpd_xml_name *nesting_stack, int32_t max_depth, uint32_t *content_flags, bool *has_xlink)
 {
     if (!source || length <= 0 || !tokens || count <= 0 || !output || !scope ||
         scope_capacity <= 0 || scope_capacity > INT32_MAX - NS_COUNT)
@@ -685,22 +687,24 @@ static inline int32_t resolve_xml_names(const uint8_t *source, int32_t length, c
         output[opening].after_token = has_declarations ? -count : count;
     if (root < 0 || (nesting_stack && !dash_xml_closed_root(&nesting)))
         return -1;
-    return resolve_dash_xml_names(source, length, tokens, count, output, scope, repairs, scope_capacity, content_flags);
+    return resolve_dash_xml_names(source, length, tokens, count, output, scope, repairs, scope_capacity,
+        content_flags, has_xlink);
 }
 
 int32_t mpd_resolve_dash_xml_names_utf8(const uint8_t *source, int32_t length, const mpd_xml_token *tokens,
     int32_t count, mpd_xml_resolved *output, mpd_xml_binding *scope, int32_t scope_capacity)
 {
-    const int32_t status = resolve_xml_names(source, length, tokens, count, output, scope, scope_capacity, NULL, 0, NULL);
+    const int32_t status = resolve_xml_names(source, length, tokens, count, output, scope, scope_capacity,
+        NULL, 0, NULL, NULL);
     // Keep the standalone name resolver's existing error codes.
     return status == ACTIVE_SCOPE_CAPACITY ? -1 : status;
 }
 
 int32_t dash_resolve_document_xml_names(const uint8_t *source, int32_t length, const mpd_xml_token *tokens,
     int32_t count, mpd_xml_resolved *output, mpd_xml_binding *scope, int32_t scope_capacity,
-    mpd_xml_name *nesting_stack, int32_t max_depth, uint32_t *content_flags)
+    mpd_xml_name *nesting_stack, int32_t max_depth, uint32_t *content_flags, bool *has_xlink)
 {
     const int32_t status = resolve_xml_names(source, length, tokens, count, output, scope, scope_capacity,
-        nesting_stack, max_depth, content_flags);
+        nesting_stack, max_depth, content_flags, has_xlink);
     return status == ACTIVE_SCOPE_CAPACITY ? NAMESPACE_CAPACITY : status;
 }

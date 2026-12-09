@@ -31,7 +31,7 @@ static int32_t append_track(mpd_dash_track track, mpd_dash_track *output, int32_
 // The input records come from the validated XML name resolver. Count all tracks,
 // even with a small output span, so limit precedence is independent of capacity.
 [[clang::always_inline]] static inline int32_t catalog(dash_xml_view view, int32_t root, int32_t limit,
-    mpd_dash_track *output, int32_t capacity, uint32_t *adaptation_absence)
+    mpd_dash_track *output, int32_t capacity, uint32_t *adaptation_absence, bool check_xlink)
 {
     if (!view.text || view.text_length < 0 || !view.tokens || !view.names || view.token_count <= 0 ||
         limit <= 0 || capacity < 0 || (!output && capacity > 0))
@@ -39,7 +39,8 @@ static int32_t append_track(mpd_dash_track track, mpd_dash_track *output, int32_
 
     const mpd_xml_token *tokens = view.tokens;
     int32_t root_end = content_end(view, root);
-    if (root_end < 0 || !dash_xml_matches_kind(view, root, MPD_DASH_MPD))
+    if (root_end < 0 || dash_xml_element_kind(view, root) != MPD_DASH_MPD ||
+        (check_xlink && dash_xml_resolve_to_zero(view, root)))
         return INVALID;
 
     int32_t count = 0;
@@ -49,7 +50,8 @@ static int32_t append_track(mpd_dash_track track, mpd_dash_track *output, int32_
         int32_t next_period = dash_xml_next_child(view.tokens, view.names, period, root_end);
         if (next_period < 0)
             return INVALID;
-        if (dash_xml_matches_kind(view, period, MPD_DASH_PERIOD)) {
+        if (dash_xml_element_kind(view, period) == MPD_DASH_PERIOD &&
+            (!check_xlink || !dash_xml_resolve_to_zero(view, period))) {
             if (ordinal == limit)
                 return PERIOD_LIMIT;
 
@@ -60,7 +62,8 @@ static int32_t append_track(mpd_dash_track track, mpd_dash_track *output, int32_
                 int32_t next_adaptation = dash_xml_next_child(view.tokens, view.names, adaptation, period_end);
                 if (next_adaptation < 0)
                     return INVALID;
-                if (dash_xml_matches_kind(view, adaptation, MPD_DASH_ADAPTATIONSET)) {
+                if (dash_xml_element_kind(view, adaptation) == MPD_DASH_ADAPTATIONSET &&
+                    (!check_xlink || !dash_xml_resolve_to_zero(view, adaptation))) {
                     int32_t adaptation_end = next_adaptation - ((tokens[adaptation].flags & MPD_XML_EMPTY) == 0);
                     if (adaptation_end <= adaptation)
                         return INVALID;
@@ -70,7 +73,7 @@ static int32_t append_track(mpd_dash_track track, mpd_dash_track *output, int32_
                             return INVALID;
                         const int32_t kind = dash_xml_element_kind(view, representation);
                         if (kind == MPD_DASH_REPRESENTATION) {
-                            if (!dash_xml_resolve_to_zero(view, representation)) {
+                            if (!check_xlink || !dash_xml_resolve_to_zero(view, representation)) {
                                 mpd_dash_track track = { period, adaptation, representation, ordinal };
                                 count = append_track(track, output, capacity, count, limit);
                                 if (count < 0)
@@ -101,13 +104,15 @@ int32_t mpd_dash_catalog_utf8(const uint8_t *text, int32_t text_length, const mp
     const mpd_xml_resolved *names, int32_t token_count, int32_t root, int32_t limit, mpd_dash_track *output,
     int32_t capacity)
 {
-    return catalog((dash_xml_view){text, tokens, names, text_length, token_count}, root, limit, output, capacity, NULL);
+    return catalog((dash_xml_view){text, tokens, names, text_length, token_count}, root, limit, output, capacity, NULL, true);
 }
 
 int32_t dash_catalog_document(dash_xml_view view, int32_t root, int32_t limit, mpd_dash_track *output,
-    int32_t capacity, uint32_t *adaptation_absence)
+    int32_t capacity, uint32_t *adaptation_absence, bool has_xlink)
 {
-    return catalog(view, root, limit, output, capacity, adaptation_absence);
+    if (has_xlink)
+        return catalog(view, root, limit, output, capacity, adaptation_absence, true);
+    return catalog(view, root, limit, output, capacity, adaptation_absence, false);
 }
 
 static int32_t select_base_url(dash_xml_view view, int32_t scope, int64_t *alternative)

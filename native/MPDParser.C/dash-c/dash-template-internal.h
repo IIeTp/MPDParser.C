@@ -2,6 +2,7 @@
 #define MPD_DASH_TEMPLATE_INTERNAL_H
 
 #include "../mpd-dash-utf8.h"
+#include "../mpd-dash-plan.h"
 
 enum {
     DASH_TEMPLATE_NO_TIMING = -1,
@@ -36,6 +37,11 @@ bool dash_bind_compiled_template(const mpd_dash_render_request *request, int32_t
     int32_t capacity, dash_bound_template *bound);
 int32_t dash_render_bound_template(const dash_bound_template *bound, int64_t number, int64_t time,
     uint8_t *destination, int32_t capacity);
+// For a bound Time span whose output and workspaces are disjoint.
+int32_t dash_render_compact_time_span(const dash_bound_template *bound, int64_t time, int64_t duration,
+    int32_t count, uint8_t *destination, int32_t offset, int32_t available, int32_t *ends);
+int32_t dash_render_expanded_time_span(const dash_bound_template *bound, int64_t number, int64_t time, int64_t duration,
+    int32_t count, uint8_t *destination, int32_t offset, int32_t available, mpd_dash_plan_segment *segments);
 // For a bound decimal Number with positive width and at least two rows.
 // Returns bytes written, or zero without writes if the whole span cannot use fixed slots.
 int32_t dash_render_fixed_number_span(const dash_bound_template *bound, int64_t first_number, int32_t count,
