@@ -3,7 +3,7 @@
 
 #include "mpd-dash-compact.h"
 
-enum { MPD_DASH_RECIPE_TIMELINE = 1u };
+enum { MPD_DASH_RECIPE_TIMELINE = 1u, MPD_DASH_RECIPE_DURATION_CYCLE = 2u };
 
 typedef struct {
     mpd_dash_compact_run *runs;
@@ -41,6 +41,10 @@ typedef struct {
 // disjoint from all other inputs and outputs. A successful call replaces its
 // timeline scratch with the recipe runs, which must stay alive and immutable
 // through recipe use. Use separate buffers for batched requests.
+// For an unclocked file-projected duration cycle, set both run capacities to
+// zero to store timing in the URL workspace. Such a plan has
+// MPD_DASH_RECIPE_DURATION_CYCLE and zero run_count. A CAPACITY result permits
+// retrying with the regular scratch and recipe arrays.
 int32_t mpd_dash_plan_recipe_snapshot_track_reusing_runs_utf8(const mpd_dash_snapshot *snapshot, int32_t ordinal,
     const mpd_dash_plan_options *options, const mpd_dash_plan_workspace *workspace,
     const mpd_dash_recipe_workspace *recipe, const mpd_dash_compact_run *previous_runs,

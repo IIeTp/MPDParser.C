@@ -221,6 +221,52 @@ static inline int32_t read_next_row(dash_xml_view xml, dash_timeline_cursor *cur
     }
 }
 
+bool dash_read_projected_duration_cycle(dash_xml_view xml, int32_t timeline, dash_duration_cycle *result)
+{
+    const int32_t end = timeline_end(xml, timeline);
+    if (end < 0)
+        return false;
+    dash_timeline_cursor cursor = {.token = timeline + 1};
+    mpd_dash_timeline_run row;
+    int32_t status = read_next_row(xml, &cursor, end, &row, false, NULL, true);
+    if (status <= 0 || cursor.copies <= 0 || cursor.repeated_time >= 0)
+        return false;
+
+    const unsigned shift = (unsigned)-cursor.repeated_time;
+    const unsigned period = shift / dash_cycle_digit_bits + 1;
+    const unsigned bits = shift + dash_cycle_digit_bits;
+    const uint64_t mask = (UINT64_C(1) << bits) - 1;
+    const uint64_t digit = (UINT64_C(1) << dash_cycle_digit_bits) - 1;
+    const uint64_t durations = (((uint64_t)cursor.repeated_duration << dash_cycle_digit_bits) |
+        (uint64_t)row.duration) & mask;
+    uint64_t phase = durations;
+    int32_t count = 0;
+    do {
+        int32_t rows = 1;
+        if (row.time != 0 || row.count != 0 || (uint64_t)row.duration != (phase & digit))
+            return false;
+        if (cursor.copies > 0) {
+            // A marker supplies an integral number of cycles at this phase.
+            if (cursor.repeated_time != -(int64_t)shift ||
+                ((((uint64_t)cursor.repeated_duration << dash_cycle_digit_bits) |
+                    (uint64_t)row.duration) & mask) != phase)
+                return false;
+            rows += cursor.copies;
+            cursor.copies = 0;
+        } else {
+            phase = (phase >> dash_cycle_digit_bits) | ((phase & digit) << shift);
+        }
+        if (rows > INT32_MAX - count)
+            return false;
+        count += rows;
+        status = read_next_row(xml, &cursor, end, &row, false, NULL, true);
+    } while (status > 0);
+    if (status != 0)
+        return false;
+    *result = (dash_duration_cycle){durations, (int32_t)period, count};
+    return true;
+}
+
 typedef struct {
     int32_t first, end, groups;
     uint64_t count;

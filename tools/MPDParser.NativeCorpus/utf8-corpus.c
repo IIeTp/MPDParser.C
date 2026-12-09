@@ -609,12 +609,14 @@ static void trim_recipe_runs(dash_recipe_check *recipe)
 }
 
 static int32_t prepare_recipe_check(const mpd_dash_snapshot *snapshot, int32_t track,
-    const mpd_dash_plan_options *options, const mpd_dash_plan_workspace *work, bool media_template,
+    const mpd_dash_plan_options *options, const mpd_dash_plan_workspace *work, bool media_template, bool has_cycles,
     dash_recipe_check *recipe)
 {
     corpus_heap.phase = "dash-recipe-comparison";
+    const int32_t run_limit = media_template ? (work->run_capacity > 0 ? work->run_capacity : 1) : 0;
+    const bool try_cycle = media_template && has_cycles && options->now_utc_ticks == 0;
     recipe->workspace = (mpd_dash_recipe_workspace){
-        .run_capacity = media_template ? (work->run_capacity > 0 ? work->run_capacity : 1) : 0,
+        .run_capacity = try_cycle ? 0 : run_limit,
         .part_capacity = media_template ? work->part_capacity : 0
     };
     recipe->workspace.runs = array_malloc((size_t)recipe->workspace.run_capacity, sizeof(*recipe->workspace.runs));
@@ -624,6 +626,10 @@ static int32_t prepare_recipe_check(const mpd_dash_snapshot *snapshot, int32_t t
     stored.segments = NULL;
     stored.segment_capacity = 0;
     stored.source_runs = NULL;
+    if (try_cycle) {
+        stored.runs = NULL;
+        stored.run_capacity = 0;
+    }
     if (!media_template)
         stored.url_capacity = 0;
     else if (stored.url_capacity > 256)
@@ -631,8 +637,17 @@ static int32_t prepare_recipe_check(const mpd_dash_snapshot *snapshot, int32_t t
 
     for (;;) {
         stored.urls = recipe->urls = array_malloc((size_t)stored.url_capacity, 1);
-        const int32_t status = api.dash_plan_recipe(snapshot, track, options, &stored, &recipe->workspace,
+        int32_t status = api.dash_plan_recipe(snapshot, track, options, &stored, &recipe->workspace,
             NULL, 0, NULL, &recipe->plan);
+        if (status == MPD_DASH_CAPACITY && try_cycle && recipe->workspace.run_capacity == 0) {
+            // Other tracks in the same document can still need ordinary runs.
+            stored.runs = work->runs;
+            stored.run_capacity = work->run_capacity;
+            recipe->workspace.run_capacity = run_limit;
+            recipe->workspace.runs = array_malloc((size_t)run_limit, sizeof(*recipe->workspace.runs));
+            status = api.dash_plan_recipe(snapshot, track, options, &stored, &recipe->workspace,
+                NULL, 0, NULL, &recipe->plan);
+        }
         if (status == 0)
             trim_recipe_runs(recipe);
         if (status != MPD_DASH_CAPACITY || stored.url_capacity == work->url_capacity)
@@ -645,13 +660,14 @@ static int32_t prepare_recipe_check(const mpd_dash_snapshot *snapshot, int32_t t
 
 static bool check_recipe_template(const mpd_dash_snapshot *snapshot, const dash_source_plan *source, int32_t track,
     const mpd_dash_plan_options *options, const mpd_dash_plan_workspace *work, const mpd_dash_track_plan *expected,
-    bool compare_single, dash_recipe_check *recipe, bool prepared)
+    bool compare_single, bool has_cycles, dash_recipe_check *recipe, bool prepared)
 {
     const bool reuse_urls = expected->kind == MPD_DASH_ADDRESS_TEMPLATE && expected->url_bytes > 32768;
     if (!reuse_urls && !check_compact_template(snapshot, track, options, work, expected, false))
         return false;
     const int32_t status = prepared ? 0 :
-        prepare_recipe_check(snapshot, track, options, work, expected->kind == MPD_DASH_ADDRESS_TEMPLATE, recipe);
+        prepare_recipe_check(snapshot, track, options, work,
+            expected->kind == MPD_DASH_ADDRESS_TEMPLATE, has_cycles, recipe);
     if (status != 0)
         return status == MPD_DASH_COMPACT_UNSUPPORTED && expected->kind != MPD_DASH_ADDRESS_TEMPLATE;
     corpus_heap.phase = "dash-recipe-comparison";
@@ -814,7 +830,7 @@ static bool check_dash_ready(const char *path, const mpd_dash_snapshot *snapshot
     int32_t run_capacity = 0, references = 0, longest_attribute = 0, longest_base_text = 0;
     int32_t timeline = -1, timeline_end = 0, pattern_capacity = 0;
     int32_t list_end = 0, preceding_references = 0, largest_list = 0;
-    bool scoped_references = true, has_template = false;
+    bool scoped_references = true, has_template = false, has_cycles = false;
     for (int32_t i = 0; i < tokens; ++i) {
         const mpd_xml_token *token = snapshot->tokens + i;
         if (token->kind != MPD_XML_OPEN) {
@@ -827,6 +843,7 @@ static bool check_dash_ready(const char *path, const mpd_dash_snapshot *snapshot
         int32_t *capacity;
         uint32_t rows = 1;
         if (kind == MPD_DASH_TIMELINEENTRY) {
+            has_cycles |= (flags & MPD_XML_DASH_TIMELINE_CYCLE) != 0;
             if (flags & MPD_XML_DASH_TIMELINE_RUN)
                 rows = flags >> MPD_XML_DASH_TIMELINE_RUN_SHIFT;
             else if (flags & MPD_XML_DASH_TIMELINE_REPEAT)
@@ -958,7 +975,7 @@ static bool check_dash_ready(const char *path, const mpd_dash_snapshot *snapshot
             if (has_template && !tried_recipe) {
                 // Reuse the recipe required by the cross-check to size this retry.
                 tried_recipe = true;
-                prepared = prepare_recipe_check(snapshot, track, &defaults, &work, true, &recipe) == 0;
+                prepared = prepare_recipe_check(snapshot, track, &defaults, &work, true, has_cycles, &recipe) == 0;
                 corpus_heap.phase = "dash-plan";
                 if (prepared && size_expanded_from_recipe(&recipe.plan, &work))
                     continue;
@@ -1052,7 +1069,7 @@ static bool check_dash_ready(const char *path, const mpd_dash_snapshot *snapshot
             work.run_capacity = 1;
         }
         if (ok && !check_recipe_template(snapshot, source, track, &defaults, &work, &plan, compare_single,
-                &recipe, prepared)) {
+                has_cycles, &recipe, prepared)) {
             fprintf(stderr, "%s DASH template comparisons differ for track %d.\n", path, track);
             ok = false;
         }

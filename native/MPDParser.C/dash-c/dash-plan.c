@@ -2209,8 +2209,9 @@ static int32_t set_ordered_list_timing(plan *p, int32_t element, int32_t count)
     const int64_t bound = status > 0 ? period_last_start(period_ticks, p->result.timescale,
         p->result.presentation_time_offset) : INT64_MIN;
     const uint32_t flags = p->snapshot->live.reserved;
-    const bool certified_sparse = (flags & (sparse_snapshot_tag | timeline_snapshot_tag | buffered_sparse_tag)) != 0;
     const bool projected = (flags & dash_stream_snapshot_tag) != 0;
+    const bool certified_sparse = (flags & (sparse_snapshot_tag | timeline_snapshot_tag | buffered_sparse_tag)) != 0 ||
+        (projected && p->options->last != 0);
     if (!p->work->runs) {
         if (p->work->run_capacity != 0)
             return MPD_DASH_INVALID;
@@ -2570,6 +2571,68 @@ static int32_t save_recipe(plan *p, mpd_dash_render_request *request, int64_t la
     result->bandwidth = request->bandwidth;
     result->max_url_bytes = minimum > maximum ? minimum : maximum;
     result->flags = timeline ? MPD_DASH_RECIPE_TIMELINE : 0;
+    return 0;
+}
+
+typedef struct {
+    int64_t first_time;
+    uint16_t durations[dash_cycle_max_period];
+    int32_t period, reserved;
+} dash_recipe_cycle;
+
+static_assert(sizeof(dash_recipe_cycle) == 24, "DASH recipe timing cycle");
+
+static int64_t recipe_cycle_ticks(const dash_recipe_cycle *cycle, int32_t position)
+{
+    const int32_t remainder = position % cycle->period;
+    int32_t prefix = 0, span = 0;
+    for (int32_t i = 0; i < cycle->period; ++i) {
+        const int32_t duration = cycle->durations[i];
+        span += duration;
+        if (i < remainder)
+            prefix += duration;
+    }
+    return (int64_t)(position / cycle->period) * span + prefix;
+}
+
+[[gnu::noinline]] static int32_t write_cycle_recipe(plan *p, const dash_duration_cycle *source, int32_t start,
+    int32_t count, int64_t first_number, mpd_dash_render_request *request, bool variable, mpd_dash_location constant,
+    bool uses_time)
+{
+    mpd_dash_recipe_plan *recipe = p->recipe->result;
+    mpd_dash_compact_plan *timing = p->compact_result;
+    int64_t last_number;
+    if (ckd_add(&timing->first_number, first_number, start) ||
+        ckd_add(&last_number, timing->first_number, count - 1))
+        return MPD_DASH_ITEM_LIMIT;
+
+    dash_recipe_cycle original = {.period = source->period};
+    uint64_t packed = source->durations;
+    for (int32_t i = 0; i < source->period; ++i) {
+        original.durations[i] = (uint16_t)(packed & ((1u << dash_cycle_digit_bits) - 1u));
+        packed >>= dash_cycle_digit_bits;
+    }
+    dash_recipe_cycle cycle = {.first_time = recipe_cycle_ticks(&original, start), .period = source->period};
+    int32_t phase = start % source->period;
+    for (int32_t i = 0; i < source->period; ++i) {
+        cycle.durations[i] = original.durations[phase];
+        if (++phase == source->period)
+            phase = 0;
+    }
+    timing->constant_url = constant;
+    if (variable) {
+        const int64_t last_time = uses_time ? recipe_cycle_ticks(&original, start + count - 1) : 0;
+        const int32_t status = save_recipe(p, request, last_number, 0, last_time, true);
+        if (status < 0)
+            return status;
+    } else {
+        recipe->max_url_bytes = constant.length;
+    }
+    const int32_t status = save_url(p, (slice){(const uint8_t *)&cycle, sizeof cycle}, &(mpd_dash_location){0});
+    if (status < 0)
+        return status;
+    recipe->flags |= MPD_DASH_RECIPE_DURATION_CYCLE;
+    p->result.segment_count = count;
     return 0;
 }
 
@@ -2991,15 +3054,19 @@ static int32_t plan_timeline_window(const plan *p, dash_xml_view xml, int32_t ti
 
     *available = (mpd_dash_live_range){0};
     dash_timeline_index *index = cache ? &cache->timeline_index : NULL;
-    const bool certified_sparse = (p->snapshot->live.reserved &
-        (sparse_snapshot_tag | timeline_snapshot_tag | buffered_sparse_tag)) != 0;
+    const uint32_t flags = p->snapshot->live.reserved;
+    const bool projected = (flags & dash_stream_snapshot_tag) != 0;
+    // A small projection may contain many certified repeat rows. Skip copies
+    // after an explicit window fills without changing complete-window routing.
+    const bool certified_sparse = (flags & (sparse_snapshot_tag | timeline_snapshot_tag | buffered_sparse_tag)) != 0 ||
+        (projected && p->options->last != 0);
     int32_t status = clocked
         ? mpd_plan_dash_live_timeline_window(xml, timeline, bound, p->first - 1, budget,
             p->options->max_declarations, p->work->runs, p->work->run_capacity,
             &p->snapshot->live, timing, certified_sparse, window, available, index)
         : mpd_plan_dash_timeline_window(xml, timeline, bound, p->first - 1, budget,
             p->options->max_declarations, p->work->runs, p->work->run_capacity, window, certified_sparse, index,
-            (p->snapshot->live.reserved & dash_stream_snapshot_tag) != 0);
+            projected);
     if (cache && status == 0) {
         cache->window = *window;
         cache->available = *available;
@@ -3159,7 +3226,15 @@ static int32_t template_plan(plan *p, const mpd_dash_addressing *address)
     bool filtered = false;
     bool untimed_segments = false;
     int32_t leading_skip = 0;
-    if (stream) {
+    dash_duration_cycle cycle = {0};
+    if (stream && !clocked && p->recipe && !p->recipe->sequence && !p->recipe->previous_run_count &&
+        !p->work->run_capacity && !p->recipe->work->run_capacity &&
+        (p->snapshot->live.reserved & dash_stream_snapshot_tag) &&
+        dash_read_projected_duration_cycle(xml, timeline, &cycle)) {
+        if (cycle.count > p->options->max_declarations)
+            return MPD_DASH_ITEM_LIMIT;
+        total = cycle.count < timeline_budget ? cycle.count : timeline_budget;
+    } else if (stream) {
         dash_timeline_window selected;
         const bool live_timeline = apply_clock && clocked_live;
         status = plan_timeline_window(p, xml, timeline, period_bound, timeline_budget, live_timeline,
@@ -3262,6 +3337,9 @@ static int32_t template_plan(plan *p, const mpd_dash_addressing *address)
         return status;
 
     const int64_t start = live_first - 1;
+    if (cycle.period)
+        return write_cycle_recipe(p, &cycle, (int32_t)start, (int32_t)count, first_number, &request,
+            variable, constant, uses_time);
     const template_window window = {start, stream && run_count > 0 ? leading_skip : start, first_number,
         offset, duration, (int32_t)count, run_count};
     dash_bound_template storage;
@@ -4488,21 +4566,35 @@ static inline bool read_recipe_request(const mpd_dash_recipe_plan *plan, const m
     return true;
 }
 
-// Align the recipe replay entry, which is called for every emitted segment.
-[[gnu::aligned(32)]] int32_t mpd_dash_recipe_segment_utf8(const mpd_dash_recipe_plan *plan, const mpd_dash_recipe_workspace *saved,
-    const uint8_t *stored_urls, int32_t position, uint8_t *output, int32_t capacity, mpd_dash_plan_segment *segment)
+static bool read_recipe_cycle(const mpd_dash_recipe_plan *plan, const uint8_t *stored_urls, dash_recipe_cycle *cycle)
 {
-    if (!plan || !saved || capacity < 0 || (!output && capacity != 0) ||
-        plan->track.url_bytes < 0 || (plan->track.url_bytes && !stored_urls) ||
-        plan->part_count < 0 || plan->part_count > saved->part_capacity)
-        return MPD_DASH_INVALID;
+    if (plan->run_count != 0 || plan->track.url_bytes < (int32_t)sizeof *cycle)
+        return false;
+    __builtin_memcpy(cycle, stored_urls + plan->track.url_bytes - sizeof *cycle, sizeof *cycle);
+    if (cycle->period < 2 || cycle->period > dash_cycle_max_period || cycle->reserved || cycle->first_time < 0)
+        return false;
+    for (int32_t i = 0; i < cycle->period; ++i) {
+        if (!cycle->durations[i])
+            return false;
+    }
+    return true;
+}
 
-    mpd_dash_plan_segment row;
-    int32_t status = read_compact_values(plan->track.segment_count, plan->first_number, saved->runs, plan->run_count,
-        saved->run_capacity, position, &row, NULL);
-    if (status < 0)
-        return status;
+static bool read_cycle_row(const mpd_dash_recipe_plan *plan, const dash_recipe_cycle *cycle, int32_t position,
+    mpd_dash_plan_segment *row)
+{
+    if (position < 0 || position >= plan->track.segment_count ||
+        ckd_add(&row->number, plan->first_number, position) ||
+        ckd_add(&row->time, cycle->first_time, recipe_cycle_ticks(cycle, position)))
+        return false;
+    row->duration = cycle->durations[position % cycle->period];
+    return true;
+}
 
+[[gnu::always_inline]] static inline int32_t write_recipe_segment(const mpd_dash_recipe_plan *plan,
+    const mpd_dash_recipe_workspace *saved, const uint8_t *stored_urls, uint8_t *output, int32_t capacity,
+    mpd_dash_plan_segment row, mpd_dash_plan_segment *segment)
+{
     int32_t length;
     if (plan->part_count == 0) {
         mpd_dash_location location = plan->constant_url;
@@ -4528,6 +4620,39 @@ static inline bool read_recipe_request(const mpd_dash_recipe_plan *plan, const m
         *segment = row;
     }
     return length;
+}
+
+[[gnu::noinline]] static int32_t read_cycle_recipe_segment(const mpd_dash_recipe_plan *plan,
+    const mpd_dash_recipe_workspace *saved, const uint8_t *stored_urls, int32_t position,
+    uint8_t *output, int32_t capacity, mpd_dash_plan_segment *segment)
+{
+    dash_recipe_cycle cycle;
+    mpd_dash_plan_segment row = {0};
+    if (!read_recipe_cycle(plan, stored_urls, &cycle) || !read_cycle_row(plan, &cycle, position, &row))
+        return MPD_DASH_INVALID;
+    return write_recipe_segment(plan, saved, stored_urls, output, capacity, row, segment);
+}
+
+// Align the recipe replay entry, which is called for every emitted segment.
+[[gnu::aligned(32)]] int32_t mpd_dash_recipe_segment_utf8(const mpd_dash_recipe_plan *plan,
+    const mpd_dash_recipe_workspace *saved, const uint8_t *stored_urls, int32_t position,
+    uint8_t *output, int32_t capacity, mpd_dash_plan_segment *segment)
+{
+    if (!plan || !saved || capacity < 0 || (!output && capacity != 0) ||
+        plan->track.url_bytes < 0 || (plan->track.url_bytes && !stored_urls) ||
+        plan->part_count < 0 || plan->part_count > saved->part_capacity)
+        return MPD_DASH_INVALID;
+
+    mpd_dash_plan_segment row = {0};
+    const int32_t status = read_compact_values(plan->track.segment_count, plan->first_number, saved->runs,
+        plan->run_count, saved->run_capacity, position, &row, NULL);
+    if (status < 0) {
+        if (!(plan->flags & MPD_DASH_RECIPE_DURATION_CYCLE))
+            return status;
+        [[clang::musttail]] return read_cycle_recipe_segment(plan, saved, stored_urls, position, output, capacity,
+            segment);
+    }
+    return write_recipe_segment(plan, saved, stored_urls, output, capacity, row, segment);
 }
 
 static inline bool advance_scaled_time_digits(const uint8_t *first, uint8_t *digit, int32_t step)
@@ -4827,6 +4952,61 @@ static inline bool increment_hex_recipe_url(const uint8_t *first, uint8_t *digit
     return count;
 }
 
+[[gnu::noinline]] static int32_t visit_cycle_recipe(const mpd_dash_recipe_plan *plan,
+    const mpd_dash_recipe_workspace *saved, const uint8_t *stored_urls, int32_t first, int32_t count,
+    uint8_t *output, int32_t capacity, uint8_t *scratch, int32_t scratch_capacity,
+    mpd_dash_segment_visitor visitor, void *context)
+{
+    dash_recipe_cycle cycle;
+    mpd_dash_plan_segment row, last;
+    if (!read_recipe_cycle(plan, stored_urls, &cycle) || !read_cycle_row(plan, &cycle, first, &row) ||
+        !read_cycle_row(plan, &cycle, first + count - 1, &last))
+        return MPD_DASH_INVALID;
+
+    const bool variable = plan->part_count > 0;
+    mpd_dash_render_request request;
+    dash_bound_template bound;
+    bool bound_ready = false;
+    int32_t length = 0;
+    if (variable) {
+        if (!read_recipe_request(plan, saved, stored_urls, &request))
+            return MPD_DASH_INVALID;
+        bound_ready = output && scratch && scratch_capacity > 0 && count >= minimum_bound_segments &&
+            dash_bind_single_template(&request, scratch, scratch_capacity, &bound);
+    } else {
+        const mpd_dash_location location = plan->constant_url;
+        if (!stored_url_fits(plan->track.url_bytes, location.offset, location.length))
+            return MPD_DASH_INVALID;
+        length = location.length;
+        if (output && length > capacity)
+            return MPD_DASH_CAPACITY;
+        if (output && length > 0)
+            __builtin_memcpy(output, stored_urls + location.offset, (size_t)length);
+    }
+
+    int32_t phase = first % cycle.period;
+    for (int32_t i = 0;;) {
+        if (variable) {
+            length = !output ? dash_measure_template(&request, row.number, row.time) :
+                bound_ready ? dash_render_bound_template_reusing_output(&bound, row.number, row.time, output,
+                    capacity, length) : dash_render_template(&request, row.number, row.time, output, capacity);
+            if (length < 0)
+                return length;
+        }
+        row.resource = (mpd_dash_location){.length = length};
+        const int32_t position = first + i;
+        ++i;
+        if (!visitor(context, position, &row, output, length) || i == count)
+            return i;
+        // The last position proved that the intervening additions fit.
+        ++row.number;
+        row.time += row.duration;
+        if (++phase == cycle.period)
+            phase = 0;
+        row.duration = cycle.durations[phase];
+    }
+}
+
 int32_t mpd_dash_visit_recipe_segments_utf8(const mpd_dash_recipe_plan *plan,
     const mpd_dash_recipe_workspace *saved, const uint8_t *stored_urls, int32_t first, int32_t count,
     uint8_t *output, int32_t capacity, uint8_t *scratch, int32_t scratch_capacity,
@@ -4839,6 +5019,9 @@ int32_t mpd_dash_visit_recipe_segments_utf8(const mpd_dash_recipe_plan *plan,
         return MPD_DASH_INVALID;
     if (count == 0)
         return 0;
+    if (plan->flags & MPD_DASH_RECIPE_DURATION_CYCLE)
+        return visit_cycle_recipe(plan, saved, stored_urls, first, count, output, capacity, scratch,
+            scratch_capacity, visitor, context);
 
     mpd_dash_plan_segment row;
     dash_segment_cursor cursor;

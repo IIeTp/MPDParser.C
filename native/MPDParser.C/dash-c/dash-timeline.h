@@ -13,6 +13,15 @@ typedef struct {
 } dash_timeline_window;
 
 typedef struct {
+    uint64_t durations;
+    int32_t period, count;
+} dash_duration_cycle;
+
+// Reads a timeline which starts with a projected cycle and continues with the
+// same implicit duration sequence through its remaining declarations.
+bool dash_read_projected_duration_cycle(dash_xml_view xml, int32_t timeline, dash_duration_cycle *result);
+
+typedef struct {
     int32_t token, sparse_remaining, copies, prefix_bytes;
     int64_t repeated_duration, repeated_time;
     const uint8_t *row, *end, *prefix;

@@ -1046,9 +1046,10 @@ int32_t dash_project_stream(const mpd_dash_source *source, mpd_dash_stream_works
             int32_t projected = 0;
             if (available - timeline_prefix_bytes < timeline_repeat_max_row_bytes ||
                 text[timeline_prefix_bytes + 3] == 'd') {
+                // In eligible rows only the quoted duration attribute can differ.
                 if (!timeline_prefix_bytes && cycle_blocked_at != p.cursor.buffer_offset &&
                     available >= minimum_cycle_bytes &&
-                    !mpd_bytes_equal(text, text + dash_cycle_row_bytes, dash_cycle_row_bytes)) {
+                    !mpd_bytes_equal(text + 3, text + dash_cycle_row_bytes + 3, 8)) {
                     if (!explicit_namespace_checked) {
                         explicit_namespace_checked = true;
                         explicit_namespace = explicit_timeline_namespace(workspace->xml, ancestors, depth);
