@@ -618,7 +618,10 @@ static bool check_dash_ready(const char *path, const mpd_dash_snapshot *snapshot
     const int32_t tokens = document->token_count;
     int32_t run_capacity = 0, references = 0;
     for (int32_t i = 0; i < tokens; ++i) {
-        const uint32_t flags = (uint32_t)snapshot->tokens[i].flags;
+        const mpd_xml_token *token = snapshot->tokens + i;
+        if (token->kind != MPD_XML_OPEN)
+            continue;
+        const uint32_t flags = (uint32_t)token->flags;
         int32_t *capacity;
         uint32_t rows = 1;
         if (snapshot->names[i].kind == MPD_DASH_TIMELINEENTRY) {
