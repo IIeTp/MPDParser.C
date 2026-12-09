@@ -35,7 +35,7 @@ typedef struct {
 enum { dash_replay_literal_pending = -2 };
 enum { dash_replay_record_fields = 7, dash_replay_field_bytes = 8,
     dash_replay_record_bytes = dash_replay_record_fields * dash_replay_field_bytes };
-enum { dash_replay_distinct_tails = 1u, dash_replay_common_media_prefix = 2u };
+enum { dash_replay_distinct_tails = 1u, dash_replay_common_media_prefix = 2u, dash_replay_equal_media = 4u };
 enum { dash_replay_common_prefix_bytes = 63 * 1024 };
 #define DASH_REPLAY_ATTRIBUTE "mpdReplay"
 
@@ -53,7 +53,7 @@ static inline int32_t dash_replay_record_int32(const uint8_t *digits)
 
 // Small, optional notes emitted only in a synthetic run placeholder.
 int32_t dash_stream_noted_list_row(dash_stream_cursor *cursor, const mpd_dash_source *source,
-    uint8_t *input, int32_t input_capacity, int32_t run_end, const uint8_t *record,
+    uint8_t *input, int32_t input_capacity, int32_t run_end, const uint8_t *record, bool media_owned,
     mpd_xml_token *media, mpd_xml_token *range, int32_t *literal_prefix);
 
 int32_t dash_scan_buffered_list_row(const uint8_t *source, int32_t end, int32_t position,

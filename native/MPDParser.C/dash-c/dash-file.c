@@ -177,7 +177,7 @@ int32_t dash_stream_list_row(dash_stream_cursor *cursor, const mpd_dash_source *
 }
 
 int32_t dash_stream_noted_list_row(dash_stream_cursor *cursor, const mpd_dash_source *source,
-    uint8_t *input, int32_t input_capacity, int32_t run_end, const uint8_t *record,
+    uint8_t *input, int32_t input_capacity, int32_t run_end, const uint8_t *record, bool media_owned,
     mpd_xml_token *media, mpd_xml_token *range, int32_t *literal_prefix)
 {
     int32_t fields[dash_replay_record_fields];
@@ -193,6 +193,25 @@ int32_t dash_stream_noted_list_row(dash_stream_cursor *cursor, const mpd_dash_so
         fields[3] >= end - fields[2] || (fields[4] && (fields[4] <= first || fields[4] >= end)) ||
         (fields[4] ? fields[5] >= end - fields[4] : fields[5] != 0) || fields[6] > fields[3])
         return 0;
+
+    if (media_owned) {
+        int32_t range_at = 0;
+        if (fields[5]) {
+            cursor->position = fields[4];
+            const int32_t available = available_input_until(cursor, source, input, input_capacity,
+                fields[5], fields[4] + fields[5]);
+            if (available < 0)
+                return available;
+            if (available < fields[5])
+                return MPD_DASH_INVALID;
+            range_at = fields[4] - cursor->buffer_offset;
+        }
+        *media = (mpd_xml_token){0};
+        *range = (mpd_xml_token){.kind = fields[4] ? MPD_XML_ATTRIBUTE : 0, .offset = range_at, .length = fields[5]};
+        *literal_prefix = -1;
+        cursor->position = end;
+        return 1;
+    }
 
     cursor->position = first;
     const int32_t size = available_input_until(cursor, source, input, input_capacity, end - first, run_end);
@@ -575,7 +594,7 @@ static int32_t project_run(projection *p, const uint8_t *name_prefix, int32_t pr
     static const char placeholder[] = "<SegmentURL/>";
     static const char note_prefix[] = "<SegmentURL " DASH_REPLAY_ATTRIBUTE "=\"";
     static const char note_suffix[] = "\"/>";
-    enum { wide_value = MPD_DASH_STREAM_INITIAL_INPUT, max_notes = 128 };
+    enum { wide_value = MPD_DASH_STREAM_INITIAL_INPUT, max_notes = 128, certificate_max = 4096 };
     const int32_t start = p->cursor.position;
     const int32_t end = p->source->length;
     uint8_t *input = p->work->input;
@@ -589,6 +608,12 @@ static int32_t project_run(projection *p, const uint8_t *name_prefix, int32_t pr
     bool note_rows = prefix_bytes == 0 && note_space >= dash_replay_record_bytes;
     bool distinct_tails = true;
     bool common_media_prefix = note_rows;
+    // Keep an exact first suffix beyond all possible notes, outside the resulting XML.
+    const int32_t proof_space = note_space - max_notes * dash_replay_record_bytes;
+    uint8_t *const proof = proof_space >= 0 ?
+        p->work->xml + p->written + sizeof note_prefix + max_notes * dash_replay_record_bytes : NULL;
+    bool equal_media = proof != NULL;
+    int32_t proof_length = 0;
     uint64_t tail_keys[max_notes];
     for (;;) {
         mpd_xml_token media, range;
@@ -624,6 +649,22 @@ static int32_t project_run(projection *p, const uint8_t *name_prefix, int32_t pr
                     literal >= dash_replay_common_prefix_bytes && media.offset > 0 && input[media.offset - 1] == '"';
                 if (common_media_prefix)
                     previous_media = media_at;
+                if (equal_media) {
+                    const int32_t suffix_length = media.length - dash_replay_common_prefix_bytes;
+                    if (!common_media_prefix || suffix_length > certificate_max || suffix_length > proof_space) {
+                        equal_media = false;
+                    } else {
+                        const uint8_t *suffix = input + media.offset + dash_replay_common_prefix_bytes;
+                        if (value.rows == 0) {
+                            proof_length = suffix_length;
+                            if (proof_length)
+                                __builtin_memcpy(proof, suffix, (size_t)proof_length);
+                        } else {
+                            equal_media = suffix_length == proof_length &&
+                                mpd_matching_prefix(proof, suffix, (size_t)proof_length) == (size_t)proof_length;
+                        }
+                    }
+                }
                 const int32_t fields[dash_replay_record_fields] = {row_start, value.source_last, media_at, media.length,
                     ranged ? p->cursor.buffer_offset + range.offset : 0, ranged ? range.length : 0, literal};
                 write_replay_record(p->work->xml + p->written + sizeof note_prefix +
@@ -661,7 +702,8 @@ static int32_t project_run(projection *p, const uint8_t *name_prefix, int32_t pr
     if (note_rows) {
         __builtin_memcpy(p->work->xml + p->written, note_prefix, sizeof note_prefix - 1);
         const unsigned flags = (distinct_tails ? dash_replay_distinct_tails : 0u) |
-            (common_media_prefix && value.rows > 1 ? dash_replay_common_media_prefix : 0u);
+            (common_media_prefix && value.rows > 1 ? dash_replay_common_media_prefix : 0u) |
+            (equal_media && value.rows > 1 ? dash_replay_equal_media : 0u);
         p->work->xml[p->written + sizeof note_prefix - 1] = (uint8_t)('0' + flags);
         p->written += (int32_t)sizeof note_prefix + value.rows * dash_replay_record_bytes;
         __builtin_memcpy(p->work->xml + p->written, note_suffix, sizeof note_suffix - 1);

@@ -711,7 +711,8 @@ typedef struct {
     int32_t replay_end, run_index, literal;
     slice replay_notes;
     slice replay_prefix;
-    bool replay_common_media_prefix, replay_literal;
+    int32_t owned_media_run;
+    bool replay_common_media_prefix, replay_literal, replay_equal_media, reused_media;
 } list_row_cursor;
 
 static int32_t first_list_run(const plan *p, int32_t element)
@@ -748,7 +749,7 @@ static slice list_replay_notes(const plan *p, int32_t child, const mpd_dash_stre
 static unsigned list_replay_flags(slice notes)
 {
     const unsigned flags = notes.length ? (unsigned)(notes.text[0] - '0') : 0u;
-    return flags <= (dash_replay_distinct_tails | dash_replay_common_media_prefix) ? flags : 0u;
+    return flags <= (dash_replay_distinct_tails | dash_replay_common_media_prefix | dash_replay_equal_media) ? flags : 0u;
 }
 
 [[clang::always_inline]] static inline int32_t next_list_row(const plan *p, const uint8_t *source, list_row_cursor *cursor,
@@ -757,23 +758,27 @@ static unsigned list_replay_flags(slice notes)
     const mpd_xml_token *tokens = p->snapshot->tokens;
     const mpd_xml_resolved *names = p->snapshot->names;
     const stream_list_input *stream = p->stream;
-    if (use_notes)
+    if (use_notes) {
         cursor->literal = -1;
+        cursor->reused_media = false;
+    }
     for (;;) {
         if (stream && cursor->replay.position < cursor->replay_end) {
             mpd_xml_token media_token, range_token;
             int32_t status = 0;
             if (use_notes && cursor->replay_notes.length >= dash_replay_record_bytes) {
+                const bool reuse = cursor->replay_equal_media && cursor->owned_media_run == cursor->replay_end;
                 status = dash_stream_noted_list_row(&cursor->replay, &stream->snapshot->source,
-                    stream->input, stream->input_capacity, cursor->replay_end, cursor->replay_notes.text,
+                    stream->input, stream->input_capacity, cursor->replay_end, cursor->replay_notes.text, reuse,
                     &media_token, &range_token, &cursor->literal);
+                cursor->reused_media = reuse && status > 0;
                 cursor->replay_notes.text += dash_replay_record_bytes;
                 cursor->replay_notes.length -= dash_replay_record_bytes;
             }
             if (status == 0) {
                 if (use_notes) {
                     cursor->replay_notes = (slice){0};
-                    cursor->replay_common_media_prefix = false;
+                    cursor->replay_common_media_prefix = cursor->replay_equal_media = false;
                 }
                 status = dash_stream_list_row(&cursor->replay, &stream->snapshot->source,
                     stream->input, stream->input_capacity, cursor->replay_end, cursor->replay_prefix.text,
@@ -838,7 +843,9 @@ static unsigned list_replay_flags(slice notes)
                 if (use_notes) {
                     const slice notes = cursor->replay_prefix.length ? ((slice){0}) : list_replay_notes(p, child, run);
                     cursor->replay_notes = notes.length ? (slice){notes.text + 1, notes.length - 1} : notes;
-                    cursor->replay_common_media_prefix = (list_replay_flags(notes) & dash_replay_common_media_prefix) != 0;
+                    const unsigned flags = list_replay_flags(notes);
+                    cursor->replay_common_media_prefix = (flags & dash_replay_common_media_prefix) != 0;
+                    cursor->replay_equal_media = (flags & dash_replay_equal_media) != 0;
                     cursor->replay_literal = p->packed_list && run->longest_value_bytes >= 1024 &&
                         run->longest_value_bytes < MPD_DASH_STREAM_INITIAL_INPUT;
                 }
@@ -1883,7 +1890,7 @@ static slice read_noted_literal_media(const stream_list_input *stream, const mpd
     mpd_xml_token media, range;
     int32_t literal;
     const int32_t status = dash_stream_noted_list_row(&replay, &stream->snapshot->source,
-        stream->input, stream->input_capacity, run->source_last, note, &media, &range, &literal);
+        stream->input, stream->input_capacity, run->source_last, note, false, &media, &range, &literal);
     if (status <= 0 || range.kind || literal != media.length)
         return (slice){0};
     return list_attribute_bytes(stream->input, &media);
@@ -2039,8 +2046,9 @@ static int32_t list_plan_rows(plan *p, const mpd_dash_addressing *address, int32
             raw.length - dash_replay_common_prefix_bytes} : raw;
         const bool compare_tail = cache_tail && checked;
         const slice compare_media = compare_tail ? cache_media : raw;
-        const bool same_media = compare_tail && !compare_media.length ? previous_media.text && !previous_media.length :
-            same_list_media_after_prefix(compare_media, previous_media, compare_tail ? 0 : checked);
+        const bool same_media = cursor.reused_media ||
+            (compare_tail && !compare_media.length ? previous_media.text && !previous_media.length :
+                same_list_media_after_prefix(compare_media, previous_media, compare_tail ? 0 : checked));
         if (bounded && !full_inline && count == last) {
             slice range;
             status = same_media ? decode_list_range(p, range_token, &range) :
@@ -2114,6 +2122,9 @@ static int32_t list_plan_rows(plan *p, const mpd_dash_addressing *address, int32
                 }
                 previous_url = (mpd_dash_location){
                     .offset = resource.offset, .length = resource.length, .reserved = resource.reserved};
+                if (packed && keep_row && media_run > 0 && cursor.replay_equal_media && cursor.owned_media_run != media_run &&
+                    mpd_url_has_scheme((mpd_url_span){raw.text, (size_t)raw.length}))
+                    cursor.owned_media_run = media_run;
                 // A full expanded plan retains provisional URL bytes even
                 // when the selector discards their rows.
                 if (!keep_row)
