@@ -2511,7 +2511,7 @@ static bool uses_ordered_stream_run(const plan *p, int32_t element, int32_t end,
     int32_t declared = 0, unique = 0;
     slice media, range;
     int32_t source_row;
-    while ((status = next_list_row_at(p, source, &cursor, &media, &range, false, &source_row)) > 0) {
+    while ((status = next_list_row_at(p, source, &cursor, &media, &range, true, &source_row)) > 0) {
         if (declared == p->options->max_declarations)
             return MPD_DASH_ITEM_LIMIT;
         ++declared;

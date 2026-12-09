@@ -252,7 +252,7 @@ int32_t dash_stream_noted_list_row(dash_stream_cursor *cursor, const mpd_dash_so
         *range = (mpd_xml_token){.kind = fields[4] ? MPD_XML_ATTRIBUTE : 0, .offset = range_at, .length = fields[5]};
         *literal_prefix = -1;
         cursor->position = end;
-        return 1;
+        return end - first;
     }
 
     cursor->position = first;
@@ -267,7 +267,7 @@ int32_t dash_stream_noted_list_row(dash_stream_cursor *cursor, const mpd_dash_so
     *range = (mpd_xml_token){.kind = fields[4] ? MPD_XML_ATTRIBUTE : 0, .offset = range_at, .length = fields[5]};
     *literal_prefix = fields[6];
     cursor->position = end;
-    return 1;
+    return end - first;
 }
 
 typedef struct {

@@ -9,6 +9,7 @@ static const uint8_t base[] = "https://example.test/a/manifest.mpd";
 static const uint8_t directory[] = "https://example.test/a/";
 static uint8_t document[4 * media_bytes + wide_bytes + 4096], projected[2048], input[block_bytes];
 static uint8_t wide_input[wide_bytes + 128], urls[128], scratch[400];
+static uint8_t comparison_urls[2 * media_bytes + 256];
 static mpd_xml_token tokens[64];
 static mpd_xml_resolved names[64];
 static mpd_xml_binding namespaces[16];
@@ -165,6 +166,14 @@ int main(void)
     assert(mpd_dash_visit_stream_list_fragments_utf8(&snapshot, 0, &options, &work, input, sizeof input,
         slots, 16, consume_fragment, &state, &track) == 4);
     assert(state.position == 4);
+
+    mpd_dash_plan_workspace comparison = work;
+    comparison.urls = comparison_urls;
+    comparison.url_capacity = sizeof comparison_urls;
+    state = (visit_state){.rows = expected, .first = 1, .count = 4};
+    assert(mpd_dash_visit_stream_list_track_utf8(&snapshot, 0, &options, &comparison, wide_input, sizeof wide_input,
+        slots, 16, consume_full, &state, &track) == 4);
+    assert(state.position == 4 && state.received == 0);
 
     options.first = 2;
     options.last = 3;

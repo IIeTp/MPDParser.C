@@ -68,6 +68,7 @@ static inline int32_t dash_replay_record_int32(const uint8_t *digits)
 }
 
 // Small, optional notes emitted only in a synthetic run placeholder.
+// On success, returns the full source row length.
 int32_t dash_stream_noted_list_row(dash_stream_cursor *cursor, const mpd_dash_source *source,
     uint8_t *input, int32_t input_capacity, int32_t run_end, const uint8_t *record, bool media_owned,
     mpd_xml_token *media, mpd_xml_token *range, int32_t *literal_prefix);
