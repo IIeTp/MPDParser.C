@@ -3255,7 +3255,7 @@ static int32_t template_plan(plan *p, const mpd_dash_addressing *address)
 [[gnu::noinline]] static bool can_reuse_base_scratch(const mpd_dash_plan_workspace *workspace,
     const mpd_dash_recipe_workspace *recipe)
 {
-    uint8_t *scratch = workspace->scratch;
+    const uint8_t *scratch = workspace->scratch;
     const size_t bytes = (size_t)workspace->scratch_capacity;
     const size_t run_bytes = (size_t)workspace->run_capacity * sizeof(*workspace->runs);
     return !buffers_overlap(scratch, bytes, workspace->urls, (size_t)workspace->url_capacity) &&
