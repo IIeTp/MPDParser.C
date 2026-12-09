@@ -305,7 +305,7 @@ static bool visit_signed_url(void *context, int32_t ordinal, const mpd_hls_live_
     return true;
 }
 
-static void check_signed_affixes(typeof(&mpd_hls_measure_packed_media_utf8) measure,
+static int32_t check_signed_affixes(typeof(&mpd_hls_measure_packed_media_utf8) measure,
     typeof(&mpd_hls_read_packed_media_utf8) read, typeof(&mpd_hls_write_compact_media_row_utf8) write,
     typeof(&mpd_hls_visit_compact_media_rows_utf8) visit,
     bool relative, int32_t mode)
@@ -328,7 +328,8 @@ static void check_signed_affixes(typeof(&mpd_hls_measure_packed_media_utf8) meas
             at += padding;
             *at++ = '\n';
         }
-        if (i == 64) {
+        const bool repeat = mode < 8 && i == 64;
+        if (repeat) {
             strcpy(urls[i], urls[i - 1]);
         } else {
             static const char alphabet[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
@@ -336,7 +337,9 @@ static void check_signed_affixes(typeof(&mpd_hls_measure_packed_media_utf8) meas
             // An early row still has the first token width, but its shared
             // literal is too far into the path for a one-byte split offset.
             const bool long_path = wide_split && i == 1;
-            const int32_t token_width = variable ? 84 + (long_path ? 0 : 4 * (i % 12)) : width;
+            // Break the period only near the end. The same token suffix remains valid.
+            const int32_t extra = mode == 9 && i == count - 2 ? 4 : 0;
+            const int32_t token_width = variable ? 84 + (long_path ? 0 : 4 * (i % 12)) + extra : width;
             for (int32_t j = 0; j < token_width; ++j)
                 token[j] = mode >= 4 ? alphabet[(j * 33 + i * 19) & 63]
                     : i == 0 ? (char)('0' + j % 10) : hex_char(mode == 1);
@@ -354,7 +357,7 @@ static void check_signed_affixes(typeof(&mpd_hls_measure_packed_media_utf8) meas
                     name, nested, i % 2 ? "part" : "full", i, token, token_tail);
         }
         at += sprintf(at, "#EXT-X-PART:DURATION=1,URI=\"%s\"\n#EXTINF:4,\n#EXT-X-BYTERANGE:%s\n%s\n",
-            urls[i], i == 64 ? "4" : "4@16", urls[i]);
+            urls[i], repeat ? "4" : "4@16", urls[i]);
     }
 
     const uint8_t *input = (const uint8_t *)playlist;
@@ -412,7 +415,8 @@ static void check_signed_affixes(typeof(&mpd_hls_measure_packed_media_utf8) meas
         assert(write(&snapshot, false, i, &row, output, url_bytes) == url_bytes);
         assert(output[url_bytes] == 0xcc);
         assert(!memcmp(expected, output, (size_t)url_bytes));
-        assert(row.range.start == (i == 64 ? 20 : 16) && row.range.end == (i == 64 ? 24 : 20));
+        const int32_t start = mode < 8 && i == 64 ? 20 : 16;
+        assert(row.range.start == start && row.range.end == start + 4);
     }
     if (variable) {
         enum { first = count - 8, skip = 7 };
@@ -452,6 +456,9 @@ static void check_signed_affixes(typeof(&mpd_hls_measure_packed_media_utf8) meas
         }
     }
     free(arena);
+    if (mode >= 8)
+        assert(plan.segments.bytes == plan.parts.bytes);
+    return plan.segments.bytes;
 }
 
 static void check_wide_affixes(typeof(&mpd_hls_measure_packed_media_utf8) measure,
@@ -518,6 +525,13 @@ int test_main(int argc, test_path_char **argv)
     for (int32_t mode = 0; mode <= 7; ++mode) {
         check_signed_affixes(measure, read, write, visit, false, mode);
         check_signed_affixes(measure, read, write, visit, true, mode);
+    }
+
+    for (int32_t relative = 0; relative < 2; ++relative) {
+        const int32_t cycle = check_signed_affixes(measure, read, write, visit, relative != 0, 8);
+        const int32_t mismatch = check_signed_affixes(measure, read, write, visit, relative != 0, 9);
+        // 130 row records become 12 cycle records. The mismatch adds four URI bytes.
+        assert(mismatch - cycle == (130 - 12) * 4 + 4);
     }
 
     uint8_t *playlist = malloc((size_t)rows * 128);
