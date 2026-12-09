@@ -738,21 +738,23 @@ typedef struct {
     const markup_span root = ancestors[0];
     const uint8_t *open = xml + root.begin;
     const uint8_t *end = xml + root.end;
-    if (!matching_at(open, (int32_t)(end - open), "<MPD", 4) || end - open <= 4 || !mpd_xml_space(open[4]))
+    if (!matching_at(open, (int32_t)(end - open), "<MPD", 4) || end - open <= 4 ||
+        (!mpd_xml_space(open[4]) && open[4] != '>'))
         return false;
-    open += 5;
+    open += 4;
     while (open != end && mpd_xml_space(*open))
         ++open;
-    if (end - open < 7 + (int32_t)sizeof dash_namespace ||
-        !matching_at(open, (int32_t)(end - open), "xmlns=", 6) ||
-        (open[6] != '\'' && open[6] != '"') ||
-        !mpd_bytes_equal(open + 7, dash_namespace, sizeof dash_namespace - 1) ||
-        open[6 + sizeof dash_namespace] != open[6])
-        return false;
+    if (end - open >= 7 + (int32_t)sizeof dash_namespace &&
+        matching_at(open, (int32_t)(end - open), "xmlns=", 6) &&
+        (open[6] == '\'' || open[6] == '"') &&
+        mpd_bytes_equal(open + 7, dash_namespace, sizeof dash_namespace - 1) &&
+        open[6 + sizeof dash_namespace] == open[6])
+        open += 7 + sizeof dash_namespace;
 
-    // A possible default-namespace override uses ordinary projection.
+    // The resolver supplies DASH for an unqualified MPD. Keep default namespace
+    // overrides on the ordinary path, including any later root declaration.
     for (int32_t i = 0; i < depth; ++i) {
-        const uint8_t *position = i == 0 ? open + 7 + sizeof dash_namespace : xml + ancestors[i].begin;
+        const uint8_t *position = i == 0 ? open : xml + ancestors[i].begin;
         end = xml + ancestors[i].end;
         while (position != end) {
             position = mpd_find_either_byte(position, end, 'x', 'x');

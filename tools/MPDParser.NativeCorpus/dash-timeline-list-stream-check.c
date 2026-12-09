@@ -63,11 +63,11 @@ static bool segment_is(const uint8_t *urls, int32_t bytes, const mpd_dash_plan_s
         url_is(urls, bytes, segment->resource, expected->url);
 }
 
-int main(void)
+static int check_projection(const char *namespace_declaration)
 {
     uint8_t input[8192], projected[8192], chunk[2048], scratch[2560], urls[1024];
     const int32_t input_length = snprintf((char *)input, sizeof input,
-        "<MPD xmlns='urn:mpeg:dash:schema:mpd:2011' mediaPresentationDuration='PT10S'><BaseURL>media/</BaseURL>"
+        "<MPD%s mediaPresentationDuration='PT10S'><BaseURL>media/</BaseURL>"
         "<Period id='first'><AdaptationSet id='audio' mimeType='audio/mp4' lang='es'><Role value='main'/><SegmentList>"
         "<Initialization sourceURL='init-a.mp4' range='0-31'/><SegmentURL media='projected.m4s' mediaRange='100-199'/>"
         "<SegmentURL%2100smedia='ordinary-a.m4s' mediaRange='200-359'/><SegmentURL%2100smedia='ordinary-b.m4s'/>"
@@ -79,7 +79,7 @@ int main(void)
         "<S t='1' d='1000'/><S t='1001' d='1000'/> <S t='2001' d='1000'/>"
         "<S d='1001'/><S d='1001'/> <S d='1001'/></SegmentTimeline></SegmentTemplate>"
         "<Representation id='high' bandwidth='800000'/><Representation id='low' bandwidth='320000' width='640' height='360'/>"
-        "</AdaptationSet></Period></MPD>", "", "");
+        "</AdaptationSet></Period></MPD>", namespace_declaration, "", "");
     if (input_length <= 0 || (size_t)input_length >= sizeof input)
         return 1;
 
@@ -256,6 +256,13 @@ int main(void)
             status, withheld.segment_count, withheld.url_bytes);
         return 1;
     }
+    return 0;
+}
+
+int main(void)
+{
+    if (check_projection(" xmlns='urn:mpeg:dash:schema:mpd:2011'") || check_projection(""))
+        return 1;
     puts("Mixed DASH source preserves track order, metadata, ranges, timeline declarations and replayed URLs.");
     return 0;
 }
