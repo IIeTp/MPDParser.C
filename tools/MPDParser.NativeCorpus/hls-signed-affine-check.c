@@ -41,18 +41,52 @@ static int32_t playlist(uint8_t *input, int32_t first, int32_t count, bool irreg
     return size;
 }
 
+static int32_t expected_url(char *expected, int32_t sequence, bool variable)
+{
+    memcpy(expected, directory, sizeof directory - 1);
+    segment_url(expected + sizeof directory - 1, sequence, false);
+    if (variable)
+        memcpy(strstr(expected, "?sig=") + 5, "abcdef0123456789", 16);
+    return (int32_t)strlen(expected);
+}
+
+typedef struct {
+    int32_t first, completed;
+    bool variable;
+} signed_visit;
+
+static bool check_visited_url(void *context, int32_t ordinal, const mpd_hls_live_segment *row,
+    const uint8_t *url, int32_t length)
+{
+    signed_visit *visit = context;
+    assert(ordinal == visit->completed);
+    ++visit->completed;
+    const int32_t sequence = visit->first + ordinal;
+    char expected[128];
+    assert(length == expected_url(expected, sequence, visit->variable));
+    assert(row && row->sequence == sequence && row->duration == 4);
+    assert(url && row->url.bytes == url && row->url.length == length);
+    assert(memcmp(expected, url, (size_t)length) == 0);
+    return true;
+}
+
 static void check_urls(typeof(&mpd_hls_write_compact_media_row_utf8) write,
+    typeof(&mpd_hls_visit_compact_media_rows_utf8) visit,
     const mpd_hls_compact_snapshot *view, int32_t first, int32_t count, bool variable)
 {
     assert(view->media.segment_count == count && view->media.media_sequence == first);
+    char expected[128];
+    uint8_t actual[128];
+    const int32_t capacity = expected_url(expected, first, variable);
+    signed_visit checked = {.first = first, .variable = variable};
+    actual[capacity - 1] = 0xff;
+    assert(visit(view, false, 0, count, actual, capacity - 1, true, check_visited_url, &checked) == MPD_HLS_CAPACITY &&
+        checked.completed == 0 && actual[capacity - 1] == 0xff);
+    assert(visit(view, false, 0, count, actual, capacity, true, check_visited_url, &checked) == count &&
+        checked.completed == count);
+
     for (int32_t i = 0; i < count; ++i) {
-        char expected[128];
-        memcpy(expected, directory, sizeof directory - 1);
-        segment_url(expected + sizeof directory - 1, first + i, false);
-        if (variable)
-            memcpy(strstr(expected, "?sig=") + 5, "abcdef0123456789", 16);
-        const int32_t length = (int32_t)strlen(expected);
-        uint8_t actual[128];
+        const int32_t length = expected_url(expected, first + i, variable);
         mpd_hls_live_segment row;
         assert(write(view, false, i, NULL, NULL, 0) == length);
         assert(write(view, false, i, &row, actual, length - 1) == MPD_HLS_CAPACITY);
@@ -71,7 +105,9 @@ int test_main(int argc, test_path_char **argv)
         (typeof(read))test_library_symbol(library, "mpd_hls_read_packed_media_utf8");
     typeof(&mpd_hls_write_compact_media_row_utf8) write =
         (typeof(write))test_library_symbol(library, "mpd_hls_write_compact_media_row_utf8");
-    assert(measure && read && write);
+    typeof(&mpd_hls_visit_compact_media_rows_utf8) visit =
+        (typeof(visit))test_library_symbol(library, "mpd_hls_visit_compact_media_rows_utf8");
+    assert(measure && read && write && visit);
 
     uint8_t *input = malloc((size_t)seed_rows * bytes_per_row);
     assert(input);
@@ -88,7 +124,7 @@ int test_main(int argc, test_path_char **argv)
     mpd_hls_compact_snapshot irregular;
     assert(irregular_arena && read(input, length, base, sizeof base - 1, NULL, &irregular_work, &plan, &irregular) == 0);
     memset(input, 0, (size_t)length);
-    check_urls(write, &irregular, 0, seed_rows, false);
+    check_urls(write, visit, &irregular, 0, seed_rows, false);
     free(irregular_arena);
 
     length = playlist(input, 0, seed_rows, false, true);
@@ -112,7 +148,7 @@ int test_main(int argc, test_path_char **argv)
     assert(variable_arena && read(input, length, base, sizeof base - 1, NULL, &variable_playback, &plan, &variable_view) == 0);
     memset(input, 0, (size_t)length);
     memset(variable_line, 0, sizeof variable_line);
-    check_urls(write, &variable_view, 0, seed_rows, true);
+    check_urls(write, visit, &variable_view, 0, seed_rows, true);
     free(variable_arena);
 
     length = playlist(input, 0, seed_rows, false, false);
@@ -129,7 +165,7 @@ int test_main(int argc, test_path_char **argv)
     assert(read(input, length, base, sizeof base - 1, NULL, &work, &plan, &view) == 0);
     test_clear_bytes(input, (size_t)length);
     free(input);
-    check_urls(write, &view, 0, seed_rows, false);
+    check_urls(write, visit, &view, 0, seed_rows, false);
 
     uint8_t delta_source[new_rows * bytes_per_row];
     const int32_t delta_length = playlist(delta_source, seed_rows, new_rows, false, false);
@@ -148,7 +184,7 @@ int test_main(int argc, test_path_char **argv)
     assert(read(delta_source, delta_length, base, sizeof base - 1, &view, &delta_work, &plan, &merged) == 0);
     memset(delta_source, 0, (size_t)delta_length);
     memset(&view, 0, sizeof view);
-    check_urls(write, &merged, seed_rows - skipped_rows, skipped_rows + new_rows, false);
+    check_urls(write, visit, &merged, seed_rows - skipped_rows, skipped_rows + new_rows, false);
     free(delta_arena);
     free(arena);
     test_library_close(library);

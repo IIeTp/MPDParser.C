@@ -1100,6 +1100,9 @@ static inline int32_t scan_xml_impl(const uint8_t *source, int32_t length, mpd_x
 }
 
 // Keep the ordinary lexer specialized without sparse state or checks.
+#if defined(__x86_64__)
+[[gnu::aligned(64)]]
+#endif
 __attribute__((noinline))
 static int32_t scan_xml(const uint8_t *source, int32_t length, mpd_xml_token *output, int32_t capacity,
     uint32_t resume, mpd_xml_progress *progress, bool document)

@@ -65,6 +65,30 @@ static inline uint8_t *write_number(uint8_t *end, int64_t value, int32_t kind, i
     return digits;
 }
 
+static inline int32_t decimal_length(uint64_t magnitude)
+{
+    static const uint64_t powers[] = {
+        0, 10, 100, 1000, 10000, 100000, 1000000, 10000000, 100000000, 1000000000,
+        UINT64_C(10000000000), UINT64_C(100000000000), UINT64_C(1000000000000),
+        UINT64_C(10000000000000), UINT64_C(100000000000000), UINT64_C(1000000000000000),
+        UINT64_C(10000000000000000), UINT64_C(100000000000000000), UINT64_C(1000000000000000000),
+        UINT64_C(10000000000000000000)
+    };
+    // For 1 to 64 bits, 1233 / 4096 gives floor(bits * log10(2)).
+    const unsigned estimate = ((mpd_integer_highest_bit(magnitude | 1) + 1) * 1233) >> 12;
+    return (int32_t)estimate + (magnitude >= powers[estimate]);
+}
+
+static inline int32_t number_length(int64_t value, int32_t kind, int32_t width)
+{
+    const uint64_t bits = (uint64_t)value;
+    const bool hex = kind >= PART_HEX_LOWER;
+    const bool negative = !hex && value < 0;
+    const int32_t digits = hex ? 1 + (int32_t)(mpd_integer_highest_bit(bits | 1) >> 2) :
+        decimal_length(negative ? UINT64_C(0) - bits : bits);
+    return (width > digits ? width : digits) + negative;
+}
+
 static inline int valid_request(const mpd_dash_render_request *request)
 {
     return request != NULL &&
@@ -77,7 +101,8 @@ static inline int valid_request(const mpd_dash_render_request *request)
 }
 
 [[clang::always_inline]] static inline int32_t render_template_parts(const mpd_dash_render_request *request,
-    int64_t number, int64_t time, uint32_t subnumber, bool sequence, uint8_t *destination, int32_t capacity)
+    int64_t number, int64_t time, uint32_t subnumber, bool sequence, uint8_t *destination, int32_t capacity,
+    bool measure)
 {
     int32_t prefix = 0, written = 0;
     for (int32_t index = 0; index < request->part_count; ++index) {
@@ -130,9 +155,14 @@ static inline int valid_request(const mpd_dash_render_request *request)
             }
             int64_t value = part->kind == PART_BANDWIDTH ? request->bandwidth :
                 part->kind == PART_TIME ? time : number;
-            uint8_t *end = numeric + MAX_NUMBER_LENGTH;
-            source = write_number(end, value, part->kind, part->width);
-            length = (int32_t)(end - source);
+            if (measure) {
+                length = number_length(value, part->kind, part->width);
+                source = NULL;
+            } else {
+                uint8_t *end = numeric + MAX_NUMBER_LENGTH;
+                source = write_number(end, value, part->kind, part->width);
+                length = (int32_t)(end - source);
+            }
             break;
         }
         default:
@@ -158,11 +188,15 @@ static inline int valid_request(const mpd_dash_render_request *request)
 int32_t dash_render_template(const mpd_dash_render_request *request, int64_t number, int64_t time,
     uint8_t *destination, int32_t capacity)
 {
-    return render_template_parts(request, number, time, 0, false, destination, capacity);
+    return render_template_parts(request, number, time, 0, false, destination, capacity, false);
 }
 
-bool dash_bind_single_template(const mpd_dash_render_request *request, uint8_t *scratch, int32_t capacity,
-    dash_bound_template *bound)
+int32_t dash_measure_template(const mpd_dash_render_request *request, int64_t number, int64_t time)
+{
+    return render_template_parts(request, number, time, 0, false, NULL, 0, true);
+}
+
+static inline int32_t single_timing_part(const mpd_dash_render_request *request)
 {
     int32_t timing = -1;
     for (int32_t index = 0; index < request->part_count; ++index) {
@@ -170,10 +204,45 @@ bool dash_bind_single_template(const mpd_dash_render_request *request, uint8_t *
         if (kind < PART_NUMBER)
             continue;
         if (timing >= 0)
-            return false;
+            return -1;
         timing = index;
     }
-    return dash_bind_compiled_template(request, timing, scratch, capacity, bound);
+    return timing;
+}
+
+bool dash_bind_single_template(const mpd_dash_render_request *request, uint8_t *scratch, int32_t capacity,
+    dash_bound_template *bound)
+{
+    return dash_bind_compiled_template(request, single_timing_part(request), scratch, capacity, bound);
+}
+
+bool dash_bind_template_length(const mpd_dash_render_request *request, dash_measured_template *measured)
+{
+    const int32_t timing = single_timing_part(request);
+    if (timing < 0)
+        return false;
+    const mpd_dash_template_part *part = request->parts + timing;
+    if (part->kind > PART_HEX_UPPER || (uint32_t)part->width > MAX_WIDTH)
+        return false;
+
+    mpd_dash_render_request fixed = *request;
+    fixed.part_count = timing;
+    const int32_t prefix = dash_measure_template(&fixed, 0, 0);
+    if (prefix < 0)
+        return false;
+    fixed.parts += timing + 1;
+    fixed.part_count = request->part_count - timing - 1;
+    const int32_t suffix = dash_measure_template(&fixed, 0, 0);
+    if (suffix < 0 || suffix > INT32_MAX - prefix)
+        return false;
+    *measured = (dash_measured_template){prefix + suffix, part->kind, part->width};
+    return true;
+}
+
+int32_t dash_measure_bound_template(const dash_measured_template *bound, int64_t number, int64_t time)
+{
+    const int32_t length = number_length(bound->kind == PART_TIME ? time : number, bound->kind, bound->width);
+    return length > INT32_MAX - bound->fixed_length ? STATUS_INVALID : bound->fixed_length + length;
 }
 
 [[clang::always_inline]] static inline int32_t render_literal_fragment(const mpd_dash_render_request *request,
@@ -511,7 +580,8 @@ int32_t mpd_render_dash_template_utf8(const mpd_dash_render_request *request, ui
     if (capacity < 0 || (destination == NULL && capacity != 0) || !valid_request(request)) {
         return STATUS_INVALID;
     }
-    return dash_render_template(request, request->number, request->time, destination, capacity);
+    return destination ? dash_render_template(request, request->number, request->time, destination, capacity) :
+        dash_measure_template(request, request->number, request->time);
 }
 
 static bool batch_buffers_overlap(const void *first, size_t first_size, const void *second, size_t second_size)
@@ -844,7 +914,7 @@ int32_t dash_compile_sequence_template(const uint8_t *source, int32_t length,
 int32_t dash_render_sequence_template(const mpd_dash_render_request *request, int64_t number, int64_t time,
     uint32_t subnumber, uint8_t *destination, int32_t capacity)
 {
-    return render_template_parts(request, number, time, subnumber, true, destination, capacity);
+    return render_template_parts(request, number, time, subnumber, true, destination, capacity, false);
 }
 
 int32_t dash_render_compact_scaled_time_span(const dash_bound_template *bound, int64_t time, int64_t duration,

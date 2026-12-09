@@ -27,6 +27,8 @@ enum { list_prefix_max = UINT16_MAX, list_suffix_max = UINT16_MAX >> 1 };
 enum { affix_list_encoding = 1u, entropy_list_encoding = 8u };
 
 static_assert(sizeof(mpd_dash_compact_run) == 24, "Compact DASH run ABI");
+static_assert(sizeof(mpd_dash_compact_run) == sizeof(mpd_dash_timeline_run) &&
+    alignof(mpd_dash_compact_run) == alignof(mpd_dash_timeline_run), "Shared DASH recipe run storage");
 
 typedef struct {
     const uint8_t *text;
@@ -2684,6 +2686,8 @@ static int32_t write_compact_template(plan *p, const template_window *window, mp
             (window->run_count > 0 && last_time > INT64_MAX - span.duration))
             return MPD_DASH_ITEM_LIMIT;
 
+        // Direct recipes may share the scratch allocation. Output stores
+        // replace only slots already consumed by the forward input cursor.
         const int32_t runs = result->run_count;
         int64_t next_time;
         if (runs > 0 && run.duration == span.duration &&
@@ -4461,7 +4465,8 @@ static inline bool read_recipe_request(const mpd_dash_recipe_plan *plan, const m
         mpd_dash_render_request request;
         if (!read_recipe_request(plan, saved, stored_urls, &request))
             return MPD_DASH_INVALID;
-        length = dash_render_template(&request, row.number, row.time, output, capacity);
+        length = output ? dash_render_template(&request, row.number, row.time, output, capacity) :
+            dash_measure_template(&request, row.number, row.time);
         if (length < 0)
             return length;
     }
@@ -4749,6 +4754,27 @@ static inline bool increment_hex_recipe_url(const uint8_t *first, uint8_t *digit
     return visit_hex_number_recipe_segments_impl(cursor, row, bound, count, output, capacity, visitor, context, false);
 }
 
+[[gnu::noinline]] static int32_t visit_recipe_lengths(const mpd_dash_render_request *request,
+    dash_segment_cursor *cursor, mpd_dash_plan_segment *row, int32_t count,
+    mpd_dash_segment_visitor visitor, void *context)
+{
+    dash_measured_template measured;
+    const bool bound = count >= minimum_bound_segments && dash_bind_template_length(request, &measured);
+    row->resource = (mpd_dash_location){0};
+    for (int32_t i = 0; i < count; ++i) {
+        const int32_t length = bound ? dash_measure_bound_template(&measured, row->number, row->time) :
+            dash_measure_template(request, row->number, row->time);
+        if (length < 0)
+            return length;
+        row->resource.length = length;
+        if (!visitor(context, cursor->position, row, NULL, length))
+            return i + 1;
+        if (i + 1 < count && !advance_segment_visit(cursor, row))
+            return MPD_DASH_INVALID;
+    }
+    return count;
+}
+
 int32_t mpd_dash_visit_recipe_segments_utf8(const mpd_dash_recipe_plan *plan,
     const mpd_dash_recipe_workspace *saved, const uint8_t *stored_urls, int32_t first, int32_t count,
     uint8_t *output, int32_t capacity, uint8_t *scratch, int32_t scratch_capacity,
@@ -4776,6 +4802,8 @@ int32_t mpd_dash_visit_recipe_segments_utf8(const mpd_dash_recipe_plan *plan,
     if (variable) {
         if (!read_recipe_request(plan, saved, stored_urls, &request))
             return MPD_DASH_INVALID;
+        if (!output)
+            return visit_recipe_lengths(&request, &cursor, &row, count, visitor, context);
         bound_ready = scratch && scratch_capacity > 0 && count >= minimum_bound_segments &&
             dash_bind_single_template(&request, scratch, scratch_capacity, &bound);
     } else {

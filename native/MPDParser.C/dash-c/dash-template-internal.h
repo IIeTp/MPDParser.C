@@ -63,4 +63,11 @@ int32_t dash_render_bound_template_reusing_output(const dash_bound_template *bou
 int32_t dash_render_template(const mpd_dash_render_request *request, int64_t number, int64_t time,
     uint8_t *destination, int32_t capacity);
 
+typedef struct {
+    int32_t fixed_length, kind, width;
+} dash_measured_template;
+
+int32_t dash_measure_template(const mpd_dash_render_request *request, int64_t number, int64_t time);
+bool dash_bind_template_length(const mpd_dash_render_request *request, dash_measured_template *measured);
+int32_t dash_measure_bound_template(const dash_measured_template *bound, int64_t number, int64_t time);
 #endif

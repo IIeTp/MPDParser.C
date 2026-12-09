@@ -692,6 +692,26 @@ static inline void hls_packed_read_fields_init(const hls_packed_header *header, 
     __builtin_memcpy(fields->spans, layout + rules_bytes, (size_t)(header->head + 1) * sizeof *fields->spans);
 }
 
+[[gnu::noinline]] static int32_t hls_packed_visit_token(const hls_packed_header *header, const uint8_t *literal,
+    const uint8_t *token, uint8_t *output, const uint64_t *values, const uint16_t *spans, const uint8_t *widths,
+    int32_t size, int32_t digits)
+{
+    uint8_t *cursor = output;
+    for (int32_t i = 0; i < header->head; ++i) {
+        __builtin_memcpy(cursor, literal, spans[i]);
+        cursor += spans[i] + widths[i];
+        literal += spans[i];
+        mpd_url_numeric_write_decimal(cursor, values[i], widths[i]);
+    }
+    const int32_t suffix = header->token_suffix;
+    const int32_t leading = spans[header->head] - suffix;
+    uint8_t *offset = cursor + leading;
+    __builtin_memcpy(cursor, literal, (size_t)leading);
+    __builtin_memcpy(offset + digits, literal + leading, (size_t)suffix);
+    hls_packed_render_token(offset, token, header->unit, header->token_flags);
+    return size + digits;
+}
+
 static inline int32_t hls_packed_write_open(hls_packed_header header, const uint8_t *layout, const uint8_t *body,
     int32_t table, const hls_packed_read_fields *fields, int32_t *previous_end, int32_t index,
     uint8_t *output, int32_t capacity)
@@ -782,8 +802,12 @@ static inline int32_t hls_packed_write_open(hls_packed_header header, const uint
         return size + digits;
     if (size + digits > capacity)
         return MPD_HLS_CAPACITY;
-    uint8_t *cursor = output;
     const uint8_t *literal = hls_packed_literals(&header, layout);
+    // Write a visitor's final literal around the token in one pass.
+    if (digits && previous_end && header.token_suffix != 0 && header.token_suffix <= spans[header.head])
+        return hls_packed_visit_token(&header, literal, body + index * header.unit,
+            output, values, spans, widths, size, digits);
+    uint8_t *cursor = output;
     for (int32_t i = 0;; ++i) {
         __builtin_memcpy(cursor, literal, spans[i]);
         cursor += spans[i];

@@ -138,6 +138,33 @@ static void run_matrix_case(int32_t inherited_tracks, int32_t padding_length)
     check(mpd_dash_plan_recipe_snapshot_track_reusing_runs_utf8(&snapshot, 0, &options, &work, &source_recipe, NULL, 0, NULL, &source) == 0 &&
         source.run_count == timeline_rows && source.track.segment_count == timeline_rows, "original timing retained");
 
+    void *shared_runs = malloc((size_t)(source.run_count + 1) * sizeof(*source_recipe.runs));
+    check(shared_runs != NULL, "untyped recipe run storage allocated");
+    const mpd_dash_compact_run sentinel = {INT64_MAX, INT64_MAX, INT32_MAX};
+    mpd_dash_plan_workspace shared_work = work;
+    shared_work.urls = reused_urls;
+    shared_work.runs = shared_runs;
+    shared_work.run_capacity = source.run_count;
+    mpd_dash_recipe_workspace shared_recipe = {shared_runs, source.run_count, reused_parts, 16};
+    mpd_dash_recipe_plan shared;
+    uint8_t *guard = (uint8_t *)shared_runs + (size_t)shared_recipe.run_capacity * sizeof sentinel;
+    memcpy(guard, &sentinel, sizeof sentinel);
+    check(mpd_dash_plan_recipe_snapshot_track_reusing_runs_utf8(&snapshot, 0, &options, &shared_work, &shared_recipe,
+        NULL, 0, NULL, &shared) == 0 && shared.run_count == source.run_count &&
+        shared.track.segment_count == source.track.segment_count && memcmp(guard, &sentinel, sizeof sentinel) == 0,
+        "shared run storage fits the exact capacity and preserves the guard");
+    compare_replay(&shared, &shared_recipe, reused_urls, &source, &source_recipe, source_urls, 0, padding);
+
+    --shared_recipe.run_capacity;
+    --shared_work.run_capacity;
+    guard -= sizeof sentinel;
+    memcpy(guard, &sentinel, sizeof sentinel);
+    check(mpd_dash_plan_recipe_snapshot_track_reusing_runs_utf8(&snapshot, 0, &options, &shared_work, &shared_recipe,
+        NULL, 0, NULL, &shared) == MPD_DASH_CAPACITY && shared.run_count == 0 &&
+        memcmp(guard, &sentinel, sizeof sentinel) == 0,
+        "one-short shared run storage reports capacity and preserves the guard");
+    free(shared_runs);
+
     for (int32_t ordinal = 1; ordinal <= track_count; ++ordinal) {
         // The extra iteration discards the last segment, leaving an exact but shorter prefix.
         int32_t track = ordinal < track_count ? ordinal : 0;

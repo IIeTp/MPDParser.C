@@ -32,6 +32,12 @@ typedef struct {
 // array must stay alive and be separate from the writable workspaces. A positive
 // previous_run_count requires previous_runs and reused_runs. With no match the
 // new runs go to recipe->runs, or the call fails with MPD_DASH_CAPACITY.
+// A direct unclocked call with workspace->source_runs null and no previous
+// runs may give workspace->runs and recipe->runs the same allocation with no
+// declared type (for example, from malloc) and the same slot capacity. Keep it
+// disjoint from all other inputs and outputs. A successful call replaces its
+// timeline scratch with the recipe runs, which must stay alive and immutable
+// through recipe use. Use separate buffers for batched requests.
 int32_t mpd_dash_plan_recipe_snapshot_track_reusing_runs_utf8(const mpd_dash_snapshot *snapshot, int32_t ordinal,
     const mpd_dash_plan_options *options, const mpd_dash_plan_workspace *workspace,
     const mpd_dash_recipe_workspace *recipe, const mpd_dash_compact_run *previous_runs,
