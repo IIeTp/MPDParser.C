@@ -496,9 +496,11 @@ static bool check_compact_template(const mpd_dash_snapshot *snapshot, int32_t tr
     target.segments = NULL;
     target.segment_capacity = 0;
     target.source_runs = NULL;
-    target.url_capacity = expected->url_bytes;
+    target.url_capacity = media_template ? expected->url_bytes : 0;
     uint8_t *allocated_urls = NULL;
-    if (!reuse_urls)
+    if (!media_template)
+        target.urls = NULL;
+    else if (!reuse_urls)
         target.urls = dash_comparison_urls(work, target.url_capacity, &allocated_urls);
 
     mpd_dash_compact_plan plan;
@@ -619,7 +621,9 @@ static int32_t prepare_recipe_check(const mpd_dash_snapshot *snapshot, int32_t t
     stored.segments = NULL;
     stored.segment_capacity = 0;
     stored.source_runs = NULL;
-    if (stored.url_capacity > 256)
+    if (!media_template)
+        stored.url_capacity = 0;
+    else if (stored.url_capacity > 256)
         stored.url_capacity = 256;
 
     for (;;) {
@@ -807,7 +811,7 @@ static bool check_dash_ready(const char *path, const mpd_dash_snapshot *snapshot
     int32_t run_capacity = 0, references = 0, longest_attribute = 0, longest_base_text = 0;
     int32_t timeline = -1, timeline_end = 0, pattern_capacity = 0;
     int32_t list_end = 0, preceding_references = 0, largest_list = 0;
-    bool scoped_references = true;
+    bool scoped_references = true, has_template = false;
     for (int32_t i = 0; i < tokens; ++i) {
         const mpd_xml_token *token = snapshot->tokens + i;
         if (token->kind != MPD_XML_OPEN) {
@@ -832,7 +836,9 @@ static bool check_dash_ready(const char *path, const mpd_dash_snapshot *snapshot
             }
             capacity = &references;
         } else {
-            if (kind == MPD_DASH_SEGMENTTIMELINE) {
+            if (kind == MPD_DASH_SEGMENTTEMPLATE) {
+                has_template = true;
+            } else if (kind == MPD_DASH_SEGMENTTIMELINE) {
                 timeline = i;
                 timeline_end = snapshot->names[i].after_token;
             } else if (kind == MPD_DASH_OTHER && timeline >= 0 && i < timeline_end) {
@@ -908,12 +914,19 @@ static bool check_dash_ready(const char *path, const mpd_dash_snapshot *snapshot
     const int32_t previous_span = source_span > 32768 ? source_span : 32768;
     const int32_t scratch_span = bounded_scratch ? dash_test_scratch_span(longest_attribute, longest_base_text,
         defaults.effective_url_length, previous_span) : previous_span;
+    enum { max_segment_workspace = 131072 };
+    const int32_t segment_limit = !has_template && references < max_segment_workspace
+        ? references : max_segment_workspace;
+    const int32_t large_list_source = !has_template && source_span > 32768 && source &&
+        source->snapshot->run_count > 0 ? source->snapshot->source.length : 0;
 
     mpd_dash_plan_workspace work = {
         .segment_capacity = 256, .url_capacity = source_span > 16384 ? source_span : 16384,
         .scratch_capacity = 5 * scratch_span,
         .part_capacity = 256, .run_capacity = run_capacity
     };
+    const int32_t small_list_url_limit = !has_template && source_span <= 32768
+        ? work.url_capacity * (max_segment_workspace / work.segment_capacity) : 0;
     work.segments = array_malloc((size_t)work.segment_capacity, sizeof(*work.segments));
     work.urls = array_malloc((size_t)work.url_capacity, 1);
     work.scratch = array_malloc((size_t)work.scratch_capacity, 1);
@@ -939,7 +952,7 @@ static bool check_dash_ready(const char *path, const mpd_dash_snapshot *snapshot
             status = plan_dash_track(snapshot, source, track, &defaults, &work, &list, &plan);
             if (status != MPD_DASH_CAPACITY || work.url_capacity > INT32_MAX / 2)
                 break;
-            if (!tried_recipe) {
+            if (has_template && !tried_recipe) {
                 // Reuse the recipe required by the cross-check to size this retry.
                 tried_recipe = true;
                 prepared = prepare_recipe_check(snapshot, track, &defaults, &work, true, &recipe) == 0;
@@ -949,15 +962,22 @@ static bool check_dash_ready(const char *path, const mpd_dash_snapshot *snapshot
                 if (!prepared)
                     release_recipe_check(&recipe);
             }
-            if (work.segment_capacity < 131072) {
+            if (small_list_url_limit && work.url_capacity >= small_list_url_limit)
+                break;
+            if (work.segment_capacity < segment_limit) {
                 release_corpus_heap(work.segments);
-                work.segment_capacity *= 2;
+                work.segment_capacity = work.segment_capacity > segment_limit / 2
+                    ? segment_limit : work.segment_capacity * 2;
                 work.segments = array_malloc((size_t)work.segment_capacity, sizeof(*work.segments));
-            } else if (source_span <= 32768) {
+            } else if (work.segment_capacity >= max_segment_workspace && source_span <= 32768) {
                 break;
             }
             release_corpus_heap(work.urls);
-            work.url_capacity *= 2;
+            // A streamed list with very long values can need nearly its original
+            // file size in expanded URLs. Try that size before doubling past it.
+            const int32_t doubled = work.url_capacity * 2;
+            work.url_capacity = large_list_source > work.url_capacity && large_list_source < doubled
+                ? large_list_source : doubled;
             work.urls = array_malloc((size_t)work.url_capacity, 1);
         } while (true);
 
