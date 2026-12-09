@@ -6,8 +6,10 @@ Register the public GitHub Pages source and install the released package.
 
 ```sh
 dotnet nuget add source https://iietp.github.io/MPDParser.C/index.json --name mpdparser-c
-dotnet add package MPDParser.C --version 0.0.1
+dotnet add package MPDParser.C --version 0.0.2
 ```
+
+The package is also available from the authenticated GitHub Packages source at `https://nuget.pkg.github.com/IIeTp/index.json`.
 
 Use the library name `mpdparser_c` in your P/Invoke declarations. .NET selects the binary for the runtime identifier.
 

@@ -26,14 +26,14 @@ Use **mpd_dash_visit_stream_list_fragments_utf8** with a bounded source snapshot
 
 ## NuGet
 
-The public GitHub Pages feed serves `MPDParser.C` packages for Windows and Linux (glibc) on x64 and ARM64.
+The public GitHub Pages feed serves `MPDParser.C` for Windows and Linux (glibc) on x64 and ARM64.
 
 ```sh
 dotnet nuget add source https://iietp.github.io/MPDParser.C/index.json --name mpdparser-c
-dotnet add package MPDParser.C --version 0.0.1
+dotnet add package MPDParser.C --version 0.0.2
 ```
 
-The same `.nupkg` is attached to each GitHub release. [.NET usage](packaging/NuGet.md) · [GitHub releases](https://github.com/IIeTp/MPDParser.C/releases)
+The **Publish Release** workflow builds and tests the package, publishes it to the authenticated `https://nuget.pkg.github.com/IIeTp/index.json` source, attaches it to the GitHub release, and updates the public feed. [.NET usage](packaging/NuGet.md) · [GitHub releases](https://github.com/IIeTp/MPDParser.C/releases)
 
 ## Build and verify on Windows
 
