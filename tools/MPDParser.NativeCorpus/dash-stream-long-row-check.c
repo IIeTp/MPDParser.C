@@ -6,7 +6,7 @@
 enum {
     short_value_bytes = 4143, long_value_bytes = 8243,
     block_bytes = 12 * 1024, canonical_block_bytes = 20 * 1024,
-    document_capacity = canonical_block_bytes, url_capacity = canonical_block_bytes,
+    document_capacity = 2 * canonical_block_bytes, url_capacity = canonical_block_bytes,
     resolved_capacity = 9 * 1024
 };
 
@@ -291,11 +291,101 @@ static int check_canonical_query_scratch(void)
     return 0;
 }
 
+static int check_relative_scratch(const char *prefix, const char *resolved_prefix, bool borrowed)
+{
+    static const char header[] =
+        "<MPD><Period><AdaptationSet><Representation id='v'><SegmentList>";
+    static const char opener[] = "<SegmentURL media=\"";
+    static const char closer[] = "\"/>";
+    static const char footer[] = "</SegmentList></Representation></AdaptationSet></Period></MPD>";
+    static const uint8_t effective_url[] = "https://example.test/a/mpd.mpd";
+    static const uint8_t directory[] = "https://example.test/a/";
+    enum { stem_bytes = MPD_DASH_STREAM_INITIAL_INPUT + 64, scratch_bytes = 5 * 256 };
+    const int32_t prefix_bytes = (int32_t)strlen(prefix);
+    const int32_t resolved_prefix_bytes = (int32_t)strlen(resolved_prefix);
+    int32_t cursor = sizeof header - 1;
+    memcpy(document, header, (size_t)cursor);
+    for (uint8_t numeral = '0'; numeral <= '1'; ++numeral) {
+        memcpy(document + cursor, opener, sizeof opener - 1);
+        cursor += sizeof opener - 1;
+        memcpy(document + cursor, prefix, (size_t)prefix_bytes);
+        cursor += prefix_bytes;
+        memset(document + cursor, 'a', stem_bytes);
+        cursor += stem_bytes;
+        document[cursor++] = numeral;
+        memcpy(document + cursor, ".m4s", 4);
+        cursor += 4;
+        memcpy(document + cursor, closer, sizeof closer - 1);
+        cursor += sizeof closer - 1;
+    }
+    memcpy(document + cursor, footer, sizeof footer - 1);
+    short_reader reader = {.length = cursor + sizeof footer - 1, .capacity_limit = canonical_block_bytes};
+    const mpd_dash_source source = {.read_at = read_short, .context = &reader, .length = reader.length};
+    const mpd_dash_stream_workspace storage = {
+        .input = canonical_block, .input_capacity = sizeof canonical_block,
+        .xml = projected, .xml_capacity = 512,
+        .runs = runs, .run_capacity = sizeof runs / sizeof *runs
+    };
+    const mpd_dash_workspace parse = parse_space(&stream_xml);
+    mpd_dash_stream_snapshot snapshot;
+    CHECK(mpd_dash_read_stream_snapshot_utf8(&source, 2, &storage, &parse, &snapshot) == 0);
+    CHECK(snapshot.run_count == 1 && snapshot.runs[0].rows == 2);
+    const mpd_dash_plan_options options = {
+        .effective_url = effective_url, .effective_url_length = sizeof effective_url - 1,
+        .max_references = 2, .max_declarations = 2
+    };
+    const mpd_dash_compact_list_workspace rows = list_space(&stream_plan);
+    const int32_t url_bytes = sizeof directory - 1 + resolved_prefix_bytes + stem_bytes + 5;
+    mpd_dash_plan_workspace work = plan_space(&stream_plan);
+    work.scratch_capacity = scratch_bytes;
+    work.url_capacity = options.effective_url_length + url_bytes + 1;
+    mpd_dash_compact_list_plan plan;
+    if (borrowed) {
+        work.scratch = canonical_block + sizeof opener - 2;
+        CHECK(mpd_dash_plan_stream_compact_ranges_track_utf8(&snapshot, 0, &options, &work, &rows, hash, 4,
+            16, true, canonical_block, sizeof canonical_block, &plan) == MPD_DASH_CAPACITY);
+        work.scratch = scratch;
+    } else {
+        CHECK(mpd_dash_plan_stream_compact_ranges_track_utf8(&snapshot, 0, &options, &work, &rows, hash, 4,
+            16, true, canonical_block, sizeof canonical_block, &plan) == MPD_DASH_CAPACITY);
+        work.scratch_capacity = sizeof scratch;
+    }
+    --work.url_capacity;
+    CHECK(mpd_dash_plan_stream_compact_ranges_track_utf8(&snapshot, 0, &options, &work, &rows, hash, 4,
+        16, true, canonical_block, sizeof canonical_block, &plan) == MPD_DASH_CAPACITY);
+    ++work.url_capacity;
+    CHECK(mpd_dash_plan_stream_compact_ranges_track_utf8(&snapshot, 0, &options, &work, &rows, hash, 4,
+        16, true, canonical_block, sizeof canonical_block, &plan) == 0);
+    CHECK(plan.packed.track.url_bytes == work.url_capacity && plan.packed.track.segment_count == 2);
+
+    memset(document, 0x5c, sizeof document);
+    memset(canonical_block, 0x5c, sizeof canonical_block);
+    memset(scratch, 0x5c, sizeof scratch);
+    for (int32_t i = 0; i < 2; ++i) {
+        mpd_dash_plan_segment segment;
+        CHECK(mpd_dash_compact_list_segment(&plan, &rows, i, &segment) == 0);
+        CHECK(segment.number == i + 1 && segment.resource.flags == 0);
+        CHECK(mpd_dash_write_packed_list_url_utf8(&plan.packed, stream_plan.urls, &segment.resource,
+            canonical_block, url_bytes) == url_bytes);
+        CHECK(memcmp(canonical_block, directory, sizeof directory - 1) == 0);
+        CHECK(memcmp(canonical_block + sizeof directory - 1, resolved_prefix, (size_t)resolved_prefix_bytes) == 0);
+        for (int32_t j = sizeof directory - 1 + resolved_prefix_bytes; j < url_bytes - 5; ++j)
+            CHECK(canonical_block[j] == 'a');
+        CHECK(canonical_block[url_bytes - 5] == '0' + i);
+        CHECK(memcmp(canonical_block + url_bytes - 4, ".m4s", 4) == 0);
+    }
+    return 0;
+}
+
 int main(void)
 {
     CHECK(check_valid_rows() == 0);
     CHECK(check_late_entity() == 0);
     CHECK(check_canonical_query_scratch() == 0);
+    CHECK(check_relative_scratch("", "", true) == 0);
+    CHECK(check_relative_scratch("v/", "v/", true) == 0);
+    CHECK(check_relative_scratch("v/../", "", false) == 0);
+    CHECK(check_relative_scratch("%76/", "v/", false) == 0);
     puts("Long DASH rows across chunk boundaries, fallback, ownership and late XML validation passed");
     return 0;
 }

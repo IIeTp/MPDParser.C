@@ -1266,7 +1266,7 @@ static bool canonical_query_head(slice media)
     return false;
 }
 
-static int32_t save_query_spans(plan *p, slice head, slice tail, int32_t start, int32_t length,
+static int32_t save_list_spans(plan *p, slice head, slice tail, int32_t start, int32_t length,
     mpd_dash_location *location)
 {
     const int32_t used = p->result.url_bytes;
@@ -1318,6 +1318,53 @@ static inline int32_t decode_canonical_query_tail(slice media, int32_t literal, 
     return 0;
 }
 
+static inline int32_t save_packed_list_spans(plan *p, slice head, slice tail, int32_t checked_head,
+    bool require_primary_anchor, mpd_dash_location *location)
+{
+    mpd_dash_packed_list_plan *packed = p->packed_list->result;
+    const int32_t anchor_length = packed->prefix.length;
+    const int32_t length = head.length + tail.length;
+    const uint8_t *anchor = anchor_length ? p->work->urls + packed->prefix.offset : NULL;
+    int32_t shared, suffix = 0;
+    if (!anchor_length) {
+        const int32_t status = save_list_spans(p, head, tail, 0, length, &packed->prefix);
+        if (status < 0)
+            return status;
+        shared = length;
+    } else {
+        const int32_t maximum = anchor_length < length ? anchor_length : length;
+        const int32_t head_prefix = maximum < head.length ? maximum : head.length;
+        shared = checked_head;
+#if defined(__SSE2__)
+        while (head_prefix - shared >= dash_list_anchor_key_bytes &&
+            dash_list_anchor_key_equal(anchor + shared, head.text + shared))
+            shared += dash_list_anchor_key_bytes;
+#endif
+        // Resolve the first differing byte or the partial block exactly.
+        shared += (int32_t)mpd_matching_prefix(anchor + shared, head.text + shared, (size_t)(head_prefix - shared));
+        if (shared == head.length && shared < maximum)
+            shared += (int32_t)mpd_matching_prefix(anchor + shared, tail.text, (size_t)(maximum - shared));
+        if (require_primary_anchor && p->packed_list->anchors && shared < dash_list_anchor_key_bytes)
+            return 0;
+        if (p->packed_list->share_suffix && shared <= list_prefix_max && shared < maximum) {
+            const int32_t remaining = maximum - shared;
+            const int32_t limit = remaining < list_suffix_max ? remaining : list_suffix_max;
+            const int32_t tail_suffix = limit < tail.length ? limit : tail.length;
+            suffix = (int32_t)mpd_matching_suffix(anchor + anchor_length, tail.text + tail.length, (size_t)tail_suffix);
+            if (suffix == tail.length && suffix < limit)
+                suffix += (int32_t)mpd_matching_suffix(anchor + anchor_length - suffix,
+                    head.text + head.length, (size_t)(limit - suffix));
+        }
+    }
+    const int32_t status = save_list_spans(p, head, tail, shared, length - shared - suffix, location);
+    if (status < 0)
+        return status;
+    if (length > packed->max_url_bytes)
+        packed->max_url_bytes = length;
+    location->reserved = (uint32_t)shared | (suffix ? LIST_SUFFIX_TAG | ((uint32_t)suffix << 16) : 0u);
+    return 1;
+}
+
 [[gnu::noinline]] static int32_t save_canonical_list_query(plan *p, slice media, slice range_token, int32_t literal,
     int32_t media_run, int32_t *anchor_media_run, mpd_dash_location *location)
 {
@@ -1352,7 +1399,7 @@ static inline int32_t decode_canonical_query_tail(slice media, int32_t literal, 
     if (status < 0)
         return status;
     if (!packed) {
-        status = save_query_spans(p, head, tail, 0, length, location);
+        status = save_list_spans(p, head, tail, 0, length, location);
         if (status < 0)
             return status;
         read_range(range, location);
@@ -1360,45 +1407,16 @@ static inline int32_t decode_canonical_query_tail(slice media, int32_t literal, 
         return 1;
     }
 
-    int32_t shared, suffix = 0;
-    if (!anchor_length) {
-        status = save_query_spans(p, head, tail, 0, length, &packed->prefix);
-        if (status < 0)
-            return status;
-        // This anchor starts with the raw literal bytes of a row in this run.
-        *anchor_media_run = media_run;
-        shared = length;
-    } else {
-        const int32_t maximum = anchor_length < length ? anchor_length : length;
-        const int32_t head_prefix = maximum < head.length ? maximum : head.length;
-        shared = checked_head;
-        if (shared_head)
-            shared = head_prefix < dash_replay_common_prefix_bytes ? head_prefix : dash_replay_common_prefix_bytes;
-#if defined(__SSE2__)
-        while (head_prefix - shared >= dash_list_anchor_key_bytes &&
-            dash_list_anchor_key_equal(anchor + shared, head.text + shared))
-            shared += dash_list_anchor_key_bytes;
-#endif
-        // Resolve the first differing byte or the partial block exactly.
-        shared += (int32_t)mpd_matching_prefix(anchor + shared, head.text + shared, (size_t)(head_prefix - shared));
-        if (shared == head.length && shared < maximum)
-            shared += (int32_t)mpd_matching_prefix(anchor + shared, tail.text, (size_t)(maximum - shared));
-        if (p->packed_list->share_suffix && shared <= list_prefix_max && shared < maximum) {
-            const int32_t remaining = maximum - shared;
-            const int32_t limit = remaining < list_suffix_max ? remaining : list_suffix_max;
-            const int32_t tail_suffix = limit < tail.length ? limit : tail.length;
-            suffix = (int32_t)mpd_matching_suffix(anchor + anchor_length, tail.text + tail.length, (size_t)tail_suffix);
-            if (suffix == tail.length && suffix < limit)
-                suffix += (int32_t)mpd_matching_suffix(anchor + anchor_length - suffix,
-                    head.text + head.length, (size_t)(limit - suffix));
-        }
+    if (shared_head) {
+        const int32_t head_prefix = anchor_length < literal ? anchor_length : literal;
+        checked_head = head_prefix < dash_replay_common_prefix_bytes ? head_prefix : dash_replay_common_prefix_bytes;
     }
-    status = save_query_spans(p, head, tail, shared, length - shared - suffix, location);
-    if (status < 0)
+    status = save_packed_list_spans(p, head, tail, checked_head, false, location);
+    if (status <= 0)
         return status;
-    if (length > packed->max_url_bytes)
-        packed->max_url_bytes = length;
-    location->reserved = (uint32_t)shared | (suffix ? LIST_SUFFIX_TAG | ((uint32_t)suffix << 16) : 0u);
+    // The first anchor starts with a row's raw literal bytes.
+    if (!anchor_length)
+        *anchor_media_run = media_run;
     read_range(range, location);
     return 1;
 }
@@ -1444,6 +1462,23 @@ static inline int32_t decode_canonical_query_tail(slice media, int32_t literal, 
     return 1;
 }
 
+[[gnu::noinline]] static int32_t save_relative_list_url(plan *p, const mpd_url_base *base, slice media,
+    mpd_dash_location *location)
+{
+    if (!can_borrow_list_url(p))
+        return 0;
+    const mpd_url_span directory = mpd_url_shared_directory(base);
+    if (!directory.length)
+        return 0;
+    media = trim(media);
+    const size_t length = directory.length + (size_t)media.length;
+    if (length > INT32_MAX || length == (size_t)p->result.initialization.length ||
+        !mpd_url_relative_path_unchanged((mpd_url_span){media.text, (size_t)media.length}))
+        return 0;
+
+    return save_packed_list_spans(p, (slice){directory.bytes, (int32_t)directory.length}, media, 0, true, location);
+}
+
 static int32_t packed_list_location(plan *p, const mpd_url_base *base, slice media, slice range_token,
     int32_t literal, int32_t media_run, int32_t *anchor_media_run, dash_base64url_pack_fn pack,
     mpd_dash_location *location)
@@ -1454,6 +1489,10 @@ static int32_t packed_list_location(plan *p, const mpd_url_base *base, slice med
             status = pack_canonical_list_query(p, media, range_token, literal, pack, location);
         else if (!pack && literal >= MPD_DASH_STREAM_INITIAL_INPUT)
             status = save_canonical_list_query(p, media, range_token, literal, media_run, anchor_media_run, location);
+        if (status != 0)
+            return status < 0 ? status : 0;
+    } else if (!pack && literal >= MPD_DASH_STREAM_INITIAL_INPUT && literal == media.length && !range_token.length) {
+        const int32_t status = save_relative_list_url(p, base, media, location);
         if (status != 0)
             return status < 0 ? status : 0;
     }

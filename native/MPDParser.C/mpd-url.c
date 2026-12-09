@@ -647,6 +647,16 @@ static bool valid_reference(const uint8_t *reference, int32_t reference_length, 
         (mode == MPD_URL_DASH || mode == MPD_URL_HLS);
 }
 
+bool mpd_url_relative_path_unchanged(mpd_url_span text)
+{
+    if (!text.length || text.bytes[0] == '/' || scheme_length(text))
+        return false;
+    url_path_scan scan = {.first_escape = SIZE_MAX};
+    const url_parts parts = split_url(text, 0, &scan);
+    return parts.path.length && scan.first_escape != SIZE_MAX &&
+        scan.first_escape >= parts.path.length && !scan.last_dot_end;
+}
+
 bool mpd_url_absolute_query_unchanged(mpd_url_span prefix)
 {
     const size_t scheme = scheme_length(prefix);

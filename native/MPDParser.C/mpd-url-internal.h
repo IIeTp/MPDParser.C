@@ -29,6 +29,9 @@ void mpd_url_prepare_base(mpd_url_base *result, const uint8_t *bytes, size_t len
 int32_t mpd_url_resolve_from_base(const mpd_url_base *base, const uint8_t *reference, int32_t reference_length,
                                  int32_t mode, uint8_t *output, int32_t capacity);
 
+// A trimmed relative path can be borrowed when the normalizer would leave it unchanged.
+bool mpd_url_relative_path_unchanged(mpd_url_span text);
+
 // A literal prefix through '?' can be used without DASH path normalization.
 bool mpd_url_absolute_query_unchanged(mpd_url_span prefix);
 
