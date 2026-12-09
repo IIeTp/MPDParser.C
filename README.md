@@ -8,6 +8,8 @@ For a complete seekable HLS media playlist with long media or part URLs, use **m
 
 For seekable DASH segment lists with up to 256 distinct packed URLs, **mpd_dash_plan_stream_dictionary_list_track_utf8** stores each URL once and uses one byte per selected row to reference it. Use the dictionary point or visitor function to read the result. For lists that exceed the dictionary limit, retry with **mpd_dash_plan_stream_compact_ranges_track_utf8**.
 
+To consume a DASH `SegmentList` with bounded URL storage, call **mpd_dash_read_stream_snapshot_utf8** and **mpd_dash_visit_stream_list_track_utf8**. Each callback receives the resolved URL and byte range in plan order. The visitor uses eight-byte index slots and reuses the same URL buffer across callbacks.
+
 ## NuGet
 
 The public GitHub Pages feed serves `MPDParser.C` packages for Windows and Linux (glibc) on x64 and ARM64.

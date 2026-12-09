@@ -84,8 +84,12 @@ enum { dash_cycle_row_bytes = 13, dash_cycle_max_period = 4,
 
 // Attribute offsets are relative to the input buffer and valid until the
 // cursor refills it. Position and run_end are absolute source offsets.
+// A positive result is the length of the row after leading whitespace.
 int32_t dash_stream_list_row(dash_stream_cursor *cursor, const mpd_dash_source *source,
     uint8_t *input, int32_t input_capacity, int32_t run_end, const uint8_t *name_prefix, int32_t prefix_bytes,
     mpd_xml_token *media, mpd_xml_token *range, int32_t *literal);
+
+int32_t dash_read_stream_list_row_at(const mpd_dash_source *source, int32_t offset,
+    uint8_t *input, int32_t input_capacity, mpd_xml_token *media, mpd_xml_token *range);
 
 #endif

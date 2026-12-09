@@ -104,9 +104,17 @@ typedef struct {
 } prepared_timeline;
 
 typedef struct {
+    mpd_dash_stream_list_slot *slots;
+    int32_t slot_count;
+    mpd_dash_segment_visitor callback;
+    void *context;
+} stream_list_visit;
+
+typedef struct {
     const mpd_dash_stream_snapshot *snapshot;
     uint8_t *input;
     int32_t input_capacity;
+    const stream_list_visit *visit;
 } stream_list_input;
 
 typedef struct {
@@ -144,7 +152,7 @@ typedef struct {
 
 static slice source_slice(const uint8_t *source, int32_t source_length, int32_t offset, int32_t length)
 {
-    if ((uint32_t)offset > (uint32_t)source_length || (uint32_t)length > (uint32_t)(source_length - offset))
+    if (!source || (uint32_t)offset > (uint32_t)source_length || (uint32_t)length > (uint32_t)(source_length - offset))
         return (slice){0};
     return (slice){source + offset, length};
 }
@@ -675,17 +683,20 @@ static int32_t read_packed_list_values(const plan *p, slice media, slice range_t
     return status;
 }
 
-static int32_t validate_list_tail(const plan *p, const mpd_url_base *base, slice media, slice range_token, int32_t literal)
+static int32_t validate_list_url_length(const mpd_url_base *base, slice reference)
 {
-    slice reference, range;
-    int32_t status = read_packed_list_values(p, media, range_token, literal, &reference, &range);
-    if (status < 0)
-        return status;
     // In sizing mode the resolver can fail only when the URI exceeds INT32_MAX.
     // It borrows from the base and reference, with room here for an added scheme and slash.
     if (reference.length == 0 || (uint64_t)base->raw.length + (uint32_t)reference.length + 8 <= INT32_MAX)
         return 0;
     return mpd_url_resolve_from_base(base, reference.text, reference.length, MPD_URL_DASH, NULL, 0);
+}
+
+static int32_t validate_list_tail(const plan *p, const mpd_url_base *base, slice media, slice range_token, int32_t literal)
+{
+    slice reference, range;
+    int32_t status = read_packed_list_values(p, media, range_token, literal, &reference, &range);
+    return status < 0 ? status : validate_list_url_length(base, reference);
 }
 
 static void list_row_attributes(const plan *p, int32_t element, const mpd_xml_token **media,
@@ -755,8 +766,8 @@ static unsigned list_replay_flags(slice notes)
     return flags <= (dash_replay_distinct_tails | dash_replay_common_media_prefix | dash_replay_equal_media) ? flags : 0u;
 }
 
-[[clang::always_inline]] static inline int32_t next_list_row(const plan *p, const uint8_t *source, list_row_cursor *cursor,
-    slice *media, slice *range, bool use_notes)
+[[clang::always_inline]] static inline int32_t next_list_row_at(const plan *p, const uint8_t *source,
+    list_row_cursor *cursor, slice *media, slice *range, bool use_notes, int32_t *source_row)
 {
     const mpd_xml_token *tokens = p->snapshot->tokens;
     const mpd_xml_resolved *names = p->snapshot->names;
@@ -765,6 +776,8 @@ static unsigned list_replay_flags(slice notes)
         cursor->literal = -1;
         cursor->reused_media = false;
     }
+    if (source_row)
+        cursor->literal = -1;
     for (;;) {
         if (stream && cursor->replay.position < cursor->replay_end) {
             mpd_xml_token media_token, range_token;
@@ -786,15 +799,20 @@ static unsigned list_replay_flags(slice notes)
                 status = dash_stream_list_row(&cursor->replay, &stream->snapshot->source,
                     stream->input, stream->input_capacity, cursor->replay_end, cursor->replay_prefix.text,
                     cursor->replay_prefix.length, &media_token, &range_token,
-                    use_notes && cursor->replay_literal ? &cursor->literal : NULL);
+                    (source_row || (use_notes && cursor->replay_literal)) ? &cursor->literal : NULL);
             }
             if (status <= 0)
                 return status < 0 ? status : MPD_DASH_INVALID;
             *media = list_attribute_bytes(stream->input, &media_token);
             *range = list_attribute_bytes(stream->input, &range_token);
+            // A negative row identifies the original file, a nonnegative one a projected token.
+            if (source_row)
+                *source_row = ~(cursor->replay.position - status);
             return 1;
         }
         if (cursor->run_position < cursor->run_end) {
+            if (source_row)
+                return MPD_DASH_INVALID;
             int32_t position = cursor->run_position;
             while (position < cursor->run_end && mpd_xml_space(source[position]))
                 ++position;
@@ -870,9 +888,17 @@ static unsigned list_replay_flags(slice notes)
             list_row_attributes(p, child, &media_token, &range_token);
             *media = token_bytes(p, media_token);
             *range = token_bytes(p, range_token);
+            if (source_row)
+                *source_row = child;
             return 1;
         }
     }
+}
+
+[[clang::always_inline]] static inline int32_t next_list_row(const plan *p, const uint8_t *source,
+    list_row_cursor *cursor, slice *media, slice *range, bool use_notes)
+{
+    return next_list_row_at(p, source, cursor, media, range, use_notes, NULL);
 }
 
 static bool is_list_initialization(const plan *p, slice url)
@@ -2230,8 +2256,169 @@ static int32_t list_plan_rows(plan *p, const mpd_dash_addressing *address, int32
     return 0;
 }
 
+static int32_t stream_list_decode(const plan *p, slice raw, uint8_t *input, int32_t literal, int32_t span, slice *value)
+{
+    if (!input || raw.length <= 0)
+        return decode_bytes(p, raw, buffer(p, span), value);
+    uint8_t *const bytes = input + (raw.text - input);
+    if (literal < 0)
+        return decode_bytes_into(raw, bytes, raw.length, value);
+    const int32_t suffix = raw.length - literal;
+    const int32_t decoded = suffix ?
+        mpd_decode_dash_xml_value_utf8(raw.text + literal, suffix, bytes + literal, suffix, 1) : 0;
+    if (decoded < 0)
+        return decoded;
+    *value = (slice){raw.text, literal + decoded};
+    return 0;
+}
+
+static int32_t stream_list_values(const plan *p, slice media, slice raw_range, uint8_t *input,
+    int32_t literal, slice *reference, slice *range)
+{
+    int32_t status = stream_list_decode(p, media, input, literal, 2, reference);
+    if (status >= 0)
+        status = stream_list_decode(p, raw_range, input, -1, 3, range);
+    if (status >= 0)
+        *reference = trim(*reference);
+    return status;
+}
+
+[[gnu::noinline]] static int32_t stream_list_slot_equals(plan *p, const mpd_url_base *base, list_row_cursor *cursor,
+    const mpd_dash_stream_list_slot *slot, const mpd_dash_location *current)
+{
+    slice media, range;
+    uint8_t short_row[256], *input = NULL;
+    if (slot->row < 0) {
+        const stream_list_input *stream = p->stream;
+        const mpd_dash_source *source = &stream->snapshot->source;
+        mpd_xml_token media_token, range_token;
+        input = short_row;
+        int32_t status = dash_read_stream_list_row_at(source, ~slot->row, input, sizeof short_row,
+            &media_token, &range_token);
+        if (status == MPD_DASH_CAPACITY) {
+            cursor->replay.buffered = 0;
+            input = stream->input;
+            status = dash_read_stream_list_row_at(source, ~slot->row, input, stream->input_capacity,
+                &media_token, &range_token);
+        }
+        if (status < 0)
+            return status;
+        media = list_attribute_bytes(input, &media_token);
+        range = list_attribute_bytes(input, &range_token);
+    } else {
+        const mpd_xml_token *media_token = NULL, *range_token = NULL;
+        list_row_attributes(p, slot->row, &media_token, &range_token);
+        media = token_bytes(p, media_token);
+        range = token_bytes(p, range_token);
+    }
+    slice reference, byte_range;
+    int32_t status = stream_list_values(p, media, range, input, -1, &reference, &byte_range);
+    if (status < 0)
+        return status;
+    mpd_dash_location prior = {0};
+    const int32_t used = p->result.url_bytes;
+    status = save_location(p, reference, byte_range, true, base, &prior);
+    p->result.url_bytes = used;
+    if (status < 0)
+        return status;
+    const uint8_t *urls = p->work->urls;
+    return current->length == prior.length && current->flags == prior.flags &&
+        current->first_byte == prior.first_byte && current->last_byte == prior.last_byte &&
+        mpd_bytes_equal(urls + current->offset, urls + prior.offset, (size_t)current->length);
+}
+
+static int32_t stream_list_keep(plan *p, const mpd_url_base *base, list_row_cursor *cursor,
+    const mpd_dash_location *location, int32_t source_row)
+{
+    const stream_list_visit *visit = p->stream->visit;
+    const uint32_t mask = (uint32_t)visit->slot_count - 1;
+    uint32_t hash = dash_list_location_hash(p->work->urls, location);
+    if (!hash)
+        hash = 1;
+    uint32_t position = hash & mask;
+    for (int32_t probe = 0; probe < visit->slot_count; ++probe, position = (position + 1) & mask) {
+        mpd_dash_stream_list_slot *slot = visit->slots + position;
+        if (!slot->hash) {
+            *slot = (mpd_dash_stream_list_slot){hash, source_row};
+            return 1;
+        }
+        if (slot->hash == hash) {
+            int32_t status = stream_list_slot_equals(p, base, cursor, slot, location);
+            if (status != 0)
+                return status > 0 ? 0 : status;
+        }
+    }
+    return MPD_DASH_CAPACITY;
+}
+
+[[gnu::noinline]] static int32_t visit_stream_list(plan *p, const mpd_dash_addressing *address)
+{
+    const int32_t end = child_end(p, address->element);
+    const int32_t init = inherited_list_child(p, address->element, MPD_DASH_INITIALIZATION);
+    if (end < 0 || init < 0)
+        return end < 0 ? end : init;
+    if (p->base.length > 0)
+        p->base.text = p->work->urls + p->result.base_url.offset;
+    mpd_url_base base;
+    mpd_url_prepare_base(&base, p->base.text, (size_t)p->base.length);
+    int32_t status = location_from_attributes(p, init, "sourceURL", 9, "range", 5, true, &base,
+        &p->result.initialization);
+    if (status < 0)
+        return status;
+
+    const stream_list_visit *visit = p->stream->visit;
+    __builtin_memset(visit->slots, 0, (size_t)visit->slot_count * sizeof(*visit->slots));
+    const int32_t retained = p->result.url_bytes;
+    const uint8_t *const source = p->doc->source;
+    list_row_cursor cursor = {.child = address->element + 1, .end = end,
+        .run_index = first_list_run(p, address->element)};
+    int32_t declared = 0, unique = 0;
+    slice media, range;
+    int32_t source_row;
+    while ((status = next_list_row_at(p, source, &cursor, &media, &range, false, &source_row)) > 0) {
+        if (declared == p->options->max_declarations)
+            return MPD_DASH_ITEM_LIMIT;
+        ++declared;
+        uint8_t *const input = source_row < 0 ? p->stream->input : NULL;
+        slice reference, byte_range;
+        status = stream_list_values(p, media, range, input, cursor.literal, &reference, &byte_range);
+        if (status < 0)
+            return status;
+        if (unique == p->last) {
+            status = validate_list_url_length(&base, reference);
+            if (status < 0)
+                return status;
+            continue;
+        }
+        mpd_dash_plan_segment segment = {0};
+        status = save_location(p, reference, byte_range, true, &base, &segment.resource);
+        if (status < 0)
+            return status;
+        slice url = segment.resource.length > 0
+            ? (slice){p->work->urls + segment.resource.offset, segment.resource.length} : (slice){0};
+        if (url.length && !is_list_initialization(p, url))
+            status = stream_list_keep(p, &base, &cursor, &segment.resource, source_row);
+        p->result.url_bytes = retained;
+        if (status < 0)
+            return status;
+        if (!status || ++unique < p->first)
+            continue;
+        if (p->result.segment_count == p->options->max_references)
+            return MPD_DASH_ITEM_LIMIT;
+        segment.number = unique;
+        segment.resource.offset = 0;
+        if (!visit->callback(visit->context, p->result.segment_count++, &segment, url.text, url.length))
+            return 0;
+    }
+    if (unique == 0)
+        p->result.media = p->result.base_url;
+    return status;
+}
+
 static int32_t list_plan(plan *p, const mpd_dash_addressing *address)
 {
+    if (p->stream && p->stream->visit)
+        return visit_stream_list(p, address);
     const int32_t first_run = first_list_run(p, address->element);
     if (!p->stream || !p->packed_list || !p->packed_list->anchors || p->packed_list->dictionary ||
         p->first != 1 || p->options->last != 0 ||
@@ -3676,7 +3863,7 @@ static int32_t plan_snapshot_impl(const mpd_dash_snapshot *snapshot, int32_t ord
     if (status < 0)
         return status;
     if ((compact && address.kind != MPD_DASH_ADDRESS_TEMPLATE) ||
-        ((packed_list || ordered_list) && address.kind != MPD_DASH_ADDRESS_LIST))
+        ((packed_list || ordered_list || (stream && stream->visit)) && address.kind != MPD_DASH_ADDRESS_LIST))
         return MPD_DASH_COMPACT_UNSUPPORTED;
 
     bool declared = false;
@@ -3885,6 +4072,21 @@ static bool valid_stream_list_input(const mpd_dash_stream_snapshot *snapshot, co
             (optional_without_runs && snapshot->run_count == 0 && !input && input_capacity == 0));
 }
 
+int32_t mpd_dash_visit_stream_list_track_utf8(const mpd_dash_stream_snapshot *snapshot, int32_t ordinal,
+    const mpd_dash_plan_options *options, const mpd_dash_plan_workspace *workspace,
+    uint8_t *input, int32_t input_capacity, mpd_dash_stream_list_slot *slots, int32_t slot_count,
+    mpd_dash_segment_visitor visitor, void *context, mpd_dash_track_plan *result)
+{
+    if (!valid_stream_list_input(snapshot, input, input_capacity, true) ||
+        !slots || slot_count <= 0 || (slot_count & (slot_count - 1)) || !visitor)
+        return MPD_DASH_INVALID;
+    const stream_list_visit visit = {slots, slot_count, visitor, context};
+    const stream_list_input stream = {snapshot, input, input_capacity, &visit};
+    const int32_t status = plan_snapshot_impl(&snapshot->snapshot, ordinal, options, workspace, NULL, NULL, NULL,
+        NULL, NULL, &stream, NULL, false, result);
+    return status < 0 ? status : result->segment_count;
+}
+
 int32_t mpd_dash_plan_source_track_utf8(const mpd_dash_stream_snapshot *snapshot, int32_t ordinal,
     const mpd_dash_plan_options *options, const mpd_dash_plan_workspace *workspace,
     const mpd_dash_list_plan_workspace *list, uint8_t *input, int32_t input_capacity, mpd_dash_track_plan *result)
@@ -3895,7 +4097,7 @@ int32_t mpd_dash_plan_source_track_utf8(const mpd_dash_stream_snapshot *snapshot
         return mpd_dash_plan_snapshot_track_with_list_utf8(&snapshot->snapshot, ordinal, options, workspace, list, result);
     if (!valid_stream_list_input(snapshot, input, input_capacity, true))
         return MPD_DASH_INVALID;
-    const stream_list_input stream = {snapshot, input, input_capacity};
+    const stream_list_input stream = {.snapshot = snapshot, .input = input, .input_capacity = input_capacity};
     return plan_snapshot_impl(&snapshot->snapshot, ordinal, options, workspace, list, NULL, NULL, NULL, NULL,
         &stream, NULL, false, result);
 }
@@ -3906,7 +4108,7 @@ int32_t mpd_dash_plan_stream_affine_list_track_utf8(const mpd_dash_stream_snapsh
 {
     if (!valid_stream_list_input(snapshot, input, input_capacity, false))
         return MPD_DASH_INVALID;
-    const stream_list_input stream = {snapshot, input, input_capacity};
+    const stream_list_input stream = {.snapshot = snapshot, .input = input, .input_capacity = input_capacity};
     return plan_affine_list_snapshot_track(&snapshot->snapshot, ordinal, options, workspace, &stream, result);
 }
 
@@ -4186,7 +4388,7 @@ int32_t mpd_dash_plan_stream_compact_list_track_utf8(const mpd_dash_stream_snaps
 {
     if (!valid_stream_list_input(snapshot, input, input_capacity, false))
         return MPD_DASH_INVALID;
-    const stream_list_input stream = {snapshot, input, input_capacity};
+    const stream_list_input stream = {.snapshot = snapshot, .input = input, .input_capacity = input_capacity};
     return plan_compact_list_snapshot_track(&snapshot->snapshot, ordinal, options, workspace, rows, hash,
         hash_capacity, dash_range_stride_full, share_suffix, false, &stream, NULL, NULL, NULL, result);
 }
@@ -4207,7 +4409,7 @@ int32_t mpd_dash_plan_stream_compact_ranges_track_utf8(const mpd_dash_stream_sna
 {
     if (!valid_stream_list_input(snapshot, input, input_capacity, false))
         return MPD_DASH_INVALID;
-    const stream_list_input stream = {snapshot, input, input_capacity};
+    const stream_list_input stream = {.snapshot = snapshot, .input = input, .input_capacity = input_capacity};
     return plan_compact_list_snapshot_track(&snapshot->snapshot, ordinal, options, workspace, rows, hash,
         hash_capacity, range_stride, share_suffix, true, &stream, NULL, NULL, NULL, result);
 }
@@ -4236,7 +4438,7 @@ int32_t mpd_dash_plan_stream_dictionary_list_track_utf8(const mpd_dash_stream_sn
     }
 
     uint16_t slots[dash_list_dictionary_slots] = {0};
-    const stream_list_input stream = {snapshot, input, input_capacity};
+    const stream_list_input stream = {.snapshot = snapshot, .input = input, .input_capacity = input_capacity};
     const mpd_dash_compact_list_workspace compact = {.rows = rows->urls, .ranges = rows->ranges,
         .row_capacity = rows->row_capacity};
     int32_t url_count = 0;

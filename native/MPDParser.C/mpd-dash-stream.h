@@ -1,7 +1,7 @@
 #ifndef MPD_DASH_STREAM_H
 #define MPD_DASH_STREAM_H
 
-#include "mpd-dash-plan.h"
+#include "mpd-dash-compact.h"
 
 #include <stddef.h>
 
@@ -128,6 +128,32 @@ int32_t mpd_dash_read_source_snapshot_utf8(const mpd_dash_source *source, int32_
 int32_t mpd_dash_plan_source_track_utf8(const mpd_dash_stream_snapshot *snapshot, int32_t ordinal,
     const mpd_dash_plan_options *options, const mpd_dash_plan_workspace *workspace,
     const mpd_dash_list_plan_workspace *list, uint8_t *input, int32_t input_capacity, mpd_dash_track_plan *result);
+
+// Caller-owned scratch. The visitor initializes and uses both fields.
+typedef struct {
+    uint32_t hash;
+    int32_t row;
+} mpd_dash_stream_list_slot;
+
+static_assert(sizeof(mpd_dash_stream_list_slot) == 8, "DASH stream list slot ABI");
+
+// Visit resolved SegmentList rows in the ordinary plan's order and window,
+// removing equal URL/range pairs. Slots store source offsets, independently of
+// URL lengths. Supply a power-of-two slot count with room for unique rows up
+// to the selected window. The function initializes the slots before use.
+// The URL workspace needs space for base and initialization URLs and up to two
+// resolved media URLs. The input, scratch, URL workspace and slots must be
+// disjoint. Keep the source, snapshot, and workspace unchanged in the callback.
+// Each callback receives a complete URL valid during that callback.
+// Positions are zero-based within the window. A callback returning false ends
+// the visit. Success returns the callback count and retains the base and
+// initialization URLs in the result. A negative result may follow callbacks.
+// Insufficient workspace returns CAPACITY. Other addressing modes return
+// COMPACT_UNSUPPORTED.
+int32_t mpd_dash_visit_stream_list_track_utf8(const mpd_dash_stream_snapshot *snapshot, int32_t ordinal,
+    const mpd_dash_plan_options *options, const mpd_dash_plan_workspace *workspace,
+    uint8_t *input, int32_t input_capacity, mpd_dash_stream_list_slot *slots, int32_t slot_count,
+    mpd_dash_segment_visitor visitor, void *context, mpd_dash_track_plan *result);
 
 // Use the same input buffer for replay. The completed plan owns its URL and
 // range data. This can also prove repeated URL groups with affine byte ranges

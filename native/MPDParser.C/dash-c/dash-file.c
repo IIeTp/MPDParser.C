@@ -173,7 +173,19 @@ int32_t dash_stream_list_row(dash_stream_cursor *cursor, const mpd_dash_source *
     if (bytes <= 0)
         return bytes == 0 ? MPD_DASH_COMPACT_UNSUPPORTED : bytes;
     cursor->position += bytes;
-    return 1;
+    return bytes;
+}
+
+int32_t dash_read_stream_list_row_at(const mpd_dash_source *source, int32_t offset,
+    uint8_t *input, int32_t input_capacity, mpd_xml_token *media, mpd_xml_token *range)
+{
+    if ((uint32_t)offset >= (uint32_t)source->length || input_capacity <= 0)
+        return MPD_DASH_INVALID;
+    dash_stream_cursor cursor = {.position = offset};
+    const int32_t read = fill_input(&cursor, source, input, input_capacity, source->length);
+    if (read < 0)
+        return read;
+    return dash_scan_buffered_list_row(input, read, 0, NULL, 0, media, range) > 0 ? 0 : MPD_DASH_CAPACITY;
 }
 
 int32_t dash_stream_noted_list_row(dash_stream_cursor *cursor, const mpd_dash_source *source,

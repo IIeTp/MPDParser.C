@@ -62,6 +62,14 @@ static inline uint64_t hash_range(uint64_t hash, int64_t start, int64_t end, boo
     return hash;
 }
 
+uint32_t dash_list_location_hash(const uint8_t *urls, const mpd_dash_location *location)
+{
+    const uint64_t url = hash_url(urls, location->offset, location->length, UINT64_C(0xb194734c7f26e987));
+    const uint64_t key = hash_range(url, location->first_byte, location->last_byte,
+        (location->flags & MPD_DASH_LOCATION_RANGE) != 0);
+    return (uint32_t)(key ^ (key >> 32));
+}
+
 static inline uint64_t hash_reference(const uint8_t *text, int32_t offset, int32_t length,
     int64_t start, int64_t end, bool has_range, uint64_t seed, dash_url_hash *previous)
 {
