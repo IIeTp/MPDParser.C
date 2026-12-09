@@ -2401,7 +2401,9 @@ static bool stream_list_number(slice media, uint64_t *number)
     } while (name < limit && (unsigned)(*name - '0') <= 9);
     for (; name < limit; ++name) {
         const unsigned c = *name;
-        if ((c | 32u) - 'a' > 25 && c - '0' > 9 && c != '.' && c != '-' && c != '_')
+        const unsigned lowercase = c | 32u;
+        if (c != '.' && c != '-' && c != '_' &&
+            (c < '0' || c > '9') && (lowercase < 'a' || lowercase > 'z'))
             return false;
     }
     *number = value;
