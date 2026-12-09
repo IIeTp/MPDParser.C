@@ -1417,7 +1417,15 @@ static inline void hls_packed_copy_split_prefix(uint8_t *output, const uint8_t *
         return MPD_HLS_CAPACITY;
     hls_packed_copy_split_prefix(output, prefix, prefix_bytes);
     uint8_t *middle = output + prefix_bytes;
-    __builtin_memcpy(middle, stored, (size_t)left);
+    if (left == 5) {
+        uint32_t first;
+        const uint8_t last = stored[4];
+        __builtin_memcpy(&first, stored, sizeof first);
+        __builtin_memcpy(middle, &first, sizeof first);
+        middle[4] = last;
+    } else {
+        __builtin_memcpy(middle, stored, (size_t)left);
+    }
     __builtin_memcpy(middle + left, layout + header->head + header->tail, (size_t)literal);
     __builtin_memcpy(middle + left + literal, stored + left, (size_t)(core - left));
     hls_url_base64url_write(middle + core + literal, stored + core, packed);

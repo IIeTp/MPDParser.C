@@ -349,9 +349,11 @@ static int32_t check_signed_affixes(typeof(&mpd_hls_measure_packed_media_utf8) m
             const char *name = mode == 10 && i == count - 2 ? "q" : i % 3 == 1 ? "long" : "a";
             const char *nested = long_path ? directory_path : "";
             const char *token_tail = variable ? "" : "-a";
+            // Vary the leading digit across cycles so no ordinal digit becomes a shared literal.
+            const int32_t ordinal = mode == 11 ? 10000 + (i / 12 % 2) * 80000 + i : i;
             if (relative)
                 sprintf(urls[i], "%s%s%s-%05d.m4s?signature=%s%s&expires=18446744073709551615#video",
-                    i % 2 ? "./" : "", nested, name, i, token, token_tail);
+                    i % 2 ? "./" : "", nested, name, ordinal, token, token_tail);
             else
                 sprintf(urls[i], "https://%s.example.test/%s%s-%05d.m4s?signature=%s%s&expires=18446744073709551615#video",
                     name, nested, i % 2 ? "part" : "full", i, token, token_tail);
@@ -536,6 +538,8 @@ int test_main(int argc, test_path_char **argv)
         assert(mismatch - cycle > (130 - 12) * 4 + 4);
         assert(cycle < late_literal && late_literal < mismatch);
     }
+
+    check_signed_affixes(measure, read, write, visit, true, 11);
 
     uint8_t *playlist = malloc((size_t)rows * 128);
     assert(playlist);
