@@ -694,7 +694,8 @@ static inline bool scan_timeline_repetitions(const uint8_t *row, int32_t bytes, 
 
 enum { timeline_repeat_max_row_bytes = 29, timeline_repeat_max_prefix_bytes = 64 };
 
-static int32_t project_timeline_run(projection *p, const uint8_t *name_prefix, int32_t prefix_bytes)
+static int32_t project_timeline_run(projection *p, const uint8_t *text, int32_t available,
+    const uint8_t *name_prefix, int32_t prefix_bytes)
 {
     if (prefix_bytes > timeline_repeat_max_prefix_bytes)
         return 0;
@@ -702,11 +703,13 @@ static int32_t project_timeline_run(projection *p, const uint8_t *name_prefix, i
     const mpd_dash_source *source = p->source;
     uint8_t *input = p->work->input;
     const int32_t capacity = p->work->input_capacity;
-    int32_t available = available_input(&p->cursor, source, input, capacity, max_row_bytes);
-    if (available < 0)
-        return available;
-    const uint8_t *text = input + (p->cursor.position - p->cursor.buffer_offset);
-    if (available < 10 + prefix_bytes || text[0] != '<' ||
+    if (available < max_row_bytes && available != source->length - p->cursor.position) {
+        available = fill_input(&p->cursor, source, input, capacity, source->length);
+        if (available < 0)
+            return available;
+        text = input;
+    }
+    if (available < 10 + prefix_bytes ||
         (prefix_bytes != 0 && mpd_matching_prefix(text + 1, name_prefix, (size_t)prefix_bytes) != (size_t)prefix_bytes) ||
         !matching_at(text + 1 + prefix_bytes, available - 1 - prefix_bytes, "S d=", 4))
         return 0;
@@ -727,9 +730,19 @@ static int32_t project_timeline_run(projection *p, const uint8_t *name_prefix, i
     const uint8_t *next = text + bytes;
 #if defined(__SSE2__)
     __m128i pattern[4];
-    const bool compare_groups = prefix_bytes == 0 && bytes == timeline_repeat_row_bytes &&
-        available - bytes >= timeline_repeat_group_bytes && mpd_bytes_equal(next, text, timeline_repeat_row_bytes);
+    bool compare_groups = prefix_bytes == 0 && bytes == timeline_repeat_row_bytes &&
+        available - bytes >= timeline_repeat_group_bytes;
     if (compare_groups) {
+        compare_groups = mpd_bytes_equal(next, text, timeline_repeat_row_bytes);
+        // A nonspace mismatch ends the run. Only whitespace needs the scalar skip.
+        if (!compare_groups && !mpd_xml_space(*next)) {
+            p->cursor.position += bytes;
+            return emit_timeline_run(p, text, bytes, 1);
+        }
+    }
+    if (compare_groups) {
+        next += bytes;
+        ++count;
         uint8_t group[timeline_repeat_group_bytes];
         for (size_t i = 0; i < sizeof group; i += timeline_repeat_row_bytes)
             __builtin_memcpy_inline(group + i, text, timeline_repeat_row_bytes);
@@ -818,7 +831,7 @@ int32_t dash_project_stream(const mpd_dash_source *source, mpd_dash_stream_works
             text[1] == (timeline_prefix_bytes ? timeline_prefix[0] : 'S') &&
             (available - timeline_prefix_bytes < timeline_repeat_max_row_bytes ||
                 text[timeline_prefix_bytes + 3] == 'd')) {
-            const int32_t projected = project_timeline_run(&p, timeline_prefix, timeline_prefix_bytes);
+            const int32_t projected = project_timeline_run(&p, text, available, timeline_prefix, timeline_prefix_bytes);
             if (projected < 0)
                 return projected_result(&p, retained, projected);
             if (projected > 0)

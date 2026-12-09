@@ -117,20 +117,43 @@ static int32_t read_declaration(dash_xml_view view, declaration *row)
         if (view.tokens[current].kind != MPD_XML_OPEN || view.names[current].namespace_id != 1)
             continue;
         if (view.names[current].kind != MPD_DASH_TIMELINEENTRY ||
-            (view.tokens[current].flags & (MPD_XML_DASH_TIMELINE_RUN | MPD_XML_DASH_TIMELINE_REPEAT)) ||
-            attribute(view, current, "p", 1) || attribute(view, current, "pE", 2) ||
-            attribute(view, current, "n", 1) || attribute(view, current, "ssp", 3))
+            (view.tokens[current].flags & (MPD_XML_DASH_TIMELINE_RUN | MPD_XML_DASH_TIMELINE_REPEAT)))
             return MPD_DASH_UNSUPPORTED_DECLARATION;
         // The parent timeline handles t and inference. Resolve-to-zero S, and
         // other external S links, would make source positions differ from runs.
+        int32_t d = 0, r = 0, k = 0;
         for (int32_t i = current + 1; i < row->token && view.tokens[i].kind == MPD_XML_ATTRIBUTE; ++i) {
-            if (view.names[i].namespace_id == 4)
+            const mpd_xml_resolved *name = view.names + i;
+            if (name->namespace_id == 4)
                 return MPD_DASH_UNSUPPORTED_DECLARATION;
+            if (name->namespace_id != 0)
+                continue;
+            if (name->local_length != 1) {
+                if (dash_xml_name_is(view, i, "pE", 2) || dash_xml_name_is(view, i, "ssp", 3))
+                    return MPD_DASH_UNSUPPORTED_DECLARATION;
+                continue;
+            }
+            if ((uint32_t)name->local_offset >= (uint32_t)view.text_length)
+                continue;
+            switch (view.text[name->local_offset]) {
+            case 'p':
+            case 'n':
+                return MPD_DASH_UNSUPPORTED_DECLARATION;
+            case 'd':
+                if (!d)
+                    d = i;
+                break;
+            case 'r':
+                if (!r)
+                    r = i;
+                break;
+            case 'k':
+                if (!k)
+                    k = i;
+                break;
+            }
         }
 
-        const int32_t d = attribute(view, current, "d", 1);
-        const int32_t r = attribute(view, current, "r", 1);
-        const int32_t k = attribute(view, current, "k", 1);
         int64_t repeats = 0, parts = 1;
         if (!d || !integer(view, d, &row->duration) || row->duration <= 0 ||
             (r && !integer(view, r, &repeats)) ||
@@ -144,38 +167,37 @@ static int32_t read_declaration(dash_xml_view view, declaration *row)
         row->parts = (uint32_t)parts;
         return 1;
     }
-    return 0;
+    return MPD_DASH_INVALID;
 }
 
-static int32_t next_selected(dash_xml_view view, declaration *row, int64_t *skip)
+static int32_t first_selected(dash_xml_view view, declaration *row, int64_t skip)
 {
     int32_t status;
     while ((status = read_declaration(view, row)) > 0) {
-        if (*skip < row->repeats) {
-            row->repeats -= *skip;
-            *skip = 0;
+        if (skip < row->repeats) {
+            row->repeats -= skip;
             return 1;
         }
-        *skip -= row->repeats;
+        skip -= row->repeats;
     }
-    return status < 0 ? status : MPD_DASH_INVALID;
+    return status;
 }
 
-static int32_t check_budget(dash_xml_view view, declaration row, int64_t skip,
-    int32_t parents, int32_t budget)
+static int32_t check_budget(dash_xml_view view, declaration row, int32_t parents, int32_t budget)
 {
-    while (parents > 0) {
-        int32_t status = next_selected(view, &row, &skip);
-        if (status < 0)
-            return status;
+    for (;;) {
         const int32_t take = row.repeats < parents ? (int32_t)row.repeats : parents;
         const uint64_t parts = (uint64_t)take * row.parts;
         if (parts > (uint32_t)budget)
             return MPD_DASH_ITEM_LIMIT;
         budget -= (int32_t)parts;
         parents -= take;
+        if (parents == 0)
+            return 0;
+        int32_t status = read_declaration(view, &row);
+        if (status < 0)
+            return status;
     }
-    return 0;
 }
 
 static bool parse_boolean(dash_xml_view view, int32_t token, bool *enabled)
@@ -468,7 +490,7 @@ static uint32_t first_part_end(sequence_wide begin, sequence_wide step, uint32_t
     return first;
 }
 
-static int32_t visit_parts(dash_xml_view view, declaration row, int64_t skip, const mpd_dash_recipe_plan *recipe,
+static int32_t visit_parts(dash_xml_view view, declaration row, const mpd_dash_recipe_plan *recipe,
     const mpd_dash_sequence_workspace *workspace, const mpd_dash_render_request *request,
     const sequence_clock *clock, int32_t budget, const mpd_dash_sequence_callbacks *callbacks, void *context,
     mpd_dash_sequence_plan *result)
@@ -477,13 +499,14 @@ static int32_t visit_parts(dash_xml_view view, declaration row, int64_t skip, co
         result->track.segment_count = 0;
         return 0;
     }
+    if (recipe->track.segment_count == 0)
+        return 0;
     int32_t run_index = 0, run_start = 0;
     int32_t selected_parents = 0;
-    int64_t part_duration = 0;
-    row.repeats = 0;
+    int64_t part_duration = row.duration / row.parts;
     for (int32_t parent = 0; parent < recipe->track.segment_count; ++parent) {
         if (!row.repeats) {
-            int32_t status = next_selected(view, &row, &skip);
+            int32_t status = read_declaration(view, &row);
             if (status < 0)
                 return status;
             part_duration = row.duration / row.parts;
@@ -574,7 +597,6 @@ int32_t mpd_dash_visit_sequence_snapshot_track_utf8(const mpd_dash_snapshot *sna
     status = start_declarations(view, track, snapshot->live.reserved, &row, &media, clocked ? templates : NULL);
     if (status < 0)
         return status;
-    const int64_t skip = options->plan.first ? options->plan.first - 1 : 0;
     mpd_dash_render_request request = {0};
     if (recipe.track.segment_count) {
         if (!(recipe.flags & MPD_DASH_RECIPE_TIMELINE) || recipe.run_count <= 0 || recipe.source_length <= 0)
@@ -590,11 +612,6 @@ int32_t mpd_dash_visit_sequence_snapshot_track_utf8(const mpd_dash_snapshot *sna
         if (status < 0)
             return status;
         request.part_count = status;
-        if (!clocked) {
-            status = check_budget(view, row, skip, recipe.track.segment_count, options->max_parts);
-            if (status < 0)
-                return status;
-        }
     } else {
         // The parent plan leaves media unresolved for an empty window.
         const uint8_t *source;
@@ -619,11 +636,24 @@ int32_t mpd_dash_visit_sequence_snapshot_track_utf8(const mpd_dash_snapshot *sna
         if (status < 0)
             return status;
         value.flags = clock.flags;
-        status = visit_parts(view, row, skip, &recipe, workspace, &request, &clock, options->max_parts,
+    }
+    // Both passes begin at the same declaration after skipping the earlier parents.
+    if (value.track.segment_count && (!clocked || !clock.empty)) {
+        const int64_t skip = options->plan.first ? options->plan.first - 1 : 0;
+        status = first_selected(view, &row, skip);
+        if (status < 0)
+            return status;
+    }
+    if (clocked) {
+        status = visit_parts(view, row, &recipe, workspace, &request, &clock, options->max_parts,
             NULL, NULL, &value);
         if (status < 0)
             return status;
         value.parts = 0;
+    } else if (value.track.segment_count) {
+        status = check_budget(view, row, recipe.track.segment_count, options->max_parts);
+        if (status < 0)
+            return status;
     }
     if (callbacks->property) {
         status = visit_properties(view, track.adaptation, 0, callbacks, context, &value.properties);
@@ -634,7 +664,7 @@ int32_t mpd_dash_visit_sequence_snapshot_track_utf8(const mpd_dash_snapshot *sna
             return status;
     }
     if (!status && value.track.segment_count) {
-        status = visit_parts(view, row, skip, &recipe, workspace, &request, clocked ? &clock : NULL,
+        status = visit_parts(view, row, &recipe, workspace, &request, clocked ? &clock : NULL,
             options->max_parts, callbacks, context, &value);
         if (status < 0)
             return status;

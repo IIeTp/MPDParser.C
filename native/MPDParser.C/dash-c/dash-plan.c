@@ -4025,7 +4025,7 @@ static inline int32_t read_compact_values(int32_t count, int64_t first_number, c
 
     int32_t lo = 0, hi = run_count - 1;
     while (lo < hi) {
-        int32_t mid = lo + (hi - lo) / 2;
+        const int32_t mid = lo + (int32_t)((uint32_t)(hi - lo) / 2);
         if (position < runs[mid].end)
             hi = mid;
         else
@@ -4036,13 +4036,16 @@ static inline int32_t read_compact_values(int32_t count, int64_t first_number, c
     mpd_dash_compact_run run = runs[lo];
     if (start < 0 || start > position || run.end <= position || run.end > count)
         return MPD_DASH_INVALID;
-    _BitInt(128) time = (_BitInt(128))(position - start) * run.duration + run.time;
+    const _BitInt(128) time = (_BitInt(128))(position - start) * run.duration + run.time;
+    // Reconstruct the signed low word without converting an out-of-range value to int64_t.
+    const uint64_t bits = (uint64_t)time;
+    const int64_t narrowed = (int64_t)(bits & INT64_MAX) + (bits > INT64_MAX ? INT64_MIN : 0);
     int64_t number;
-    if (time < INT64_MIN || time > INT64_MAX || ckd_add(&number, first_number, position))
+    if (time != narrowed || ckd_add(&number, first_number, position))
         return MPD_DASH_INVALID;
 
     segment->number = number;
-    segment->time = (int64_t)time;
+    segment->time = narrowed;
     segment->duration = run.duration;
     if (run_index)
         *run_index = lo;

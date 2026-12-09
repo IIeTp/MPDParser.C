@@ -94,6 +94,13 @@ bool hls_compact_at(const mpd_hls_compact_rows *rows, int32_t ordinal, const mpd
         (hls_rows_packed(rows) || url_at(rows, ordinal, &row->url));
 }
 
+bool hls_compact_last(const mpd_hls_compact_rows *rows, mpd_hls_live_segment *row)
+{
+    const int32_t ordinal = rows->count - 1;
+    return compact_fields_at(rows->runs + rows->run_count - 1, ordinal, NULL, row) &&
+        (hls_rows_packed(rows) || url_at(rows, ordinal, &row->url));
+}
+
 const mpd_hls_compact_rows *hls_compact_find_rows(const mpd_hls_compact_snapshot *snapshot, bool part,
     int32_t *ordinal, const mpd_hls_compact_span **history)
 {

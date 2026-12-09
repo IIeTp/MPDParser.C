@@ -9,6 +9,8 @@ int32_t hls_compact_append(mpd_hls_compact_rows *rows, const mpd_hls_compact_row
 int32_t hls_compact_run_index(const mpd_hls_compact_rows *rows, int32_t ordinal);
 bool hls_compact_at(const mpd_hls_compact_rows *rows, int32_t ordinal, const mpd_hls_compact_span *span,
     mpd_hls_live_segment *row);
+// The caller passes a nonempty lane created by the current read.
+bool hls_compact_last(const mpd_hls_compact_rows *rows, mpd_hls_live_segment *row);
 
 const mpd_hls_compact_rows *hls_compact_find_rows(const mpd_hls_compact_snapshot *snapshot, bool part,
     int32_t *ordinal, const mpd_hls_compact_span **span);

@@ -1182,14 +1182,24 @@ static void finish_implicit_range(const live_state *state, mpd_hls_live_segment 
 {
     if (ordinal < (part ? state->part_start : 0))
         return;
-    const mpd_hls_compact_span *span;
-    const mpd_hls_compact_rows *rows = hls_compact_find_rows(state->compact, part, &ordinal, &span);
+    const mpd_hls_compact_rows *rows = part ? &state->compact->parts : &state->compact->segments;
     mpd_hls_live_segment previous;
-    if (!rows || !hls_compact_at(rows, ordinal, span, &previous) ||
-        !(previous.flags & MPD_HLS_LIVE_HAS_RANGE) || (part && previous.map != row->map))
+    mpd_hls_live_text prefix;
+    if (rows->count != 0) {
+        // The current read has already appended the immediately preceding row.
+        ordinal = rows->count - 1;
+        if (!hls_compact_last(rows, &previous))
+            return;
+        prefix = current_prefix(state);
+    } else {
+        const mpd_hls_compact_span *span;
+        rows = hls_compact_find_rows(state->compact, part, &ordinal, &span);
+        if (!rows || !hls_compact_at(rows, ordinal, span, &previous))
+            return;
+        prefix = rows->prefix;
+    }
+    if (!(previous.flags & MPD_HLS_LIVE_HAS_RANGE) || (part && previous.map != row->map))
         return;
-    // Keep the source row and physical ordinal when the predecessor is packed.
-    const mpd_hls_live_text prefix = span ? rows->prefix : current_prefix(state);
     if (!previous_url_matches(state, rows, ordinal, &previous, prefix, row->url))
         return;
     int64_t end;

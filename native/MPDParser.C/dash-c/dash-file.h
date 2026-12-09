@@ -41,12 +41,14 @@ int32_t dash_stream_noted_list_row(dash_stream_cursor *cursor, const mpd_dash_so
     uint8_t *input, int32_t input_capacity, int32_t run_end, const uint8_t *record,
     mpd_xml_token *media, mpd_xml_token *range, int32_t *literal_prefix);
 
-int32_t dash_scan_stream_list_row(const uint8_t *source, int32_t end, int32_t position,
-    mpd_xml_token *media, mpd_xml_token *range, dash_projected_row_prefix *scanned);
 int32_t dash_scan_buffered_list_row(const uint8_t *source, int32_t end, int32_t position,
     const uint8_t *expected_prefix, int32_t prefix_bytes, mpd_xml_token *media, mpd_xml_token *range);
 int32_t dash_buffered_list_prefix(const uint8_t *source, int32_t end, int32_t position);
 
+// The stream reader checked '<', the namespace prefix and 'S', with at least
+// 11 + prefix bytes available. Refill retains the checked bytes.
+int32_t dash_scan_stream_list_row(const uint8_t *source, int32_t end, int32_t position,
+    mpd_xml_token *media, mpd_xml_token *range, dash_projected_row_prefix *scanned);
 int32_t dash_scan_projected_list_row(const uint8_t *source, int32_t end, int32_t position,
     mpd_xml_token *media, mpd_xml_token *range, dash_projected_row_prefix *prefix);
 

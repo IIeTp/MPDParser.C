@@ -610,13 +610,15 @@ static inline int32_t sparse_list_value_end(const uint8_t *source, int32_t end, 
 [[clang::always_inline]]
 static inline int32_t scan_list_row(const uint8_t *source, int32_t end, int32_t position,
     mpd_xml_token *media, mpd_xml_token *range, int32_t name_prefix, int32_t maximum,
-    dash_projected_row_prefix *prefix, bool validate)
+    dash_projected_row_prefix *prefix, bool validate, bool opener_checked)
 {
     if (!source || !media || !range || media == range || position < 0 || end < position)
         return 0;
     media->kind = range->kind = 0;
     int32_t cursor;
-    if (name_prefix == 0 && end - position > 18 && markup_at(source, end, position, "<SegmentURL media=", 18) &&
+    if (name_prefix == 0 && end - position > 18 &&
+        (opener_checked ? mpd_bytes_equal_short(source + position + 2, (const uint8_t *)"egmentURL media=", 16) :
+            markup_at(source, end, position, "<SegmentURL media=", 18)) &&
         (source[position + 18] == '"' || source[position + 18] == '\'')) {
         const int32_t value = position + 19;
         const int32_t close = sparse_list_value_end(source, end, value, source[value - 1],
@@ -640,8 +642,9 @@ static inline int32_t scan_list_row(const uint8_t *source, int32_t end, int32_t 
                 return cursor + 2;
         }
     } else {
-        if (end - position <= name_prefix || source[position] != '<' ||
-            !markup_at(source, end, position + 1 + name_prefix, "SegmentURL", 10))
+        if (opener_checked ? !mpd_bytes_equal_short(source + position + 2 + name_prefix, (const uint8_t *)"egmentURL", 9) :
+            (end - position <= name_prefix || source[position] != '<' ||
+             !markup_at(source, end, position + 1 + name_prefix, "SegmentURL", 10)))
             return 0;
         cursor = position + 11 + name_prefix;
     }
@@ -689,7 +692,7 @@ static inline int32_t scan_list_row(const uint8_t *source, int32_t end, int32_t 
 int32_t mpd_dash_sparse_list_row_utf8(const uint8_t *source, int32_t end, int32_t position,
     mpd_xml_token *media, mpd_xml_token *range)
 {
-    return scan_list_row(source, end, position, media, range, 0, MPD_XML_DASH_LIST_VALUE_MAX, NULL, false);
+    return scan_list_row(source, end, position, media, range, 0, MPD_XML_DASH_LIST_VALUE_MAX, NULL, false, false);
 }
 
 int32_t dash_buffered_list_prefix(const uint8_t *source, int32_t end, int32_t position)
@@ -710,31 +713,31 @@ int32_t dash_scan_buffered_list_row(const uint8_t *source, int32_t end, int32_t 
         return 0;
     if (prefix_bytes > 0 && prefix_bytes <= end - position - 11 &&
         mpd_matching_prefix(source + position + 1, expected_prefix, (size_t)prefix_bytes) == (size_t)prefix_bytes) {
-        const int32_t after = scan_list_row(source, end, position, media, range, prefix_bytes, INT32_MAX, NULL, false);
+        const int32_t after = scan_list_row(source, end, position, media, range, prefix_bytes, INT32_MAX, NULL, false, false);
         if (after > position)
             return after;
     }
     int32_t prefix = dash_buffered_list_prefix(source, end, position);
-    return prefix >= 0 ? scan_list_row(source, end, position, media, range, prefix, INT32_MAX, NULL, false) : 0;
+    return prefix >= 0 ? scan_list_row(source, end, position, media, range, prefix, INT32_MAX, NULL, false, false) : 0;
 }
 
 int32_t dash_scan_stream_list_row(const uint8_t *source, int32_t end, int32_t position,
     mpd_xml_token *media, mpd_xml_token *range, dash_projected_row_prefix *scanned)
 {
-    return scan_list_row(source, end, position, media, range, 0, INT32_MAX, scanned, false);
+    return scan_list_row(source, end, position, media, range, 0, INT32_MAX, scanned, false, true);
 }
 
 int32_t dash_scan_projected_list_row(const uint8_t *source, int32_t end, int32_t position,
     mpd_xml_token *media, mpd_xml_token *range, dash_projected_row_prefix *prefix)
 {
-    return scan_list_row(source, end, position, media, range, 0, INT32_MAX, prefix, true);
+    return scan_list_row(source, end, position, media, range, 0, INT32_MAX, prefix, true, true);
 }
 
 int32_t dash_scan_prefixed_stream_list_row(const uint8_t *source, int32_t end, int32_t position,
     int32_t name_prefix, mpd_xml_token *media, mpd_xml_token *range,
     dash_projected_row_prefix *scanned, bool validate)
 {
-    return scan_list_row(source, end, position, media, range, name_prefix, INT32_MAX, scanned, validate);
+    return scan_list_row(source, end, position, media, range, name_prefix, INT32_MAX, scanned, validate, true);
 }
 
 static bool sparse_attribute_valid(const uint8_t *source, const mpd_xml_token *attribute)
@@ -759,7 +762,7 @@ static int32_t scan_sparse_list_run(const uint8_t *source, int32_t length, int32
             mpd_matching_prefix(source + position + 1, source + prefix_offset, (size_t)prefix_bytes) !=
                 (size_t)prefix_bytes))
             break;
-        int32_t end = scan_list_row(source, length, position, &media, &range, prefix_bytes, maximum, NULL, false);
+        int32_t end = scan_list_row(source, length, position, &media, &range, prefix_bytes, maximum, NULL, false, false);
         // Keep the entire first unsupported row in the ordinary lexer and
         // name resolver. Their malformed-document error ordering still applies.
         if (end == 0 || !sparse_attribute_valid(source, &media) || !sparse_attribute_valid(source, &range))

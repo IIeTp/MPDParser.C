@@ -26,8 +26,8 @@ int main(void)
         "<MPD mediaPresentationDuration='PT10S'><Period><AdaptationSet><SegmentList>"
         "<SegmentURL media='projected.m4s'/><SegmentURL%2100smedia='ordinary-a.m4s'/>"
         "<SegmentURL%2100smedia='ordinary-b.m4s'/></SegmentList><Representation id='list'/>"
-        "</AdaptationSet><AdaptationSet><SegmentTemplate media='timeline-$Time$.m4s'><SegmentTimeline>"
-        "<S t='1' d='2'/><S d='3'/><S d='4'/></SegmentTimeline></SegmentTemplate>"
+        "</AdaptationSet><AdaptationSet><SegmentTemplate media='timeline-$Time$.m4s' timescale='1000'><SegmentTimeline>"
+        "<S t='1' d='1000'/><S d='1001'/><S d='1001'/> <S d='1001'/><S d='1002'/></SegmentTimeline></SegmentTemplate>"
         "<Representation id='timeline'/></AdaptationSet></Period></MPD>", "", "");
     if (input_length <= 0 || (size_t)input_length >= sizeof input)
         return 1;
@@ -61,27 +61,30 @@ int main(void)
         .max_references = 16, .max_declarations = 16
     };
     mpd_dash_template_part parts[16];
-    mpd_dash_timeline_run runs[3];
-    mpd_dash_plan_segment rows[3];
+    mpd_dash_timeline_run runs[5];
+    mpd_dash_plan_segment rows[5];
     uint32_t hash[8];
     const mpd_dash_list_plan_workspace list = {.hash = hash, .hash_capacity = 8};
     const mpd_dash_plan_workspace work = {
-        .segments = rows, .segment_capacity = 3, .urls = urls, .url_capacity = sizeof urls,
+        .segments = rows, .segment_capacity = 5, .urls = urls, .url_capacity = sizeof urls,
         .scratch = scratch, .scratch_capacity = sizeof scratch, .parts = parts, .part_capacity = 16,
-        .runs = runs, .run_capacity = 3
+        .runs = runs, .run_capacity = 5
     };
-    const char *expected[][3] = {
+    const char *expected[][5] = {
         {"https://example.test/projected.m4s", "https://example.test/ordinary-a.m4s", "https://example.test/ordinary-b.m4s"},
-        {"https://example.test/timeline-1.m4s", "https://example.test/timeline-3.m4s", "https://example.test/timeline-6.m4s"}
+        {"https://example.test/timeline-1.m4s", "https://example.test/timeline-1001.m4s",
+            "https://example.test/timeline-2002.m4s", "https://example.test/timeline-3003.m4s",
+            "https://example.test/timeline-4004.m4s"}
     };
     for (int32_t ordinal = 0; ordinal < 2; ++ordinal) {
+        const int32_t count = ordinal == 0 ? 3 : 5;
         mpd_dash_track_plan plan;
         status = mpd_dash_plan_source_track_utf8(&snapshot, ordinal, &options, &work, &list, chunk, sizeof chunk, &plan);
-        if (status != 0 || plan.segment_count != 3) {
+        if (status != 0 || plan.segment_count != count) {
             fprintf(stderr, "Mixed source track %d failed (%d)\n", ordinal, status);
             return 1;
         }
-        for (int32_t i = 0; i < 3; ++i) {
+        for (int32_t i = 0; i < count; ++i) {
             const size_t length = strlen(expected[ordinal][i]);
             if ((size_t)rows[i].resource.length != length ||
                 memcmp(urls + rows[i].resource.offset, expected[ordinal][i], length) != 0)
