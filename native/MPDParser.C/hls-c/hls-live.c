@@ -2006,7 +2006,9 @@ static int32_t read_events(live_state *state, const uint8_t *source, const hls_m
             state->duration_valid = read_extinf(value, &state->duration, decimal);
             break;
         case MPD_HLS_EVENT_BYTERANGE: {
-            const mpd_hls_live_text range = state->transient_line && value.length == 0 ? (mpd_hls_live_text){0} : value;
+            mpd_hls_live_text range = value;
+            if (state->transient_line && value.length == 0)
+                range = (mpd_hls_live_text){0};
             state->pending_range_result = read_range(&state->pending_range, range);
             break;
         }
