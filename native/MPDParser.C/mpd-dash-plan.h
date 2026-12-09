@@ -37,7 +37,8 @@ typedef struct {
     int32_t part_capacity;
     // A null source_runs streams an unclocked timeline or a live timeline with
     // clock metadata into runs and only needs space for intersecting runs.
-    // An explicit source_runs needs space for every declaration.
+    // An explicit source_runs needs space for every declaration. Direct plans
+    // may use the same array for both pointers when raw rows can be overwritten.
     mpd_dash_timeline_run *source_runs, *runs;
     int32_t run_capacity; // Number of entries in each supplied timeline array.
 } mpd_dash_plan_workspace;

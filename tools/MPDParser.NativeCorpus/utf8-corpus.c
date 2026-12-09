@@ -772,6 +772,8 @@ static bool check_dash_ready(const char *path, const mpd_dash_snapshot *snapshot
     work.scratch = array_malloc((size_t)work.scratch_capacity, 1);
     work.parts = array_malloc((size_t)work.part_capacity, sizeof(*work.parts));
     work.runs = array_malloc((size_t)run_capacity, sizeof(*work.runs));
+    // The full reference planner can normalize raw timeline rows in place.
+    work.source_runs = work.runs;
     const mpd_dash_list_plan_workspace list = {
         .references = array_malloc((size_t)references, sizeof(mpd_dash_list_row)), .reference_capacity = references,
         .hash = array_malloc((size_t)hash, sizeof(uint32_t)), .hash_capacity = hash
@@ -780,8 +782,6 @@ static bool check_dash_ready(const char *path, const mpd_dash_snapshot *snapshot
     bool ok = true;
     for (int32_t track = 0; track < document->track_count && ok; ++track) {
         corpus_heap.phase = "dash-plan";
-        if (!work.source_runs)
-            work.source_runs = array_malloc((size_t)run_capacity, sizeof(*work.source_runs));
         mpd_dash_track_plan plan;
         dash_recipe_check recipe = {0};
         bool prepared = false, tried_recipe = false;
@@ -849,10 +849,6 @@ static bool check_dash_ready(const char *path, const mpd_dash_snapshot *snapshot
 
         const bool compare_single = ok && plan.kind == MPD_DASH_ADDRESS_TEMPLATE &&
             (strstr(path, "timeline-32768.mpd") || strstr(path, "dynamic-timeline.mpd") || sliced_timeline);
-        if (compare_single) {
-            release_corpus_heap(work.source_runs);
-            work.source_runs = NULL;
-        }
 
         if (ok && sliced_timeline) {
             static const int64_t times[] = {5, 6, 7, 8, 10, 12, 14};
@@ -914,7 +910,6 @@ static bool check_dash_ready(const char *path, const mpd_dash_snapshot *snapshot
     release_corpus_heap(work.urls);
     release_corpus_heap(work.scratch);
     release_corpus_heap(work.parts);
-    release_corpus_heap(work.source_runs);
     release_corpus_heap(work.runs);
     release_corpus_heap(list.references);
     release_corpus_heap(list.hash);
@@ -1096,10 +1091,18 @@ static bool check_native_dash_file(const char *path, FILE *file, int32_t length,
                 check_dash_ready(path, &snapshot.snapshot, &ready, segments, urls);
             if (ok && compare_stream) {
                 corpus_heap.phase = "dash-stream-comparison";
-                uint8_t *original = array_malloc((size_t)length, 1);
-                ok = read_dash_at(&input, 0, original, length) == length &&
-                    check_stream_timeline(path, original, length, &parse, *projected, *segments, *urls);
-                release_corpus_heap(original);
+                // Buffered planning leaves the complete original input intact.
+                const uint8_t *original = storage.buffered && !snapshot.source.read_at &&
+                    storage.buffered_length == length && storage.stream.input_capacity >= length ?
+                    storage.stream.input : NULL;
+                uint8_t *copy = NULL;
+                if (!original) {
+                    copy = array_malloc((size_t)length, 1);
+                    original = copy;
+                    ok = read_dash_at(&input, 0, copy, length) == length;
+                }
+                ok = ok && check_stream_timeline(path, original, length, &parse, *projected, *segments, *urls);
+                release_corpus_heap(copy);
             }
         }
         release_corpus_heap(parse.tokens);
