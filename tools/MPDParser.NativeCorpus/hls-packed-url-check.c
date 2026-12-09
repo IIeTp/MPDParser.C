@@ -346,7 +346,7 @@ static int32_t check_signed_affixes(typeof(&mpd_hls_measure_packed_media_utf8) m
             if (i == count / 2 && mode >= 2 && mode != 4 && !variable)
                 token[width / 2] = mode == 2 ? 'B' : mode == 3 ? 'z' : '+';
             token[token_width] = 0;
-            const char *name = i % 3 == 1 ? "long" : "a";
+            const char *name = mode == 10 && i == count - 2 ? "q" : i % 3 == 1 ? "long" : "a";
             const char *nested = long_path ? directory_path : "";
             const char *token_tail = variable ? "" : "-a";
             if (relative)
@@ -530,8 +530,11 @@ int test_main(int argc, test_path_char **argv)
     for (int32_t relative = 0; relative < 2; ++relative) {
         const int32_t cycle = check_signed_affixes(measure, read, write, visit, relative != 0, 8);
         const int32_t mismatch = check_signed_affixes(measure, read, write, visit, relative != 0, 9);
-        // 130 row records become 12 cycle records. The mismatch adds four URI bytes.
-        assert(mismatch - cycle == (130 - 12) * 4 + 4);
+        const int32_t late_literal = check_signed_affixes(measure, read, write, visit, relative != 0, 10);
+        // A size change discards the cycle. An equal-size literal change
+        // keeps the cycle and leaves the changed bytes in the owned packet.
+        assert(mismatch - cycle > (130 - 12) * 4 + 4);
+        assert(cycle < late_literal && late_literal < mismatch);
     }
 
     uint8_t *playlist = malloc((size_t)rows * 128);

@@ -13,7 +13,7 @@ enum {
 };
 enum {
     hls_packed_hex_lower = 1, hls_packed_token_raw_tail = 2, hls_packed_base64url = 4,
-    hls_packed_variable_token = 8, hls_packed_periodic_head = 16
+    hls_packed_variable_token = 8, hls_packed_periodic_head = 16, hls_packed_split_left_literals = 32
 };
 enum { hls_packed_end8 = -1, hls_packed_end16 = -2, hls_packed_end32 = -4, hls_packed_block_rows = 32 };
 enum { hls_owned_url_marker = -1, hls_packed_affix_bytes = 1280 };
@@ -25,6 +25,12 @@ enum {
     hls_packed_split_end_mask = (1 << 24) - 1, hls_packed_split_cycle_limit = 16,
     hls_packed_split_cycle_rejected = UINT8_MAX,
     hls_packed_split_cycle_last = hls_packed_end32 - hls_packed_split_cycle_limit
+};
+enum {
+    hls_packed_split_left_slots = 4,
+    hls_packed_split_left_sample = 48,
+    hls_packed_split_left_table = hls_packed_split_left_slots + 1,
+    hls_packed_split_left_mask = (1 << 6) - 1
 };
 
 typedef struct {
@@ -52,13 +58,16 @@ typedef struct {
     uint16_t prefix_sizes[hls_packed_prefix_slots], prefix_remainder;
     unsigned prefix_periods;
     int32_t variable_first, variable_leftmost, variable_prefix;
+    uint16_t variable_left_starts[hls_packed_split_left_slots];
+    uint8_t variable_left_sizes[hls_packed_split_left_slots], variable_left_count;
     uint8_t variable_cycle, variable_phase;
     bool variable_seen;
     bool fixed, disabled, numeric_valid, token_raw, base64url, allow_wide, saw_wide;
 } hls_packed_probe;
 
-static_assert(mpd_url_numeric_bytes + hls_packed_split_cycle_limit * sizeof(uint32_t) <=
-    hls_packed_affix_bytes, "Split cycles use the short-URL probe's spare bytes");
+static_assert(mpd_url_numeric_bytes + hls_packed_split_cycle_limit * sizeof(uint32_t) +
+    hls_packed_split_left_slots * hls_packed_split_left_sample <= hls_packed_affix_bytes,
+    "Split cycles and prefixes use the short-URL probe's spare bytes");
 static_assert(sizeof(hls_packed_header) == 36, "Packed URL record header");
 static_assert(mpd_url_numeric_bytes + (hls_packed_prefix_slots - 1) * hls_packed_prefix_bytes <=
     hls_packed_affix_bytes, "Periodic prefixes use the short-URL probe's spare bytes");
@@ -228,8 +237,55 @@ static inline uint32_t hls_packed_make_split_shape(int32_t size, int32_t start)
     return (uint32_t)size << 16 | (uint32_t)start;
 }
 
+static inline size_t hls_packed_left_sample_offset(int32_t slot)
+{
+    return mpd_url_numeric_bytes + hls_packed_split_cycle_limit * sizeof(uint32_t) +
+        (size_t)slot * hls_packed_split_left_sample;
+}
+
+static inline int32_t hls_packed_left_slot(const hls_packed_probe *probe, int32_t start)
+{
+    for (int32_t i = 0; i < probe->variable_left_count; ++i) {
+        if (probe->variable_left_starts[i] == start)
+            return i;
+    }
+    return probe->variable_left_count;
+}
+
+// Equal normalized split positions identify candidate left literals. Their
+// common bytes are verified per slot, including rows before widths differed.
+static inline void hls_packed_observe_left_literal(hls_packed_probe *probe, const uint8_t *url,
+    int32_t omitted, int32_t start)
+{
+    if (probe->variable_left_count > hls_packed_split_left_slots)
+        return;
+    const int32_t slot = hls_packed_left_slot(probe, start);
+    if (slot == probe->variable_left_count) {
+        if (slot < hls_packed_split_left_slots) {
+            uint8_t *sample = probe->first + hls_packed_left_sample_offset(slot);
+            const int32_t size = start < hls_packed_split_left_sample ? start : hls_packed_split_left_sample;
+            const int32_t common = omitted < size ? omitted : size;
+            __builtin_memcpy(sample, probe->first, (size_t)common);
+            if (size > omitted)
+                __builtin_memcpy(sample + omitted, url, (size_t)(size - omitted));
+            probe->variable_left_starts[slot] = (uint16_t)start;
+            probe->variable_left_sizes[slot] = (uint8_t)size;
+        }
+        ++probe->variable_left_count;
+        return;
+    }
+    const int32_t size = probe->variable_left_sizes[slot];
+    const int32_t shared = probe->head;
+    if (size > shared) {
+        const uint8_t *sample = probe->first + hls_packed_left_sample_offset(slot);
+        probe->variable_left_sizes[slot] = (uint8_t)(shared +
+            mpd_matching_prefix(sample + shared, url + shared - omitted, (size_t)(size - shared)));
+    }
+}
+
 // The first repeated shape proposes a period. Each later row must agree.
-static inline void hls_packed_observe_split_shape(hls_packed_probe *probe, int32_t size, int32_t start)
+static inline void hls_packed_observe_split_shape(hls_packed_probe *probe, const uint8_t *url,
+    int32_t omitted, int32_t size, int32_t start)
 {
     const int32_t row = probe->count - 1;
     const uint32_t shape = hls_packed_make_split_shape(size, start);
@@ -250,6 +306,8 @@ static inline void hls_packed_observe_split_shape(hls_packed_probe *probe, int32
     } else {
         probe->variable_cycle = hls_packed_split_cycle_rejected;
     }
+    if (probe->variable_cycle != hls_packed_split_cycle_rejected)
+        hls_packed_observe_left_literal(probe, url, omitted, start);
 }
 
 __attribute__((noinline))
@@ -272,6 +330,7 @@ static void hls_packed_start_recipe(hls_packed_probe *probe)
         (token_end == size || first[token_end] == '&' || first[token_end] == '#')) {
         probe->variable_first = offset;
         hls_packed_learn_split_shape(probe, 0, hls_packed_make_split_shape(size, offset));
+        hls_packed_observe_left_literal(probe, first, 0, offset);
     }
     probe->token_raw = width + probe->token_suffix <= probe->first_raw_suffix;
     uint8_t without_token[mpd_url_numeric_bytes];
@@ -379,7 +438,18 @@ static inline int32_t hls_packed_variable_begin(const uint8_t *url, int32_t begi
 [[gnu::noinline]] static void hls_packed_observe_variable(hls_packed_probe *probe, const uint8_t *url,
     int32_t end, int32_t omitted_head)
 {
-    const int32_t start = hls_packed_variable_begin(url, 0, end);
+    const int32_t size = omitted_head + end + probe->token_width + probe->token_suffix;
+    int32_t start = 0;
+    if (probe->variable_cycle > 0 && probe->variable_cycle <= hls_packed_split_cycle_limit) {
+        const uint32_t expected = hls_packed_split_shape(probe, probe->variable_phase);
+        const int32_t offset = (int32_t)(uint16_t)expected - omitted_head;
+        // The intermediate bytes are retained verbatim. With the proven
+        // geometry the same '=' suffices, even if another appears later.
+        if (size == (int32_t)(expected >> 16) && offset > 0 && offset <= end && url[offset - 1] == '=')
+            start = offset;
+    }
+    if (!start)
+        start = hls_packed_variable_begin(url, 0, end);
     if (start <= 0) {
         probe->variable_first = 0;
         return;
@@ -394,7 +464,7 @@ static inline int32_t hls_packed_variable_begin(const uint8_t *url, int32_t begi
             probe->variable_leftmost = 0;
     }
     const int32_t offset = omitted_head + start;
-    hls_packed_observe_split_shape(probe, omitted_head + end + probe->token_width + probe->token_suffix, offset);
+    hls_packed_observe_split_shape(probe, url, omitted_head, size, offset);
     if (offset < probe->variable_leftmost)
         probe->variable_leftmost = offset;
     const int32_t limit = probe->variable_prefix < start ? probe->variable_prefix : start;
@@ -505,7 +575,7 @@ static inline int32_t hls_packed_observe(hls_packed_probe *probe, uint8_t *resol
                 else
                     hls_packed_observe_variable(probe, url, offset, omitted_head);
             } else if (probe->count <= hls_packed_split_cycle_limit + 1) {
-                hls_packed_observe_split_shape(probe, size, offset + omitted_head);
+                hls_packed_observe_split_shape(probe, url, omitted_head, size, offset + omitted_head);
             }
         }
         if (probe->token_prefix) {
@@ -560,20 +630,30 @@ static inline int32_t hls_packed_header_size(const hls_packed_header *header)
         const bool variable = (header->token_flags & hls_packed_variable_token) != 0;
         const int32_t maximum = header->affix_token_bytes ? mpd_url_numeric_bytes : hls_packed_affix_bytes;
         if (variable) {
-            if (header->token_flags != (hls_packed_variable_token | hls_packed_base64url) ||
+            if ((header->token_flags & ~hls_packed_split_left_literals) !=
+                (hls_packed_variable_token | hls_packed_base64url) ||
                 !header->affix_token_bytes || header->affix_token_prefix <= 1 ||
                 header->token_suffix != header->tail || header->unit > hls_packed_end32 ||
                 header->unit < hls_packed_split_cycle_last)
                 return -1;
             prefixes = hls_packed_split_period(header->unit) * (int32_t)sizeof(uint32_t);
+            if (header->token_flags & hls_packed_split_left_literals) {
+                if (!prefixes || header->head > hls_packed_split_left_sample ||
+                    header->periodic_prefix <= hls_packed_split_left_table ||
+                    header->periodic_prefix > hls_packed_split_left_table +
+                        hls_packed_split_left_slots * hls_packed_split_left_sample)
+                    return -1;
+                prefixes += header->periodic_prefix;
+            }
         }
-        if (header->head > maximum || header->tail > maximum - header->head ||
+        if ((!variable && (header->token_flags & hls_packed_split_left_literals)) ||
+            header->head > maximum || header->tail > maximum - header->head ||
             header->affix_token_prefix > maximum - header->head - header->tail ||
             (header->affix_token_bytes == 0 && header->affix_token_prefix != 0) ||
             header->unit > mpd_url_numeric_bytes ||
             header->unit > maximum - header->head - header->tail - header->affix_token_prefix ||
             (header->token_flags & ~(hls_packed_hex_lower | hls_packed_base64url |
-                hls_packed_variable_token | hls_packed_periodic_head)) ||
+                hls_packed_variable_token | hls_packed_periodic_head | hls_packed_split_left_literals)) ||
             (header->affix_token_bytes != 0 && (!hls_packed_valid_token(header->affix_token_bytes, header->token_flags) ||
                 header->token_suffix < header->tail || header->token_suffix > mpd_url_numeric_bytes)) ||
             (header->unit < hls_packed_end16 && header->unit != hls_packed_end32 && !variable) ||
@@ -747,6 +827,44 @@ static bool hls_packed_fit_split_cycle(const hls_packed_probe *probe, int32_t pe
     return body == (int64_t)cycle_bytes * (probe->count / period) + ending_bytes;
 }
 
+static inline int32_t hls_packed_left_literal_size(const hls_packed_probe *probe,
+    int32_t slot, const hls_packed_header *header)
+{
+    const int32_t start = probe->variable_left_starts[slot];
+    const int32_t inner = start - header->affix_token_prefix;
+    const int32_t found = probe->variable_left_sizes[slot];
+    const int32_t end = inner < found ? inner : found;
+    return end > header->head ? end - header->head : 0;
+}
+
+static void hls_packed_choose_split_left(const hls_packed_probe *probe,
+    int32_t period, hls_packed_header *header)
+{
+    const int32_t buckets = probe->variable_left_count;
+    if (buckets == 0 || buckets > hls_packed_split_left_slots || header->head > hls_packed_split_left_sample)
+        return;
+    const int32_t inner = header->head + header->affix_token_prefix;
+    int32_t extra = hls_packed_split_left_table;
+    for (int32_t i = 0; i < buckets; ++i)
+        extra += header->head + hls_packed_left_literal_size(probe, i, header);
+    int64_t savings = 0;
+    for (int32_t phase = 0; phase < period; ++phase) {
+        const int32_t start = hls_packed_split_shape_start(hls_packed_split_shape(probe, phase));
+        const int32_t slot = hls_packed_left_slot(probe, start);
+        if (slot == buckets)
+            return;
+        const int32_t literal = hls_packed_left_literal_size(probe, slot, header);
+        if ((unsigned)(start - inner - literal) > hls_packed_split_left_mask)
+            return;
+        savings += (int64_t)literal * (header->count / period + (phase < header->count % period));
+    }
+    if (savings - extra < 64 || savings >= header->body)
+        return;
+    header->body -= (int32_t)savings;
+    header->periodic_prefix = (uint16_t)extra;
+    header->token_flags |= hls_packed_split_left_literals;
+}
+
 [[gnu::noinline]] static void hls_packed_choose_variable(const hls_packed_probe *probe,
     hls_packed_header *best, int64_t *best_size)
 {
@@ -777,6 +895,7 @@ static bool hls_packed_fit_split_cycle(const hls_packed_probe *probe, int32_t pe
         head + tail + prefix + probe->token_width - token_bytes, token_bytes, core)) {
         variable.unit -= period;
         variable.body = (int32_t)core;
+        hls_packed_choose_split_left(probe, period, &variable);
     }
     const int32_t bytes = hls_packed_min_size(&variable);
     if (bytes >= 0 && bytes < *best_size) {
@@ -847,17 +966,39 @@ static inline bool hls_packed_finish_probe(hls_packed_probe *probe, mpd_hls_pack
         const int32_t cycle = hls_packed_split_period(best.unit);
         if (cycle) {
             uint8_t *table = layout + best.head + best.tail + best.affix_token_prefix;
+            const bool left = (best.token_flags & hls_packed_split_left_literals) != 0;
+            if (left) {
+                uint8_t *literals = table + hls_packed_split_left_table;
+                int32_t used = 0;
+                for (int32_t i = 0; i < hls_packed_split_left_slots; ++i) {
+                    table[i] = (uint8_t)used;
+                    if (i < probe->variable_left_count) {
+                        const int32_t size = best.head + hls_packed_left_literal_size(probe, i, &best);
+                        __builtin_memcpy(literals + used, probe->first + hls_packed_left_sample_offset(i), (size_t)size);
+                        used += size;
+                    }
+                }
+                table[hls_packed_split_left_slots] = (uint8_t)used;
+                table += best.periodic_prefix;
+            }
             const int32_t width = hls_packed_token_width(best.affix_token_bytes, best.token_flags);
             const int32_t prefix = best.head + best.affix_token_prefix;
             const int32_t removed = prefix + best.tail + width - best.affix_token_bytes;
             int32_t end = 0;
             for (int32_t phase = 0; phase < cycle; ++phase) {
                 const uint32_t shape = hls_packed_split_shape(probe, phase);
-                const int32_t length = hls_packed_split_shape_size(shape) - removed;
-                const int32_t left = hls_packed_split_shape_start(shape) - prefix;
+                const int32_t start = hls_packed_split_shape_start(shape);
+                int32_t length = hls_packed_split_shape_size(shape) - removed;
+                int32_t position = start - prefix;
+                if (left) {
+                    const int32_t slot = hls_packed_left_slot(probe, start);
+                    const int32_t literal = hls_packed_left_literal_size(probe, slot, &best);
+                    length -= literal;
+                    position = (position - literal) | slot << 6;
+                }
                 end += length;
                 // Cumulative end for point reads, length and split for visits.
-                const uint32_t record = (uint32_t)end | (uint32_t)length << 16 | (uint32_t)left << 24;
+                const uint32_t record = (uint32_t)end | (uint32_t)length << 16 | (uint32_t)position << 24;
                 __builtin_memcpy(table + (size_t)phase * sizeof record, &record, sizeof record);
             }
         } else if (best.token_flags & hls_packed_periodic_head) {
@@ -1030,6 +1171,20 @@ static inline int32_t hls_packed_affix_head(const hls_packed_header *header, con
     return prefix;
 }
 
+static inline int32_t hls_packed_split_left_literal(const hls_packed_header *header,
+    const uint8_t *layout, int32_t *left, const uint8_t **literal)
+{
+    const int32_t slot = *left >> 6;
+    const uint8_t *table = layout + header->head + header->tail + header->affix_token_prefix;
+    const int32_t start = table[slot], end = table[slot + 1];
+    if ((unsigned)(end - start - header->head) > (unsigned)(hls_packed_split_left_sample - header->head) ||
+        end > header->periodic_prefix - hls_packed_split_left_table)
+        return -1;
+    *left &= hls_packed_split_left_mask;
+    *literal = table + hls_packed_split_left_table + start;
+    return end - start;
+}
+
 [[gnu::noinline]] static int32_t hls_packed_store_variable(hls_packed_view *view, int32_t index,
     const uint8_t *url, int32_t size, int32_t head)
 {
@@ -1041,22 +1196,31 @@ static inline int32_t hls_packed_affix_head(const hls_packed_header *header, con
     const int32_t literal = header.affix_token_prefix;
     if (fixed < head + literal)
         return MPD_HLS_INVALID;
-    const int32_t core = fixed - head - literal;
-    const int32_t stored = core + packed;
-    const int32_t start = view->end;
-    if (stored > header.body - view->index_bytes - start || stored > hls_packed_split_end_mask - start)
-        return MPD_HLS_INVALID;
     const int32_t period = hls_packed_split_period(header.unit);
-    int32_t left;
+    int32_t left, expected = 0;
     if (period) {
         const uint32_t record = hls_packed_cycle_record(view->body, period, view->anchor);
-        if (hls_packed_split_cycle_length(record) != stored)
-            return MPD_HLS_INVALID;
         left = hls_packed_split_left(record);
+        if (header.token_flags & hls_packed_split_left_literals) {
+            const uint8_t *prefix;
+            const int32_t total = hls_packed_split_left_literal(&header, view->layout, &left, &prefix);
+            const int32_t bytes = total - header.head;
+            if (bytes < 0 || bytes > fixed - head - literal ||
+                !hls_equal_bytes(url + head, prefix + header.head, bytes))
+                return MPD_HLS_INVALID;
+            head += bytes;
+        }
+        expected = hls_packed_split_cycle_length(record);
         view->anchor = hls_packed_next_split_phase(view->anchor, period);
     } else {
         left = hls_packed_variable_begin(url, head, fixed) - literal - head;
     }
+    const int32_t core = fixed - head - literal;
+    const int32_t stored = core + packed;
+    const int32_t start = view->end;
+    if ((period && stored != expected) || stored > header.body - view->index_bytes - start ||
+        stored > hls_packed_split_end_mask - start)
+        return MPD_HLS_INVALID;
     const int32_t split = head + left;
     if ((uint32_t)left > UINT8_MAX || left > core ||
         !hls_equal_bytes(url + split, view->layout + header.head + header.tail, literal))
@@ -1211,6 +1375,24 @@ static inline void hls_packed_read_fields_init(const hls_packed_header *header, 
     return size + digits;
 }
 
+static inline void hls_packed_copy_split_prefix(uint8_t *output, const uint8_t *prefix, int32_t size)
+{
+    if (size >= 16 && size <= hls_packed_split_left_sample) {
+        if (size >= 32) {
+            __builtin_memcpy(output, prefix, 32);
+            if (size == 32)
+                return;
+        } else {
+            __builtin_memcpy(output, prefix, 16);
+            if (size == 16)
+                return;
+        }
+        __builtin_memcpy(output + size - 16, prefix + size - 16, 16);
+    } else {
+        __builtin_memcpy(output, prefix, (size_t)size);
+    }
+}
+
 [[gnu::noinline]] static int32_t hls_packed_write_variable(const hls_packed_header *header, const uint8_t *layout,
     const uint8_t *stored, int32_t count, int32_t left, uint8_t *output, int32_t capacity)
 {
@@ -1219,15 +1401,22 @@ static inline void hls_packed_read_fields_init(const hls_packed_header *header, 
         return MPD_HLS_INVALID;
     const int32_t core = count - packed;
     const int32_t literal = header->affix_token_prefix;
-    const int32_t size = header->head + core + literal + packed / 3 * 4 + header->tail;
+    const uint8_t *prefix = layout;
+    int32_t prefix_bytes = header->head;
+    if (header->token_flags & hls_packed_split_left_literals) {
+        prefix_bytes = hls_packed_split_left_literal(header, layout, &left, &prefix);
+        if (prefix_bytes < 0)
+            return MPD_HLS_INVALID;
+    }
+    const int32_t size = prefix_bytes + core + literal + packed / 3 * 4 + header->tail;
     if (left > core || size > mpd_url_numeric_bytes)
         return MPD_HLS_INVALID;
     if (!output)
         return size;
     if (size > capacity)
         return MPD_HLS_CAPACITY;
-    __builtin_memcpy(output, layout, (size_t)header->head);
-    uint8_t *middle = output + header->head;
+    hls_packed_copy_split_prefix(output, prefix, prefix_bytes);
+    uint8_t *middle = output + prefix_bytes;
     __builtin_memcpy(middle, stored, (size_t)left);
     __builtin_memcpy(middle + left, layout + header->head + header->tail, (size_t)literal);
     __builtin_memcpy(middle + left + literal, stored + left, (size_t)(core - left));
