@@ -50,10 +50,18 @@ typedef struct {
 } hls_url_reference_cache;
 
 typedef struct {
+    int32_t (*date)(void *context, const mpd_hls_live_declaration *row);
+    void *context;
+    int32_t *positions;
+    int32_t count, position_capacity;
+} hls_declaration_visit;
+
+typedef struct {
     mpd_hls_stream_row_fn callback;
     void *context;
     const mpd_hls_stream_row_workspace *rows;
     const mpd_hls_stream_metadata_workspace *metadata;
+    hls_declaration_visit *declarations;
     int32_t pending;
     bool segment_first, delta;
     mpd_hls_live_segment previous_segment;
@@ -86,6 +94,7 @@ typedef struct {
     int64_t sequence, program_date_time;
     int32_t discontinuity, map, key, part_start;
     int32_t media_sequence_event, discontinuity_event, skip_event;
+    bool source_header;
     int32_t old_map, old_map_output, old_key, old_key_output;
     double duration;
     hls_decimal duration_decimal, part_duration_decimal;
@@ -1654,52 +1663,66 @@ static inline bool remember_date_text(uint64_t *filter, uint32_t words, uint32_t
     return present;
 }
 
+static void seed_date_attributes(uint64_t *filter, mpd_hls_live_text attrs)
+{
+    mpd_hls_attribute attr;
+    const uint8_t *cursor = attrs.bytes;
+    while (mpd_hls_next_attribute(attrs.bytes, attrs.bytes + attrs.length, &cursor, &attr)) {
+        const mpd_hls_live_text name = {attrs.bytes + attr.key_start, attr.key_length};
+        remember_date_text(filter, date_attribute_filter_words, date_attribute_filter_shift, name);
+    }
+}
+
+static int32_t merge_date_attributes(live_state *state, mpd_hls_live_declaration *row, mpd_hls_live_text older,
+    uint64_t *filter, int32_t begin, bool *changed)
+{
+    if (!older.length)
+        return 0;
+    const mpd_hls_live_text newer = *changed
+        ? (mpd_hls_live_text){state->work->bytes + begin, state->output.bytes_used - begin}
+        : row->attributes;
+    const uint8_t *cursor = older.bytes;
+    mpd_hls_attribute attr;
+    while (mpd_hls_next_attribute(older.bytes, older.bytes + older.length, &cursor, &attr)) {
+        const mpd_hls_live_text name = {older.bytes + attr.key_start, attr.key_length};
+        // A hash hit needs an exact attribute name comparison.
+        if (remember_date_text(filter, date_attribute_filter_words, date_attribute_filter_shift, name) &&
+            has_attribute(newer, name))
+            continue;
+        if (!*changed) {
+            const int32_t status = own_declaration_attributes(state, row);
+            if (status < 0)
+                return status;
+            *changed = true;
+        }
+        int32_t value_end = attr.value_start + attr.value_length;
+        if (older.bytes[attr.value_start - 1] == '"')
+            ++value_end;
+        const int32_t length = value_end - attr.key_start;
+        if (length >= state->text_limit - state->output.bytes_used)
+            return MPD_HLS_CAPACITY;
+        state->work->bytes[state->output.bytes_used++] = ',';
+        mpd_hls_live_text piece = {name.bytes, length};
+        const int32_t status = own_text(state, &piece);
+        if (status < 0)
+            return status;
+    }
+    return 0;
+}
+
 static int32_t finish_date_range(live_state *state, mpd_hls_live_declaration *row)
 {
     const int32_t begin = state->output.bytes_used;
     bool changed = false;
     uint64_t filter[date_attribute_filter_words] = {0};
-    mpd_hls_attribute attr;
-    const uint8_t *latest = row->attributes.bytes;
-    while (mpd_hls_next_attribute(row->attributes.bytes, row->attributes.bytes + row->attributes.length, &latest, &attr)) {
-        const mpd_hls_live_text name = {row->attributes.bytes + attr.key_start, attr.key_length};
-        remember_date_text(filter, date_attribute_filter_words, date_attribute_filter_shift, name);
-    }
+    seed_date_attributes(filter, row->attributes);
     for (int32_t index = (int32_t)row->last_msn; index >= 0;) {
         const date_update update = get_date_update(state, index);
         index = update.previous;
-        if (update.length == 0)
-            continue;
-        const uint8_t *cursor = update.attributes, *end = cursor + update.length;
-        const mpd_hls_live_text newer = changed
-            ? (mpd_hls_live_text){state->work->bytes + begin, state->output.bytes_used - begin}
-            : row->attributes;
-        while (mpd_hls_next_attribute(update.attributes, end, &cursor, &attr)) {
-            const mpd_hls_live_text name = {update.attributes + attr.key_start, attr.key_length};
-            // Use the filter only to skip impossible lookups. The preceding
-            // lists still decide precedence when a hash matches.
-            if (remember_date_text(filter, date_attribute_filter_words, date_attribute_filter_shift, name) &&
-                has_attribute(newer, name))
-                continue;
-            if (!changed) {
-                int32_t status = own_declaration_attributes(state, row);
-                if (status < 0)
-                    return status;
-                changed = true;
-            }
-
-            int32_t value_end = attr.value_start + attr.value_length;
-            if (update.attributes[attr.value_start - 1] == '"')
-                ++value_end;
-            const int32_t length = value_end - attr.key_start;
-            if (length >= state->text_limit - state->output.bytes_used)
-                return MPD_HLS_CAPACITY;
-            state->work->bytes[state->output.bytes_used++] = ',';
-            mpd_hls_live_text piece = {name.bytes, length};
-            int32_t status = own_text(state, &piece);
-            if (status < 0)
-                return status;
-        }
+        const int32_t status = merge_date_attributes(state, row, (mpd_hls_live_text){update.attributes, update.length},
+            filter, begin, &changed);
+        if (status < 0)
+            return status;
     }
     if (changed)
         row->attributes.length = state->output.bytes_used - begin;
@@ -1768,23 +1791,38 @@ static mpd_hls_live_declaration *find_date_range(live_state *state, mpd_hls_live
     return NULL;
 }
 
-static int32_t read_declaration(live_state *state, int32_t kind, mpd_hls_live_text attrs)
+static mpd_hls_live_text date_range_id(mpd_hls_live_text attributes)
 {
-    mpd_hls_live_declaration row = {.attributes = attrs, .last_msn = -1, .last_part = -1, .kind = kind};
-    mpd_hls_live_text uri = {0};
+    const uint8_t *cursor = attributes.bytes, *end = cursor + attributes.length;
+    mpd_hls_live_text id = {0};
+    mpd_hls_attribute attr;
+    while (mpd_hls_next_attribute(attributes.bytes, end, &cursor, &attr)) {
+        const mpd_hls_live_text name = {attributes.bytes + attr.key_start, attr.key_length};
+        if (LIVE_LIT(name, "ID")) {
+            id = (mpd_hls_live_text){attributes.bytes + attr.value_start, attr.value_length};
+            // Only a later ID can change the selected value.
+            if (mpd_find_either_byte(cursor, end, 'I', 'I') == end)
+                break;
+        }
+    }
+    return id;
+}
+
+static void read_declaration_fields(live_state *state, mpd_hls_live_declaration *row, mpd_hls_live_text *uri)
+{
+    const mpd_hls_live_text attrs = row->attributes;
+    const int32_t kind = row->kind;
     const uint8_t *cursor = attrs.bytes, *end = attrs.bytes + attrs.length;
     mpd_hls_attribute attr;
     while (mpd_hls_next_attribute(attrs.bytes, end, &cursor, &attr)) {
         mpd_hls_live_text name = {attrs.bytes + attr.key_start, attr.key_length};
         mpd_hls_live_text value = {attrs.bytes + attr.value_start, attr.value_length};
         if (LIVE_LIT(name, "URI"))
-            uri = value;
-        else if (kind == MPD_HLS_TAG_DATE_RANGE && LIVE_LIT(name, "ID"))
-            row.id = value;
+            *uri = value;
         else if (kind == MPD_HLS_TAG_RENDITION_REPORT && LIVE_LIT(name, "LAST-MSN"))
-            read_sequence(value, INT64_MAX, &row.last_msn);
+            read_sequence(value, INT64_MAX, &row->last_msn);
         else if (kind == MPD_HLS_TAG_RENDITION_REPORT && LIVE_LIT(name, "LAST-PART"))
-            read_sequence(value, INT64_MAX, &row.last_part);
+            read_sequence(value, INT64_MAX, &row->last_part);
         else if (kind == MPD_HLS_TAG_PART_INFORMATION && LIVE_LIT(name, "PART-TARGET"))
             read_decimal(value, &state->output.part_target);
         else if (kind == MPD_HLS_TAG_SERVER_CONTROL) {
@@ -1802,12 +1840,25 @@ static int32_t read_declaration(live_state *state, int32_t kind, mpd_hls_live_te
                     (is_yes(value) ? MPD_HLS_LIVE_CAN_SKIP_DATE_RANGES : 0);
         }
     }
+}
+
+static int32_t read_declaration(live_state *state, int32_t kind, mpd_hls_live_text attrs)
+{
+    mpd_hls_live_declaration row = {.attributes = attrs, .last_msn = -1, .last_part = -1, .kind = kind};
+    mpd_hls_live_text uri = {0};
+    if (kind == MPD_HLS_TAG_DATE_RANGE)
+        row.id = date_range_id(attrs);
+    else
+        read_declaration_fields(state, &row, &uri);
 
     if ((kind == MPD_HLS_TAG_PRELOAD_HINT || kind == MPD_HLS_TAG_RENDITION_REPORT) && !is_space_text(uri)) {
         int32_t status = resolve(state, uri, &row.url);
         if (status < 0)
             return status;
     }
+    hls_declaration_visit *visit = state->visit ? state->visit->declarations : NULL;
+    if (visit && kind == MPD_HLS_TAG_DATE_RANGE)
+        return visit->date(visit->context, &row);
     if (state->transient_line || state->own_source_declarations) {
         const int32_t status = own_declaration_attributes(state, &row);
         if (status < 0)
@@ -1832,6 +1883,11 @@ static int32_t read_declaration(live_state *state, int32_t kind, mpd_hls_live_te
     }
     if (state->output.declaration_count == state->work->declaration_capacity)
         return MPD_HLS_CAPACITY;
+    if (visit) {
+        if (state->output.declaration_count == visit->position_capacity)
+            return MPD_HLS_CAPACITY;
+        visit->positions[state->output.declaration_count] = visit->count;
+    }
     if (row.id.length > 0 && state->date_index_ready) {
         row.last_part = state->date_index->buckets[bucket];
         state->date_index->buckets[bucket] = state->output.declaration_count + 1;
@@ -1887,6 +1943,28 @@ static inline bool read_extinf(mpd_hls_live_text value, double *duration, hls_de
 static int32_t read_events(live_state *state, const uint8_t *source, const hls_media_event *events,
     int32_t start, int32_t count);
 #else
+static int32_t read_source_sequence(live_state *state, mpd_hls_live_text value, int32_t index, bool discontinuity)
+{
+    int32_t *seen = discontinuity ? &state->discontinuity_event : &state->media_sequence_event;
+    if (!state->source_header)
+        return index == *seen ? 0 : MPD_HLS_INVALID;
+    int64_t number;
+    if (*seen >= 0 || state->output.segment_count || state->output.part_count ||
+        !read_sequence(value, discontinuity ? INT32_MAX : INT64_MAX, &number))
+        return MPD_HLS_INVALID;
+    if (discontinuity) {
+        int32_t adjusted;
+        if (ckd_add(&adjusted, state->discontinuity, number))
+            return MPD_HLS_INVALID;
+        state->output.discontinuity_sequence = (int32_t)number;
+        state->discontinuity = adjusted;
+    } else {
+        state->sequence = state->output.media_sequence = number;
+    }
+    *seen = index;
+    return 0;
+}
+
 static int32_t read_events(live_state *state, const uint8_t *source, const hls_media_event *events,
     int32_t start, int32_t count)
 {
@@ -1919,12 +1997,10 @@ static int32_t read_events(live_state *state, const uint8_t *source, const hls_m
             break;
         }
         case MPD_HLS_EVENT_MEDIA_SEQUENCE:
-            if (index != state->media_sequence_event)
-                return MPD_HLS_INVALID;
+            status = read_source_sequence(state, value, index, false);
             break;
         case MPD_HLS_EVENT_DISCONTINUITY_SEQUENCE:
-            if (index != state->discontinuity_event)
-                return MPD_HLS_INVALID;
+            status = read_source_sequence(state, value, index, true);
             break;
         case MPD_HLS_EVENT_DISCONTINUITY:
             if (state->discontinuity == INT32_MAX)
@@ -2513,21 +2589,6 @@ typedef struct {
     int32_t date_count, date_bytes;
 } media_storage_measure;
 
-// Stable input lists need only one final copy. Each list contributes at most
-// its bytes plus a joining comma to the merged declarations.
-static mpd_hls_live_text measure_date_range_id(mpd_hls_live_text attributes)
-{
-    const uint8_t *cursor = attributes.bytes, *end = cursor + attributes.length;
-    mpd_hls_live_text id = {0};
-    mpd_hls_attribute attr;
-    while (mpd_hls_next_attribute(attributes.bytes, end, &cursor, &attr)) {
-        const mpd_hls_live_text name = {attributes.bytes + attr.key_start, attr.key_length};
-        if (LIVE_LIT(name, "ID"))
-            id = (mpd_hls_live_text){attributes.bytes + attr.value_start, attr.value_length};
-    }
-    return id;
-}
-
 enum { date_maximum_only = -1, date_id_filter_only = -2 };
 
 static bool start_date_id_filter(media_storage_measure *measure, mpd_hls_live_text id, uint64_t *filter)
@@ -2569,12 +2630,12 @@ static bool start_date_id_filter(media_storage_measure *measure, mpd_hls_live_te
         return 0;
     }
     if (!first->id.bytes) {
-        first->id = measure_date_range_id(first->attributes);
+        first->id = date_range_id(first->attributes);
         if (!first->id.length)
             measure->date_range_count = 0;
     }
 
-    const mpd_hls_live_text id = measure_date_range_id(attributes);
+    const mpd_hls_live_text id = date_range_id(attributes);
     if (!id.length)
         return 0;
 

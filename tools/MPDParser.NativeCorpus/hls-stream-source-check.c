@@ -8,23 +8,24 @@ enum { row_capacity = 12, url_capacity = 128, part_capacity = 3 };
 
 typedef struct {
     const uint8_t *text;
-    int32_t length;
+    int32_t length, read_bytes;
 } fixture_source;
 
 typedef struct {
     const mpd_hls_compact_snapshot *reference;
-    int32_t segments, parts, maps, keys;
+    int32_t segments, parts, maps, keys, declarations;
 } visit_state;
 
 static int32_t read_at(void *context, int32_t offset, uint8_t *output, int32_t capacity)
 {
-    const fixture_source *source = context;
+    fixture_source *source = context;
     if (offset >= source->length)
         return 0;
     const int32_t left = source->length - offset;
     const int32_t limit = capacity < 17 ? capacity : 17;
     const int32_t count = left < limit ? left : limit;
     memcpy(output, source->text + offset, (size_t)count);
+    source->read_bytes += count;
     return count;
 }
 
@@ -80,6 +81,24 @@ static void check_key(void *context, int32_t ordinal, const mpd_hls_live_key *ke
     }
 }
 
+static void check_declaration(void *context, int32_t ordinal, const mpd_hls_live_declaration *row)
+{
+    visit_state *state = context;
+    assert(ordinal == state->declarations && ordinal < state->reference->media.declaration_count);
+    assert(state->segments == state->reference->media.segment_count && state->parts == state->reference->media.part_count);
+    ++state->declarations;
+    const mpd_hls_live_declaration *expected = state->reference->media.declarations + ordinal;
+    assert(row->kind == expected->kind && row->last_msn == expected->last_msn && row->last_part == expected->last_part);
+    assert(row->id.length == expected->id.length && (!row->id.length ||
+        memcmp(row->id.bytes, expected->id.bytes, (size_t)row->id.length) == 0));
+    assert(row->attributes.length == expected->attributes.length && (!row->attributes.length ||
+        memcmp(row->attributes.bytes, expected->attributes.bytes, (size_t)row->attributes.length) == 0));
+    if (expected->url.length)
+        compare_url(state->reference->segments.prefix, expected->url, row->url);
+    else
+        assert(!row->url.length);
+}
+
 static void check_repeated_row(void *context, bool part, int32_t ordinal, const mpd_hls_live_segment *row)
 {
     int32_t *seen = context;
@@ -101,7 +120,7 @@ static void check_repeated_metadata(void)
     for (size_t i = 0; i < repeated_rows; ++i)
         memcpy(text + sizeof header - 1 + i * (sizeof group - 1), group, sizeof group - 1);
 
-    fixture_source fixture = {text, sizeof text};
+    fixture_source fixture = {.text = text, .length = sizeof text};
     uint8_t window[128], retained[256], pending[64], metadata[256], segment_urls[2][url_capacity];
     const mpd_hls_seekable_source input = {.read_at = read_at, .context = &fixture, .length = sizeof text,
         .window = window, .retained = retained, .pending = pending, .window_capacity = sizeof window,
@@ -141,7 +160,7 @@ static void check_wide_ignored_metadata(void)
         length += bytes;
     }
 
-    fixture_source fixture = {text, length};
+    fixture_source fixture = {.text = text, .length = length};
     uint8_t window[1024], retained[128], pending[64], metadata[256], segment_urls[2][url_capacity];
     const mpd_hls_seekable_source input = {.read_at = read_at, .context = &fixture, .length = length,
         .window = window, .retained = retained, .pending = pending, .window_capacity = sizeof window,
@@ -178,7 +197,7 @@ int main(void)
         "#EXT-X-PART:DURATION=0.25,URI=\"part-tail.mp4\"\n"
         "#EXT-X-RENDITION-REPORT:URI=\"other.m3u8\"\n";
     static const uint8_t base[] = "https://example.test/a/media.m3u8";
-    fixture_source fixture = {playlist, sizeof playlist - 1};
+    fixture_source fixture = {.text = playlist, .length = sizeof playlist - 1};
     uint8_t window[128], retained[1024], pending[256];
     const mpd_hls_seekable_source input = {.read_at = read_at, .context = &fixture, .length = fixture.length,
         .window = window, .retained = retained, .pending = pending, .window_capacity = sizeof window,
@@ -210,7 +229,9 @@ int main(void)
     assert(mpd_hls_read_prepared_compact_media_source_utf8(&prepared, &reference_work, &reference) == 0);
     visit_state state = {.reference = &reference};
     mpd_hls_live_snapshot result;
+    fixture.read_bytes = 0;
     assert(mpd_hls_visit_prepared_media_source_utf8(&prepared, &work, &rows, check_row, &state, &result) == 0);
+    assert(fixture.read_bytes == fixture.length);
     assert(state.segments == 2 && state.parts == 5 && result.segment_count == 2 && result.part_count == 5);
     assert(result.duration == reference.media.duration && result.map_count == 2 && result.key_count == 1 &&
         result.declaration_count == reference.media.declaration_count);
@@ -249,6 +270,59 @@ int main(void)
     state = (visit_state){.reference = &reference};
     assert(mpd_hls_visit_prepared_media_source_utf8(&prepared, &work, &rows, check_row, &state, &result) == MPD_HLS_CAPACITY);
     assert(result.segment_count == 0 && result.part_count == 0);
+
+    // The first two IDs have the same 32-bit hash and are in different windows.
+    static const uint8_t dates[] =
+        "\xef\xbb\xbf#EXTM3U\r\n#EXT-X-TARGETDURATION:4\r\n"
+        "#EXT-X-DATERANGE:ID=\"5za1aeb8d\",START-DATE=\"2026-03-05T00:00:00Z\",X-OLD=\"from first\"\r\n"
+        "#EXT-X-SERVER-CONTROL:HOLD-BACK=12\r\n"
+        "#EXT-X-DATERANGE:ID=\"ojrpbtpzn\",START-DATE=\"2026-03-05T00:00:01Z\"\r\n"
+        "#EXT-X-DATERANGE:ID=\"unused\",ID=\"exact\",X-DUPLICATE=\"yes\"\r\n"
+        "#EXT-X-DATERANGE:ID=\"\",X-EMPTY=\"yes\"\r\n"
+        "#EXT-X-DATERANGE:ID=\"5za1aeb8d\",X-MIDDLE=\"retained\",X-LATEST=\"old\"\r\n"
+        "#EXT-X-DISCONTINUITY\r\n#EXT-X-DISCONTINUITY-SEQUENCE:3\r\n#EXT-X-MEDIA-SEQUENCE:7\r\n"
+        "#EXT-X-KEY:METHOD=AES-128,URI=\"keys/current\",IV=0x1\r\n"
+        "#EXT-X-MAP:URI=\"init.mp4\",BYTERANGE=\"8@0\"\r\n"
+        "#EXT-X-PART:DURATION=0.25,URI=\"part.mp4\"\r\n"
+        "#EXT-X-PROGRAM-DATE-TIME:2026-03-05T00:00:00Z\r\n"
+        "#EXTINF:4,\r\nclip.mp4\r\n"
+        "#EXT-X-RENDITION-REPORT:URI=\"other.m3u8\"\r\n"
+        "#EXT-X-DATERANGE:ID=\"5za1aeb8d\",X-LATEST=\"new\"";
+    assert(mpd_hls_read_compact_media_utf8(dates, sizeof dates - 1, base, sizeof base - 1,
+        NULL, &reference_work, &reference) == 0);
+    assert(reference.media.declaration_count == 6 && reference.media.declarations[2].id.length == 9 &&
+        reference.media.declarations[3].id.length == 5 && !reference.media.declarations[4].id.length);
+    fixture = (fixture_source){.text = dates, .length = sizeof dates - 1};
+    mpd_hls_seekable_source declaration_input = input;
+    declaration_input.length = fixture.length;
+    mpd_hls_source_date_range date_index[4];
+    mpd_hls_source_date_update updates[2];
+    int32_t buckets[2], positions[2];
+    uint8_t lookup[128], merged[256];
+    mpd_hls_stream_declaration_workspace declaration_work = {
+        .dates = date_index, .date_capacity = 4, .updates = updates, .update_capacity = 2,
+        .buckets = buckets, .bucket_capacity = 2, .positions = positions, .position_capacity = 2,
+        .lookup = lookup, .lookup_capacity = sizeof lookup, .merged = merged,
+        .merged_capacity = reference.media.declarations[0].attributes.length, .declaration = check_declaration};
+    state = (visit_state){.reference = &reference};
+    assert(mpd_hls_visit_media_source_with_declarations_utf8(&declaration_input, base, sizeof base - 1,
+        &work, &rows, &declaration_work, check_row, &state, &result) == 0);
+    assert(!result.declarations && result.declaration_count == 6 && state.declarations == 6 &&
+        result.hold_back == reference.media.hold_back && result.map_count == 1 && result.key_count == 1);
+    check_map(&state, 0, result.maps);
+    check_key(&state, 0, result.keys);
+
+    state = (visit_state){.reference = &reference};
+    --declaration_work.merged_capacity;
+    assert(mpd_hls_visit_media_source_with_declarations_utf8(&declaration_input, base, sizeof base - 1,
+        &work, &rows, &declaration_work, check_row, &state, &result) == MPD_HLS_CAPACITY);
+    assert(!state.declarations && !result.declaration_count);
+    ++declaration_work.merged_capacity;
+    --declaration_work.update_capacity;
+    state = (visit_state){.reference = &reference};
+    assert(mpd_hls_visit_media_source_with_declarations_utf8(&declaration_input, base, sizeof base - 1,
+        &work, &rows, &declaration_work, check_row, &state, &result) == MPD_HLS_CAPACITY);
+    assert(!state.declarations && !result.declaration_count);
     check_repeated_metadata();
     check_wide_ignored_metadata();
     puts("HLS source visitor preserves segments, finalized parts, ranges, keys, maps, and reports.");

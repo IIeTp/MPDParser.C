@@ -12,6 +12,8 @@ Use **mpd_hls_visit_media_source_with_context_utf8** for row-by-row HLS playback
 
 Use **mpd_hls_visit_prepared_media_source_with_metadata_utf8** to receive MAP and KEY records through callbacks. Segment and part references use the same ordinals as the metadata callbacks.
 
+Use **mpd_hls_visit_media_source_with_declarations_utf8** for a complete seekable media playlist with many `EXT-X-DATERANGE` declarations. It indexes source offsets and emits each merged declaration in output order after the segment and part callbacks.
+
 Use **mpd_hls_visit_delta_source_utf8** with a prepared complete playlist as the history source. It replays the skipped rows before reading new rows. Both inputs can share the same source buffers.
 
 If either playlist uses `EXT-X-DEFINE`, use **mpd_hls_visit_delta_source_with_context_utf8**. Prepare history that uses variables with **mpd_hls_prepare_media_source_with_context_utf8**. Each input resolves its own variables, and both can reuse the same expansion buffers.

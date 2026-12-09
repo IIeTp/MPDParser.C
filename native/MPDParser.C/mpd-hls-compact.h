@@ -189,6 +189,40 @@ int32_t mpd_hls_visit_prepared_media_source_with_metadata_utf8(const mpd_hls_pre
     const mpd_hls_stream_metadata_workspace *metadata, mpd_hls_stream_row_fn callback,
     void *context, mpd_hls_live_snapshot *result);
 
+// Scratch records used by the declaration visitor.
+typedef struct {
+    uint32_t hash;
+    int32_t offset, length, next;
+} mpd_hls_source_date_range;
+
+typedef struct {
+    int32_t offset, length, date;
+} mpd_hls_source_date_update;
+
+typedef struct {
+    mpd_hls_source_date_range *dates;
+    mpd_hls_source_date_update *updates;
+    int32_t *buckets, *positions;
+    int32_t date_capacity, update_capacity, bucket_capacity, position_capacity;
+    uint8_t *lookup, *merged;
+    int32_t lookup_capacity, merged_capacity;
+    void (*declaration)(void *context, int32_t ordinal, const mpd_hls_live_declaration *row);
+} mpd_hls_stream_declaration_workspace;
+
+// Visit a complete media source without variable substitution. One date slot
+// is needed per distinct ID (or ID-less declaration), one update slot per
+// repeated ID, and one position per non-date declaration in workspace.
+// bucket_capacity is a power of two. lookup holds one input attribute list
+// and merged holds one merged list. Keep the source unchanged and storage
+// disjoint for the call. A declaration and its text last one callback.
+// Declarations are emitted in output order after the last media row.
+// On success the snapshot reports their count and a null declarations pointer.
+// An error can follow callbacks from a partial read.
+int32_t mpd_hls_visit_media_source_with_declarations_utf8(const mpd_hls_seekable_source *source,
+    const uint8_t *effective_url, int32_t url_length, const mpd_hls_live_workspace *workspace,
+    const mpd_hls_stream_row_workspace *rows, const mpd_hls_stream_declaration_workspace *declarations,
+    mpd_hls_stream_row_fn callback, void *context, mpd_hls_live_snapshot *result);
+
 enum { MPD_HLS_PACKED_URL_HEADER_BYTES = 1376 };
 
 typedef struct {
