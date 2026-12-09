@@ -24,15 +24,17 @@ The standalone `*-check.c` sources exercise individual API contracts. Checks dec
 
 Pass `-MemoryCsv` and `-ProcessMemoryCsv` to collect memory measurements alongside `corpus-native.csv`. The per-fixture report counts live requested payload bytes for the input buffer and corpus workspaces, including buffers used to compare parser paths. The source and remaining heap peaks may occur at different points. The process report covers peak resident memory for the entire corpus runner, including the loaded library, allocator, and stack. On Linux it reads `VmHWM` from `/proc/self/status` to measure the current address space.
 
-GitHub Actions compares corpus rows on Windows and Linux on x64 and ARM64 and publishes the matching results and memory measurements in the `manifest-report` artifact. The CI corpus includes 68 additional DASH inputs and covers every distinct input from the 108 historical DASH cases.
+GitHub Actions compares corpus rows on Windows and Linux on x64 and ARM64 and publishes the matching results and memory measurements in the `manifest-report` artifact. The 112 DASH and 34 HLS checks cover the historical 108-case DASH and 33-case HLS suites. Three additional DASH inputs come from the 111-case comparison. The dense URL fixture uses synthetic hostnames and parameters while preserving URL lengths, track order and timing.
 
-The [historical catalog](historical-dash.csv) records the source, size and SHA-256 of each additional input. The materializer fetches the MPEG examples from the pinned commit, generates deterministic synthetic files and reads the remaining fixtures from the ZIP. The ZIP includes five synthetic fixtures and two fixed-clock DASH-IF LiveSim2 outputs. [MPEG examples](https://github.com/MPEGGroup/DASHSchema/tree/cc941bd4e2e4fb3ea6c7b1c37d3d5edf2ef3fbfe) · [DASH-IF LiveSim2](https://github.com/Dash-Industry-Forum/livesim2).
+The [DASH catalog](historical-dash.csv) and [HLS catalog](historical-hls.csv) record the source, size and SHA-256 of each historical input. The materializer fetches the MPEG examples from the pinned commit, generates synthetic DASH and HLS playlists, and reads the remaining DASH fixtures from the ZIP. It also fetches the Apple playlists and extracts the published LL-HLS and RFC 8216 examples. All inputs must match their recorded bytes before parsing. The parser resolves referenced URLs without fetching media. [MPEG examples](https://github.com/MPEGGroup/DASHSchema/tree/cc941bd4e2e4fb3ea6c7b1c37d3d5edf2ef3fbfe) · [DASH-IF LiveSim2](https://github.com/Dash-Industry-Forum/livesim2) · [Apple HLS examples](https://developer.apple.com/streaming/examples/) · [RFC 8216](https://www.rfc-editor.org/rfc/rfc8216.html#section-8).
 
 ~~~powershell
-python ./materialize_historical_dash.py --output "$work/historical"
+python ./materialize_historical_corpus.py --output "$work/historical"
 ./Invoke-Utf8Corpus.ps1 -Compiler $clang -WorkDirectory "$work/corpus" -Candidate $library -HistoricalFixtures "$work/historical/additional.tsv"
 python ../summarize-native-corpus.py --check-content "$work/corpus/corpus-native.csv" --historical
 ~~~
+
+For an offline run, supply `--mpeg-source` with the pinned MPEG example files and `--hls-source` with the archived official HLS playlists. Both directories use the original filenames and the same SHA-256 checks.
 
 The Windows and Linux x64 jobs also check the emitted Release code for `find_pair`. The check rejects a per-candidate scalar bit scan inside the SIMD loop and an extra remaining-byte counter updated on each block. It follows control flow in the object, so ordinary register allocation and block layout changes can pass. Run `python ../check-native-disassembly.py --objdump <llvm-objdump> <dash-xml Release object>` to check a local x64 build.
 

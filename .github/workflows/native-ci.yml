@@ -126,7 +126,7 @@ jobs:
           $work = Join-Path $env:RUNNER_TEMP 'mpdparser-c-corpus'
           $historical = Join-Path $work 'historical'
           $python = if ($IsWindows) { 'python' } else { 'python3' }
-          & $python tools/MPDParser.NativeCorpus/materialize_historical_dash.py --output $historical
+          & $python tools/MPDParser.NativeCorpus/materialize_historical_corpus.py --output $historical
           if ($LASTEXITCODE -ne 0) { throw 'Historical DASH fixture preparation failed.' }
           $performance = @{}
           if ($env:MEASURE_PERFORMANCE -eq 'true') { $performance.SpeedCsv = Join-Path $work 'speed.csv' }

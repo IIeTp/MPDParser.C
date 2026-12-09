@@ -1,0 +1,85 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<MPD xmlns:cenc="urn:mpeg:cenc:2013" xmlns:mspr="urn:microsoft:playready" xmlns="urn:mpeg:dash:schema:mpd:2011" profiles="urn:mpeg:dash:profile:isoff-live:2011" minBufferTime="PT4.000S" type="static" mediaPresentationDuration="PT23M41.128S">
+    <BaseURL>https://media-origin-1-xxxxxxxxxxxxxxxxxx.test/lyp/kg-hxbskg-blltskibf/lyp-qfyxglj/9h01064ew15m6ger38sb3818l2k034ft/77771923h5112858674a65n7fxf4-4k9x-4d09-0595-62og7786x957/xbkfray/tjbo_qjnvj_tdp_ej_tba_hvq_8c4270wn8lx3619pl501m56i8h0r4305/m/iokuy8=660ft0160zukg8e47p40i4ew7176a871l1845f50bj26a99389b592p38tl8hg75,gpbGF=6917,mnz=4341,umy,pi=40fp9922/</BaseURL>
+    <BaseURL>https://media-origin-2-xxxxxx.test/lyp/kg-hxbskg-blltskibf/lyp-qfyxglj/9h01064ew15m6ger38sb3818l2k034ft/77771923h5112858674a65n7fxf4-4k9x-4d09-0595-62og7786x957/xbkfray/tjbo_qjnvj_tdp_ej_tba_hvq_8c4270wn8lx3619pl501m56i8h0r4305/m/iokuy8=z99525148j4c4t2wb436126l2m16c4rf31l97k147528u015w14j02o209h6x42p,gpbGF=6917,mnz=765,umy,pi=40fp9922/</BaseURL>
+    <BaseURL>https://media-origin-3-xxxxxxxxxxxx.test/lyp/kg-hxbskg-blltskibf/lyp-qfyxglj/9h01064ew15m6ger38sb3818l2k034ft/77771923h5112858674a65n7fxf4-4k9x-4d09-0595-62og7786x957/xbkfray/tjbo_qjnvj_tdp_ej_tba_hvq_8c4270wn8lx3619pl501m56i8h0r4305/m/iokuy8=511474jxx84z7t57uv00m8ha28xxb521mt40v0ie49y1n9s45p51015o09723p68,gpbGF=6917,mnz=158,umy,pi=40fp9922/</BaseURL>
+    <BaseURL>https://media-origin-2-xxxxxx.test/lyp/kg-hxbskg-blltskibf/lyp-qfyxglj/9h01064ew15m6ger38sb3818l2k034ft/77771923h5112858674a65n7fxf4-4k9x-4d09-0595-62og7786x957/xbkfray/tjbo_qjnvj_tdp_ej_tba_hvq_8c4270wn8lx3619pl501m56i8h0r4305/m/iokuy8=2fi83gf70n92b5c5456s72e98yf00xu86rqw367m83a63el4gg946517d08p0j1q,gpbGF=6917,mnz=002,umy,pi=40fp9922/</BaseURL>
+    <Period>
+        <AdaptationSet mimeType="video/mp4" segmentAlignment="true" startWithSAP="1" maxWidth="1920" maxHeight="1080" maxFrameRate="24000/1001">
+            <SupplementalProperty schemeIdUri="urn:mpeg:yandex:labels:quality" value="1772z7817@6368869:4408e,8430n443@7634239:486m,0302x067@2716486:642z,800y788@5263664:484m,281l140@639130:970z"/>
+            <Representation id="vid0" codecs="avc1.640828" width="1920" height="1080" scanType="progressive" frameRate="24000/1001" bandwidth="6645760">
+                <SegmentTemplate timescale="1000" media="tcveb7=ln217fk1c680w1t1l1ka975i377a1229j14583h2550eckz43s9192x01xpo3jn7,kqe=00.21,kplun=4408e,ngfi=813,pi=40fp9922,atie=3454,htkudq=E218,kg=1442,hx=2642,iokuy8/$RepresentationID$/gpciagyi-$Number$-a5.m4s?npzl=4rln93wsovmpkdp&amp;cmzeyphy=5&amp;ll4yt30q=5" initialization="tcveb7=40p6c901z0l1lx5mv6e15358z9b5xha7u9d5es79h72m09303g6k09114nr05mcc,ncz_ml_wvpb_lzl=5,kqe=00.21,kplun=4408e,ngfi=813,pi=40fp9922,atie=3454,htkudq=E218,kg=1442,hx=2642,iokuy8/$RepresentationID$/hhed-a5.mp4?npzl=4rln93wsovmpkdp&amp;cmzeyphy=5&amp;ll4yt30q=5" startNumber="1" presentationTimeOffset="3603600">
+                    <SegmentTimeline>
+                        <S t="3603600" d="4004" r="353"/>
+                        <S d="3712"/>
+                    </SegmentTimeline>
+                </SegmentTemplate>
+            </Representation>
+            <Representation id="vid1" codecs="avc1.64081F" width="1280" height="720" scanType="progressive" frameRate="24000/1001" bandwidth="4433920">
+                <SegmentTemplate timescale="1000" media="tcveb7=xn6zn08nu6n74b03nv581735la28ze8657vc482931264ocz241531qy642c614x,kqe=00.21,kplun=486m,ngfi=813,pi=40fp9922,atie=4192,htkudq=E218,kg=009,hx=6007,iokuy8/$RepresentationID$/gpciagyi-$Number$-a5.m4s?npzl=4rln93wsovmpkdp&amp;cmzeyphy=5&amp;ll4yt30q=5" initialization="tcveb7=45g3r7u51xuc758wl9000w0312529s08309h8o2289o766ug05zav90816fg2l85,ncz_ml_wvpb_lzl=5,kqe=00.21,kplun=486m,ngfi=813,pi=40fp9922,atie=4192,htkudq=E218,kg=009,hx=6007,iokuy8/$RepresentationID$/hhed-a5.mp4?npzl=4rln93wsovmpkdp&amp;cmzeyphy=5&amp;ll4yt30q=5" startNumber="1" presentationTimeOffset="3603600">
+                    <SegmentTimeline>
+                        <S t="3603600" d="4004" r="353"/>
+                        <S d="3712"/>
+                    </SegmentTimeline>
+                </SegmentTemplate>
+            </Representation>
+            <Representation id="vid2" codecs="avc1.64081F" width="1024" height="576" scanType="progressive" frameRate="24000/1001" bandwidth="2552832">
+                <SegmentTemplate timescale="1000" media="tcveb7=3w200755e45vp6x115q0aq20t72xz9jc585j4cw114go38b95l9x09qy80139zl0,kqe=00.21,kplun=642z,ngfi=813,pi=40fp9922,atie=8595,htkudq=E218,kg=989,hx=9842,iokuy8/$RepresentationID$/gpciagyi-$Number$-a5.m4s?npzl=4rln93wsovmpkdp&amp;cmzeyphy=5&amp;ll4yt30q=5" initialization="tcveb7=5es071a9abr8451v3fs55hi9d163a42jdw5e6q2p05f05209pulh65070d24c23f,ncz_ml_wvpb_lzl=5,kqe=00.21,kplun=642z,ngfi=813,pi=40fp9922,atie=8595,htkudq=E218,kg=989,hx=9842,iokuy8/$RepresentationID$/hhed-a5.mp4?npzl=4rln93wsovmpkdp&amp;cmzeyphy=5&amp;ll4yt30q=5" startNumber="1" presentationTimeOffset="3603600">
+                    <SegmentTimeline>
+                        <S t="3603600" d="4004" r="353"/>
+                        <S d="3712"/>
+                    </SegmentTimeline>
+                </SegmentTemplate>
+            </Representation>
+            <Representation id="vid3" codecs="avc1.4D481E" width="854" height="480" scanType="progressive" frameRate="24000/1001" bandwidth="1474560">
+                <SegmentTemplate timescale="1000" media="tcveb7=v5k43786739978419f2y0j1sw1410g71621427f7pt4915795kgp10q22348v2yt,kqe=00.21,kplun=484m,ngfi=813,pi=40fp9922,atie=7544,htkudq=E218,kg=922,hx=167,iokuy8/$RepresentationID$/gpciagyi-$Number$-a5.m4s?npzl=4rln93wsovmpkdp&amp;cmzeyphy=5&amp;ll4yt30q=5" initialization="tcveb7=e9l9i8k7r8506lx305e066mb8t053g8082re2j45aj29j74q8k78004w624ij1i8,ncz_ml_wvpb_lzl=5,kqe=00.21,kplun=484m,ngfi=813,pi=40fp9922,atie=7544,htkudq=E218,kg=922,hx=167,iokuy8/$RepresentationID$/hhed-a5.mp4?npzl=4rln93wsovmpkdp&amp;cmzeyphy=5&amp;ll4yt30q=5" startNumber="1" presentationTimeOffset="3603600">
+                    <SegmentTimeline>
+                        <S t="3603600" d="4004" r="353"/>
+                        <S d="3712"/>
+                    </SegmentTimeline>
+                </SegmentTemplate>
+            </Representation>
+            <Representation id="vid4" codecs="avc1.4D481E" width="640" height="360" scanType="progressive" frameRate="24000/1001" bandwidth="434176">
+                <SegmentTemplate timescale="1000" media="tcveb7=q8d697247ny7x06g1lt1e91h898135b4h0694t823ecrq89h75q270ig92k64455,kqe=00.21,kplun=970z,ngfi=813,pi=40fp9922,atie=855,htkudq=E218,kg=847,hx=339,iokuy8/$RepresentationID$/gpciagyi-$Number$-a5.m4s?npzl=4rln93wsovmpkdp&amp;cmzeyphy=5&amp;ll4yt30q=5" initialization="tcveb7=05p2218528ddm6u8o64bz21no378580n260miwn1an0nca37kw9k2h46s178xk03,ncz_ml_wvpb_lzl=5,kqe=00.21,kplun=970z,ngfi=813,pi=40fp9922,atie=855,htkudq=E218,kg=847,hx=339,iokuy8/$RepresentationID$/hhed-a5.mp4?npzl=4rln93wsovmpkdp&amp;cmzeyphy=5&amp;ll4yt30q=5" startNumber="1" presentationTimeOffset="3603600">
+                    <SegmentTimeline>
+                        <S t="3603600" d="4004" r="353"/>
+                        <S d="3712"/>
+                    </SegmentTimeline>
+                </SegmentTemplate>
+            </Representation>
+        </AdaptationSet>
+        <AdaptationSet mimeType="audio/mp4" startWithSAP="1" segmentAlignment="true" lang="rus-x-amber-dub" label="Русский (Amber дубляж)">
+            <AudioChannelConfiguration schemeIdUri="urn:mpeg:dash:23003:3:audio_channel_configuration:2011" value="2"/>
+            <Representation id="aid0" codecs="mp4a.40.2" bandwidth="196293" audioSamplingRate="48000">
+                <SegmentTemplate timescale="1000" media="tcveb7=4x60xy297253hi16o4812f9e0358l99s52t99c114l3j6346b3ykgq2621b09d0t,tpsl=852,tki=1,spdzhv=KUD,bswd=grr-m-gjywk-vbv,ngfi=813,pi=40fp9922,iokuy8/$RepresentationID$/gpciagyi-$Number$-z0.m4s?npzl=4rln93wsovmpkdp&amp;cmzeyphy=5&amp;ll4yt30q=5" initialization="tcveb7=512175p4u8092760325476d9d33q42qd9u45c57h714e3769rpg1b9g4i8737cr8,tpsl=852,tki=1,spdzhv=KUD,ncz_ml_wvpb_lzl=5,bswd=grr-m-gjywk-vbv,ngfi=813,pi=40fp9922,iokuy8/$RepresentationID$/hhed-z0.mp4?npzl=4rln93wsovmpkdp&amp;cmzeyphy=5&amp;ll4yt30q=5" startNumber="1" presentationTimeOffset="3603600">
+                    <SegmentTimeline>
+                        <S t="3603600" d="4004" r="353"/>
+                        <S d="3712"/>
+                    </SegmentTimeline>
+                </SegmentTemplate>
+            </Representation>
+        </AdaptationSet>
+        <AdaptationSet mimeType="audio/mp4" startWithSAP="1" segmentAlignment="true" lang="rus-x-anistar-vo" label="Русский (AniStar закадр)">
+            <AudioChannelConfiguration schemeIdUri="urn:mpeg:dash:23003:3:audio_channel_configuration:2011" value="2"/>
+            <Representation id="aid1" codecs="mp4a.40.2" bandwidth="194846" audioSamplingRate="48000">
+                <SegmentTemplate timescale="1000" media="tcveb7=6o8zmp2h0qw8e1h7s77u048li4f80908b4587444c34659dg5200a5n0394v561g,tpsl=458,tki=1,spdzhv=KUD,bswd=grr-m-juhjlio-ev,ngfi=813,pi=40fp9922,iokuy8/$RepresentationID$/gpciagyi-$Number$-z0.m4s?npzl=4rln93wsovmpkdp&amp;cmzeyphy=5&amp;ll4yt30q=5" initialization="tcveb7=76fy095g888g85cz9a1v95010ybnoh2n12568c5a886it763467ce8w6124o10m9,tpsl=458,tki=1,spdzhv=KUD,ncz_ml_wvpb_lzl=5,bswd=grr-m-juhjlio-ev,ngfi=813,pi=40fp9922,iokuy8/$RepresentationID$/hhed-z0.mp4?npzl=4rln93wsovmpkdp&amp;cmzeyphy=5&amp;ll4yt30q=5" startNumber="1" presentationTimeOffset="3603600">
+                    <SegmentTimeline>
+                        <S t="3603600" d="4004" r="353"/>
+                        <S d="3712"/>
+                    </SegmentTimeline>
+                </SegmentTemplate>
+            </Representation>
+        </AdaptationSet>
+        <AdaptationSet mimeType="audio/mp4" startWithSAP="1" segmentAlignment="true" lang="jpn" label="Японский">
+            <AudioChannelConfiguration schemeIdUri="urn:mpeg:dash:23003:3:audio_channel_configuration:2011" value="2"/>
+            <Representation id="aid2" codecs="mp4a.40.2" bandwidth="195329" audioSamplingRate="48000">
+                <SegmentTemplate timescale="1000" media="tcveb7=34172nyd52a3388d3z8xnp237qb96jr85t233c49ia05t9vkve0235ir2q209415,tpsl=458,tki=1,spdzhv=KUD,bswd=lby,ngfi=813,pi=40fp9922,iokuy8/$RepresentationID$/gpciagyi-$Number$-z0.m4s?npzl=4rln93wsovmpkdp&amp;cmzeyphy=5&amp;ll4yt30q=5" initialization="tcveb7=aa9943ox9v4gq5p8z039ik9n87007h58e88z6l594q3z627wj7645x3703408n85,tpsl=458,tki=1,spdzhv=KUD,ncz_ml_wvpb_lzl=5,bswd=lby,ngfi=813,pi=40fp9922,iokuy8/$RepresentationID$/hhed-z0.mp4?npzl=4rln93wsovmpkdp&amp;cmzeyphy=5&amp;ll4yt30q=5" startNumber="1" presentationTimeOffset="3603600">
+                    <SegmentTimeline>
+                        <S t="3603600" d="4004" r="353"/>
+                        <S d="3712"/>
+                    </SegmentTimeline>
+                </SegmentTemplate>
+            </Representation>
+        </AdaptationSet>
+    </Period>
+</MPD>

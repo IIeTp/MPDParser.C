@@ -249,7 +249,7 @@ if __name__ == "__main__":
     parser.add_argument("inputs", type=Path, nargs="?")
     parser.add_argument("output", type=Path, nargs="?")
     parser.add_argument("--release", action="store_true", help="Require timing and runner reports for all runtimes")
-    parser.add_argument("--historical", action="store_true", help="Require the historical DASH fixtures")
+    parser.add_argument("--historical", action="store_true", help="Require the historical DASH and HLS fixtures")
     parser.add_argument("--check-content", type=Path, metavar="CORPUS_CSV",
                         help="Check fingerprints in a single native corpus report")
     args = parser.parse_args()

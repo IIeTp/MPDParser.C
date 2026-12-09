@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT24M15S" minBufferTime="PT4S" profiles="urn:mpeg:dash:profile:isoff-live:2011">
+  <Period duration="PT24M15S">
+    <AdaptationSet mimeType="video/mp4" codecs="avc1.4d401f" contentType="video">
+      <Representation id="v0" bandwidth="6000000" width="1920" height="1080">
+        <SegmentTemplate timescale="90000" duration="540000" media="avc1-1080p-$Number$.m4s" startNumber="1"/>
+      </Representation>
+    </AdaptationSet>
+    <AdaptationSet mimeType="audio/mp4" codecs="mp4a.40.2" contentType="audio">
+      <Representation id="a0" bandwidth="192000" audioSamplingRate="48000">
+        <SegmentTemplate timescale="90000" duration="540000" media="aac-48000-$Number$.m4s" startNumber="1"/>
+      </Representation>
+    </AdaptationSet>
+  </Period>
+</MPD>

@@ -4,6 +4,9 @@ tests/fixtures/BenchmarkManifests/hls/hls_media.m3u8,fa79d287d7aeade5
 tests/fixtures/BenchmarkManifests/hls/hls_signed.m3u8,ebc842b63eab6128
 tests/fixtures/BenchmarkManifests/master_playlist.m3u8,883e93f85e52d98a
 tests/fixtures/BenchmarkManifests/media_playlist.m3u8,fa79d287d7aeade5
+tests/fixtures/BenchmarkManifests/mpd/dash-workspace-dense-urls.mpd,c97cf63365dfb13a
+tests/fixtures/BenchmarkManifests/mpd/dash-workspace-multi-source.mpd,394c3e36b5114ad0
+tests/fixtures/BenchmarkManifests/mpd/dash-workspace-segment-template.mpd,c572d6687b333caf
 tests/fixtures/BenchmarkManifests/mpd/decimal_template.mpd,d92f983a748a4fba
 tests/fixtures/BenchmarkManifests/mpd/many_periods.mpd,773ccfb1be8826ef
 tests/fixtures/BenchmarkManifests/mpd/segment_template.mpd,c572d6687b333caf
