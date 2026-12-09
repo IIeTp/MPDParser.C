@@ -108,6 +108,7 @@ typedef struct {
     int32_t slot_count;
     mpd_dash_segment_visitor callback;
     void *context;
+    mpd_dash_stream_list_fragment_fn fragment;
 } stream_list_visit;
 
 typedef struct {
@@ -762,8 +763,8 @@ static slice list_replay_notes(const plan *p, int32_t child, const mpd_dash_stre
 
 static unsigned list_replay_flags(slice notes)
 {
-    const unsigned flags = notes.length ? (unsigned)(notes.text[0] - '0') : 0u;
-    return flags <= (dash_replay_distinct_tails | dash_replay_common_media_prefix | dash_replay_equal_media) ? flags : 0u;
+    const int flags = notes.length ? mpd_ascii_hex_value(notes.text[0]) : 0;
+    return flags < 0 ? 0u : (unsigned)flags;
 }
 
 [[clang::always_inline]] static inline int32_t next_list_row_at(const plan *p, const uint8_t *source,
@@ -2283,15 +2284,61 @@ static int32_t stream_list_values(const plan *p, slice media, slice raw_range, u
     return status;
 }
 
+static bool borrow_relative_stream_url(const plan *p, const mpd_url_base *base, slice reference, slice range,
+    dash_stream_cursor *cursor, mpd_dash_location *location, slice *url)
+{
+    const mpd_url_span directory = mpd_url_shared_directory(base);
+    uint8_t *const input = p->stream->input;
+    const int32_t available = p->stream->input_capacity - reference.length;
+    if (!directory.length || directory.length > (size_t)available)
+        return false;
+    const int32_t prefix = (int32_t)directory.length;
+    const int32_t length = prefix + reference.length;
+    const int32_t offset = (int32_t)(reference.text - input);
+    // Keep the existing arena route when borrowing would need to move the
+    // input and the complete URL fits in the caller's arena.
+    if ((offset < prefix && length <= p->work->url_capacity - p->result.url_bytes) ||
+        !mpd_url_relative_path_unchanged((mpd_url_span){reference.text, (size_t)reference.length}))
+        return false;
+
+    *location = (mpd_dash_location){.length = length};
+    read_range(range, location);
+    uint8_t *const start = input + (offset >= prefix ? offset - prefix : 0);
+    if (offset < prefix) {
+        const int32_t consumed = cursor->position - cursor->buffer_offset;
+        if (length > consumed) {
+            const int32_t shift = length - consumed;
+            const int32_t limit = p->stream->input_capacity - shift;
+            const int32_t kept = cursor->buffered < limit ? cursor->buffered : limit;
+            // Preserve the unread suffix that the resolved URL would overwrite.
+            for (int32_t i = kept; i > consumed; --i)
+                input[i - 1 + shift] = input[i - 1];
+            cursor->buffer_offset -= shift;
+            cursor->buffered = kept + shift;
+        }
+        uint8_t *const dest = input + prefix;
+        for (int32_t i = reference.length; i > 0; --i)
+            dest[i - 1] = reference.text[i - 1];
+    }
+    // The row is already consumed. Its markup can hold the resolved prefix.
+    __builtin_memcpy(start, directory.bytes, directory.length);
+    *url = (slice){start, length};
+    return true;
+}
+
 static int32_t stream_list_location(plan *p, const mpd_url_base *base, slice reference, slice range,
-    bool from_input, mpd_dash_location *location, slice *url)
+    bool from_input, dash_stream_cursor *cursor, mpd_dash_location *location, slice *url)
 {
     enum { borrow_min_bytes = 2048 };
-    if (from_input && reference.length >= borrow_min_bytes && canonical_query_head(reference)) {
-        *location = (mpd_dash_location){.length = reference.length};
-        read_range(range, location);
-        *url = reference;
-        return 1;
+    if (from_input && reference.length >= borrow_min_bytes) {
+        if (canonical_query_head(reference)) {
+            *location = (mpd_dash_location){.length = reference.length};
+            read_range(range, location);
+            *url = reference;
+            return 1;
+        }
+        if (cursor && borrow_relative_stream_url(p, base, reference, range, cursor, location, url))
+            return 1;
     }
 
     const int32_t status = save_location(p, reference, range, true, base, location);
@@ -2342,7 +2389,7 @@ static int32_t stream_list_location(plan *p, const mpd_url_base *base, slice ref
     mpd_dash_location prior = {0};
     const int32_t used = p->result.url_bytes;
     slice prior_url;
-    status = stream_list_location(p, base, reference, byte_range, input != NULL, &prior, &prior_url);
+    status = stream_list_location(p, base, reference, byte_range, input != NULL, NULL, &prior, &prior_url);
     p->result.url_bytes = used;
     if (status < 0)
         return status;
@@ -2431,6 +2478,8 @@ static bool stream_list_number(slice media, uint64_t *number)
     return status;
 }
 
+#include "dash-list-fragments.h"
+
 [[gnu::noinline]] static int32_t visit_stream_list(plan *p, const mpd_dash_addressing *address)
 {
     const int32_t end = child_end(p, address->element);
@@ -2447,6 +2496,8 @@ static bool stream_list_number(slice media, uint64_t *number)
         return status;
 
     const stream_list_visit *visit = p->stream->visit;
+    if (visit->fragment)
+        return visit_literal_stream_list(p, address->element, end, &base);
     const int32_t first_run = first_list_run(p, address->element);
     if (visit->slots) {
         __builtin_memset(visit->slots, 0, (size_t)visit->slot_count * sizeof(*visit->slots));
@@ -2478,7 +2529,7 @@ static bool stream_list_number(slice media, uint64_t *number)
         }
         mpd_dash_plan_segment segment = {0};
         slice url;
-        status = stream_list_location(p, &base, reference, byte_range, input != NULL, &segment.resource, &url);
+        status = stream_list_location(p, &base, reference, byte_range, input != NULL, &cursor.replay, &segment.resource, &url);
         if (status < 0)
             return status;
         const bool borrowed = status > 0;
@@ -4169,7 +4220,22 @@ int32_t mpd_dash_visit_stream_list_track_utf8(const mpd_dash_stream_snapshot *sn
     if (!valid_stream_list_input(snapshot, input, input_capacity, true) || slot_count < 0 ||
         (slot_count & (slot_count - 1)) || ((slot_count == 0) != (slots == NULL)) || !visitor)
         return MPD_DASH_INVALID;
-    const stream_list_visit visit = {slots, slot_count, visitor, context};
+    const stream_list_visit visit = {.slots = slots, .slot_count = slot_count, .callback = visitor, .context = context};
+    const stream_list_input stream = {snapshot, input, input_capacity, &visit};
+    const int32_t status = plan_snapshot_impl(&snapshot->snapshot, ordinal, options, workspace, NULL, NULL, NULL,
+        NULL, NULL, &stream, NULL, false, result);
+    return status < 0 ? status : result->segment_count;
+}
+
+int32_t mpd_dash_visit_stream_list_fragments_utf8(const mpd_dash_stream_snapshot *snapshot, int32_t ordinal,
+    const mpd_dash_plan_options *options, const mpd_dash_plan_workspace *workspace,
+    uint8_t *input, int32_t input_capacity, mpd_dash_stream_list_slot *slots, int32_t slot_count,
+    mpd_dash_stream_list_fragment_fn visitor, void *context, mpd_dash_track_plan *result)
+{
+    if (!valid_stream_list_input(snapshot, input, input_capacity, false) || slot_count < 0 ||
+        (slot_count & (slot_count - 1)) || ((slot_count == 0) != (slots == NULL)) || !visitor)
+        return MPD_DASH_INVALID;
+    const stream_list_visit visit = {.slots = slots, .slot_count = slot_count, .context = context, .fragment = visitor};
     const stream_list_input stream = {snapshot, input, input_capacity, &visit};
     const int32_t status = plan_snapshot_impl(&snapshot->snapshot, ordinal, options, workspace, NULL, NULL, NULL,
         NULL, NULL, &stream, NULL, false, result);

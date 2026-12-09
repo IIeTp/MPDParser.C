@@ -35,7 +35,8 @@ typedef struct {
 enum { dash_replay_literal_pending = -2 };
 enum { dash_replay_record_fields = 7, dash_replay_field_bytes = 8,
     dash_replay_record_bytes = dash_replay_record_fields * dash_replay_field_bytes };
-enum { dash_replay_distinct_tails = 1u, dash_replay_common_media_prefix = 2u, dash_replay_equal_media = 4u };
+enum { dash_replay_distinct_tails = 1u, dash_replay_common_media_prefix = 2u, dash_replay_equal_media = 4u,
+    dash_replay_relative_paths = 8u };
 enum { dash_replay_common_prefix_bytes = 63 * 1024 };
 #define DASH_REPLAY_ATTRIBUTE "mpdReplay"
 
@@ -66,6 +67,8 @@ int32_t dash_scan_stream_list_row(const uint8_t *source, int32_t end, int32_t po
     mpd_xml_token *media, mpd_xml_token *range, dash_projected_row_prefix *scanned);
 int32_t dash_scan_projected_list_row(const uint8_t *source, int32_t end, int32_t position,
     mpd_xml_token *media, mpd_xml_token *range, dash_projected_row_prefix *prefix);
+
+const uint8_t *dash_scan_ascii_attribute_prefix(const uint8_t *read, const uint8_t *end, uint8_t quote);
 
 int32_t dash_scan_prefixed_stream_list_row(const uint8_t *source, int32_t end, int32_t position,
     int32_t name_prefix, mpd_xml_token *media, mpd_xml_token *range,

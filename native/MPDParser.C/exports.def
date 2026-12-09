@@ -130,3 +130,4 @@ EXPORTS
     mpd_hls_prepare_media_source_with_context_utf8 @164
     mpd_hls_visit_delta_source_with_context_utf8 @165
     mpd_hls_visit_media_source_with_declarations_utf8 @166
+    mpd_dash_visit_stream_list_fragments_utf8 @167

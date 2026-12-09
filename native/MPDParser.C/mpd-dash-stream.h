@@ -68,9 +68,10 @@ typedef struct {
 // Eligible consecutive timeline starts share projected markup. The timeline
 // row reader reproduces their declared times and durations in source order.
 // Other markup occupies the XML buffer. Snapshot offsets describe that buffer.
-// Supply at least 2048 input bytes and disjoint workspace arrays. Longer rows
-// can be projected if the whole element fits in the input block. Keep the
-// source, XML, run records and snapshot arrays alive through planning.
+// Supply at least 2048 input bytes and disjoint workspace arrays. Long literal
+// relative rows can be projected as offset notes for the fragment visitor
+// below. Other visitors may need a larger input buffer to replay those rows.
+// Keep the source, XML, run records and snapshot arrays alive through planning.
 // The result is assigned only on success. A zero or negative callback result
 // before the declared end fails the operation. XML or run space may be grown
 // and retried on MPD_DASH_CAPACITY. MPD_DASH_COMPACT_UNSUPPORTED (declared
@@ -157,6 +158,22 @@ int32_t mpd_dash_visit_stream_list_track_utf8(const mpd_dash_stream_snapshot *sn
     const mpd_dash_plan_options *options, const mpd_dash_plan_workspace *workspace,
     uint8_t *input, int32_t input_capacity, mpd_dash_stream_list_slot *slots, int32_t slot_count,
     mpd_dash_segment_visitor visitor, void *context, mpd_dash_track_plan *result);
+
+typedef bool (*mpd_dash_stream_list_fragment_fn)(void *context, int32_t position,
+    const mpd_dash_plan_segment *segment, const uint8_t *bytes, int32_t offset, int32_t length);
+
+// Visit projected literal relative SegmentURL values without assembling each
+// complete URL. Fragments are in URL byte order and valid for one callback.
+// The segment's resource.length is the total URL length. A false result stops
+// the visit. A read or capacity error can follow callbacks from a partial row.
+// Supply a power-of-two slot table, or omit it when the source
+// projection certifies distinct values in a single run. The usual window,
+// URL/range equality and initialization exclusion apply. Where the snapshot
+// cannot certify literal paths, retry with the ordinary visitor.
+int32_t mpd_dash_visit_stream_list_fragments_utf8(const mpd_dash_stream_snapshot *snapshot, int32_t ordinal,
+    const mpd_dash_plan_options *options, const mpd_dash_plan_workspace *workspace,
+    uint8_t *input, int32_t input_capacity, mpd_dash_stream_list_slot *slots, int32_t slot_count,
+    mpd_dash_stream_list_fragment_fn visitor, void *context, mpd_dash_track_plan *result);
 
 // Use the same input buffer for replay. The completed plan owns its URL and
 // range data. This can also prove repeated URL groups with affine byte ranges

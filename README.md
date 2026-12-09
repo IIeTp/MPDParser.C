@@ -22,6 +22,8 @@ For seekable DASH segment lists with up to 256 distinct packed URLs, **mpd_dash_
 
 To consume a DASH `SegmentList` with bounded URL storage, call **mpd_dash_read_stream_snapshot_utf8** and **mpd_dash_visit_stream_list_track_utf8**. Each callback receives the resolved URL and byte range in plan order. The visitor uses eight-byte index slots and reuses the same URL buffer across callbacks.
 
+Use **mpd_dash_visit_stream_list_fragments_utf8** with a bounded source snapshot to consume long literal relative URLs in pieces. The fragments carry byte offsets within the resolved URL, and the segment metadata preserves the selected row's byte range and ordinal.
+
 ## NuGet
 
 The public GitHub Pages feed serves `MPDParser.C` packages for Windows and Linux (glibc) on x64 and ARM64.

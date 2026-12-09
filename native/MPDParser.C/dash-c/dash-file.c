@@ -5,6 +5,7 @@
 #include "../mpd-decimal-integer.h"
 #include "../mpd-dash-compact.h"
 #include "../mpd-utf8.h"
+#include "../mpd-url-internal.h"
 
 static int32_t fill_input(dash_stream_cursor *cursor, const mpd_dash_source *source,
     uint8_t *input, int32_t capacity, int32_t end)
@@ -591,14 +592,160 @@ static int32_t grow_for_list_row(projection *p)
     return fill_input(&p->cursor, p->source, input, p->work->input_capacity, p->source->length);
 }
 
+static const uint8_t replay_hex_digits[] = "0123456789abcdef";
+
 static void write_replay_record(uint8_t *record, const int32_t fields[dash_replay_record_fields])
 {
-    static const char digits[] = "0123456789abcdef";
     for (int32_t field = 0; field < dash_replay_record_fields; ++field) {
         const uint32_t value = (uint32_t)fields[field];
         for (int32_t shift = 28; shift >= 0; shift -= 4)
-            *record++ = (uint8_t)digits[(value >> shift) & 15u];
+            *record++ = replay_hex_digits[(value >> shift) & 15u];
     }
+}
+
+typedef struct {
+    int32_t component_length;
+    bool dots, suffix;
+} literal_path_state;
+
+static bool check_literal_path_block(literal_path_state *state, const uint8_t *text, const uint8_t *end)
+{
+    if (state->suffix)
+        return true;
+    while (text < end) {
+        const uint8_t *marker = text;
+#if defined(__SSE2__)
+        if (end - marker >= 64)
+            marker = mpd_url_first_path_marker_block(marker, end);
+#endif
+        while (marker < end && *marker != '/' && *marker != ':' && *marker != '%' && *marker != '?' && *marker != '#')
+            ++marker;
+        const ptrdiff_t length = marker - text;
+        if (length > 2 || state->component_length + length > 2) {
+            state->component_length = 3;
+            state->dots = false;
+        } else {
+            for (; text < marker; ++text)
+                state->dots &= *text == '.';
+            state->component_length += (int32_t)length;
+        }
+        if (marker == end)
+            return true;
+        if (*marker == ':' || *marker == '%' || (state->component_length && state->dots))
+            return false;
+        if (*marker == '?' || *marker == '#') {
+            state->suffix = true;
+            return true;
+        }
+        *state = (literal_path_state){.dots = true};
+        text = marker + 1;
+    }
+    return true;
+}
+
+static uint64_t list_tail_key(const uint8_t *tail, int32_t length)
+{
+    uint64_t words[2];
+    __builtin_memcpy(words, tail, sizeof words);
+    return words[0] ^ __builtin_rotateleft64(words[1], 13) ^ (uint32_t)length;
+}
+
+static bool record_distinct_tail(uint64_t *keys, int32_t count, uint64_t key)
+{
+    for (int32_t i = 0; i < count; ++i)
+        if (keys[i] == key)
+            return false;
+    keys[count] = key;
+    return true;
+}
+
+static void retain_literal_path_tail(uint8_t tail[16], const uint8_t *text, const uint8_t *end)
+{
+    const ptrdiff_t length = end - text;
+    if (length >= 16) {
+        __builtin_memcpy(tail, end - 16, 16);
+    } else if (length > 0) {
+        const int32_t bytes = (int32_t)length;
+        for (int32_t i = 0; i < 16 - bytes; ++i)
+            tail[i] = tail[i + bytes];
+        __builtin_memcpy(tail + 16 - bytes, text, (size_t)bytes);
+    }
+}
+
+// The initial window ends inside an ASCII media attribute. Retain the XML
+// framing and validate its tail with the same lexer used for resident rows.
+static int32_t project_literal_path_row(projection *p, const dash_projected_row_prefix *prefix,
+    int32_t fields[dash_replay_record_fields], uint64_t *key)
+{
+    enum { value_start = sizeof "<SegmentURL media=\"" - 1 };
+    dash_stream_cursor cursor = p->cursor;
+    const int32_t start = cursor.position;
+    const int32_t end = p->source->length;
+    uint8_t *const input = p->work->input;
+    const int32_t capacity = p->work->input_capacity;
+    if (cursor.buffer_offset != start || cursor.buffered <= value_start || prefix->media != cursor.buffered ||
+        !matching_at(input, cursor.buffered, "<SegmentURL media=", value_start - 1))
+        return 0;
+    const uint8_t quote = input[value_start - 1], first = input[value_start];
+    if ((quote != '\'' && quote != '"') || first == '/' || first == '?' || first == '#' || first <= ' ')
+        return 0;
+    uint8_t markup[256];
+    __builtin_memcpy(markup, input, value_start);
+    markup[value_start] = 'a';
+    literal_path_state path = {.dots = true};
+    if (!check_literal_path_block(&path, input + value_start, input + cursor.buffered))
+        return 0;
+    uint8_t tail[16];
+    if (key)
+        __builtin_memcpy(tail, input + cursor.buffered - sizeof tail, sizeof tail);
+    uint8_t last = input[cursor.buffered - 1];
+    cursor.position += cursor.buffered;
+    while (cursor.position < end) {
+        const int32_t count = fill_input(&cursor, p->source, input, capacity, end);
+        if (count < 0)
+            return count;
+        // The probe replaces the shared cache even when its row is rejected.
+        p->cursor.buffered = 0;
+        const uint8_t *close = dash_scan_ascii_attribute_prefix(input, input + count, quote);
+        if (!check_literal_path_block(&path, input, close))
+            return 0;
+        if (key)
+            retain_literal_path_tail(tail, input, close);
+        if (close != input)
+            last = close[-1];
+        cursor.position += (int32_t)(close - input);
+        if (close == input + count)
+            continue;
+        if (*close != quote || last <= ' ' || (path.component_length && path.dots))
+            return 0;
+
+        const int32_t closing = cursor.position;
+        const int32_t tail_start = value_start + 1;
+        const int32_t room = sizeof markup - tail_start;
+        const int32_t available = available_input(&cursor, p->source, input, capacity, room);
+        if (available < 0)
+            return available;
+        const int32_t copied = available < room ? available : room;
+        __builtin_memcpy(markup + tail_start, input + (closing - cursor.buffer_offset), (size_t)copied);
+        mpd_xml_token media, range;
+        dash_projected_row_prefix scanned = {0};
+        const int32_t after = dash_scan_projected_list_row(markup, tail_start + copied, 0, &media, &range, &scanned);
+        if (after <= tail_start || media.offset != value_start || media.length != 1)
+            return 0;
+        cursor.position += after - tail_start;
+        p->cursor = cursor;
+        fields[0] = start;
+        fields[1] = cursor.position;
+        fields[2] = start + value_start;
+        fields[3] = closing - fields[2];
+        fields[4] = range.kind == MPD_XML_ATTRIBUTE ? closing + (range.offset - tail_start) : 0;
+        fields[5] = range.kind == MPD_XML_ATTRIBUTE ? range.length : 0;
+        fields[6] = fields[3];
+        if (key)
+            *key = list_tail_key(tail, fields[3]);
+        return 1;
+    }
+    return 0;
 }
 
 static int32_t project_run(projection *p, const uint8_t *name_prefix, int32_t prefix_bytes)
@@ -618,6 +765,8 @@ static int32_t project_run(projection *p, const uint8_t *name_prefix, int32_t pr
     const int32_t note_space = p->work->xml_capacity - p->written - timeline_trailer_bytes(p->timeline_runs) -
         ((int32_t)sizeof note_prefix + (int32_t)sizeof note_suffix - 1);
     bool note_rows = prefix_bytes == 0 && note_space >= dash_replay_record_bytes;
+    bool relative_paths = note_rows && !p->grow_input;
+    bool split_row = false;
     bool distinct_tails = true;
     bool common_media_prefix = note_rows;
     // Keep an exact first suffix beyond all possible notes, outside the resulting XML.
@@ -632,6 +781,33 @@ static int32_t project_run(projection *p, const uint8_t *name_prefix, int32_t pr
         const int32_t bytes = try_row(&p->cursor, p->source, input, capacity, end, &media, &range,
             &prefix, name_prefix, prefix_bytes, NULL);
         if (bytes == dash_projected_row_incomplete) {
+            if (relative_paths && value.rows < max_notes && value.rows < note_space / dash_replay_record_bytes) {
+                int32_t fields[dash_replay_record_fields];
+                uint64_t key = 0;
+                const int32_t status = project_literal_path_row(p, &prefix, fields, distinct_tails ? &key : NULL);
+                if (status < 0)
+                    return status;
+                if (status > 0) {
+                    split_row = true;
+                    common_media_prefix = equal_media = false;
+                    if (distinct_tails)
+                        distinct_tails = record_distinct_tail(tail_keys, value.rows, key);
+                    write_replay_record(p->work->xml + p->written + sizeof note_prefix +
+                        value.rows * dash_replay_record_bytes, fields);
+                    ++value.rows;
+                    value.source_last = fields[1];
+                    value.has_range |= fields[4] != 0;
+                    const int32_t longest = fields[3] > fields[5] ? fields[3] : fields[5];
+                    if (longest > value.longest_value_bytes)
+                        value.longest_value_bytes = longest > (int32_t)UINT16_MAX ? UINT16_MAX : (uint16_t)longest;
+                    value.long_prefixes = dash_list_anchor_count + 2;
+                    prefix = (dash_projected_row_prefix){0};
+                    const int32_t skipped = skip_space(&p->cursor, p->source, input, capacity, end);
+                    if (skipped < 0)
+                        return skipped;
+                    continue;
+                }
+            }
             const int32_t available = grow_for_list_row(p);
             if (available < 0)
                 return available;
@@ -657,6 +833,11 @@ static int32_t project_run(projection *p, const uint8_t *name_prefix, int32_t pr
             note_rows = media.length >= wide_value && literal >= 0 && literal <= media.length &&
                 value.rows < max_notes && value.rows < note_space / dash_replay_record_bytes;
             if (note_rows) {
+                if (relative_paths) {
+                    const uint8_t *text = input + media.offset;
+                    relative_paths = literal == media.length && media.length != 0 && text[0] > ' ' &&
+                        text[media.length - 1] > ' ' && mpd_url_relative_path_unchanged((mpd_url_span){text, (size_t)media.length});
+                }
                 common_media_prefix = common_media_prefix && (value.rows == 0 || prefix.common_media_prefix) &&
                     literal >= dash_replay_common_prefix_bytes && media.offset > 0 && input[media.offset - 1] == '"';
                 if (common_media_prefix)
@@ -682,16 +863,8 @@ static int32_t project_run(projection *p, const uint8_t *name_prefix, int32_t pr
                 write_replay_record(p->work->xml + p->written + sizeof note_prefix +
                     value.rows * dash_replay_record_bytes, fields);
                 if (distinct_tails) {
-                    uint64_t tail[2];
-                    __builtin_memcpy(tail, input + media.offset + media.length - sizeof tail, sizeof tail);
-                    const uint64_t key = tail[0] ^ __builtin_rotateleft64(tail[1], 13) ^ (uint32_t)media.length;
-                    for (int32_t i = 0; i < value.rows; ++i) {
-                        if (tail_keys[i] == key) {
-                            distinct_tails = false;
-                            break;
-                        }
-                    }
-                    tail_keys[value.rows] = key;
+                    const uint64_t key = list_tail_key(input + media.offset + media.length - 16, media.length);
+                    distinct_tails = record_distinct_tail(tail_keys, value.rows, key);
                 }
             }
         }
@@ -709,14 +882,17 @@ static int32_t project_run(projection *p, const uint8_t *name_prefix, int32_t pr
     }
     if (value.rows == 0)
         return 0;
+    if (split_row && (!note_rows || !relative_paths))
+        return MPD_DASH_COMPACT_UNSUPPORTED;
     if (p->run_count == p->work->run_capacity)
         return MPD_DASH_CAPACITY;
     if (note_rows) {
         __builtin_memcpy(p->work->xml + p->written, note_prefix, sizeof note_prefix - 1);
         const unsigned flags = (distinct_tails ? dash_replay_distinct_tails : 0u) |
             (common_media_prefix && value.rows > 1 ? dash_replay_common_media_prefix : 0u) |
-            (equal_media && value.rows > 1 ? dash_replay_equal_media : 0u);
-        p->work->xml[p->written + sizeof note_prefix - 1] = (uint8_t)('0' + flags);
+            (equal_media && value.rows > 1 ? dash_replay_equal_media : 0u) |
+            (relative_paths ? dash_replay_relative_paths : 0u);
+        p->work->xml[p->written + sizeof note_prefix - 1] = replay_hex_digits[flags];
         p->written += (int32_t)sizeof note_prefix + value.rows * dash_replay_record_bytes;
         __builtin_memcpy(p->work->xml + p->written, note_suffix, sizeof note_suffix - 1);
         p->written += (int32_t)sizeof note_suffix - 1;

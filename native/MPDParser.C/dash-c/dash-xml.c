@@ -568,6 +568,11 @@ static inline const uint8_t *scan_ascii_attribute_prefix(const uint8_t *read, co
     return read;
 }
 
+const uint8_t *dash_scan_ascii_attribute_prefix(const uint8_t *read, const uint8_t *end, uint8_t quote)
+{
+    return scan_ascii_attribute_prefix(read, end, quote);
+}
+
 // Projection has to validate bytes that disappear from the projected XML.
 // Scan the ASCII prefix once, then let the existing reader handle exceptions.
 static int32_t scan_projected_attribute_value(const uint8_t *source, int32_t limit, int32_t value,
