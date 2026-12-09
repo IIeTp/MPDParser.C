@@ -116,6 +116,19 @@ int test_main(int argc, test_path_char **argv)
             assert(row.part_index == reference.part_index && row.flags == reference.flags);
         }
     }
+    // SKIP is recognized only after whitespace. The rest of a comment can
+    // still require the contiguous parser if it contains a variable reference.
+    static const char embedded_skip[] = "#EXTM3U\n#EXT-X-TARGETDURATION:4\n"
+        "# comment #EXT-X-SKIP:SKIPPED-SEGMENTS=3\n#EXTINF:4,\nmedia.m4s\n";
+    static const char embedded_variable[] = "#EXTM3U\n#EXT-X-TARGETDURATION:4\n"
+        "# comment #EXT-X-SKIP:SKIPPED-SEGMENTS=3 {$x}\n#EXTINF:4,\nmedia.m4s\n";
+    mpd_hls_seekable_source tagged = input;
+    reader = (fixture_source){(const uint8_t *)embedded_skip, sizeof embedded_skip - 1, 0};
+    tagged.length = reader.length;
+    assert(prepare(&tagged, base, sizeof base - 1, &prepared) == 0);
+    reader = (fixture_source){(const uint8_t *)embedded_variable, sizeof embedded_variable - 1, 0};
+    tagged.length = reader.length;
+    assert(prepare(&tagged, base, sizeof base - 1, &prepared) == MPD_HLS_MEDIA_UNSUPPORTED);
     test_library_close(library);
     puts("HLS packed prepared source refill and ownership passed");
     return 0;

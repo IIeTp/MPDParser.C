@@ -65,26 +65,29 @@ typedef struct {
     bool header, started, utf8, requires_contiguous;
 } hls_source_scan;
 
-static bool source_block_has_skip(const uint8_t *begin, const uint8_t *end)
+static bool source_block_requires_contiguous(const uint8_t *begin, const uint8_t *end)
 {
-    const uint8_t *cursor = begin;
-    while ((cursor = mpd_find_either_byte(cursor, end, 'S', 'S')) < end) {
+    const uint8_t *cursor = begin, *skip_search = begin;
+    while ((cursor = mpd_find_either_byte(cursor, end, '{', '#')) < end) {
         const uint8_t *marker = cursor++;
-        if (marker - begin < 7 || marker[-1] != '-')
+        if (*marker == '{') {
+            if (cursor < end && *cursor == '$')
+                return true;
             continue;
-        const uint8_t *tag = marker - 7;
-        if (!mpd_match_ascii_prefix(tag, (size_t)(end - tag), "#EXT-X-SKIP:", 12, false))
+        }
+        const size_t remaining = (size_t)(end - marker);
+        if (mpd_match_ascii_prefix(marker, remaining, "#EXT-X-DEFINE", 13, false))
+            return true;
+        if (marker < skip_search || !mpd_match_ascii_prefix(marker, remaining, "#EXT-X-SKIP:", 12, false))
             continue;
-        const uint8_t *start = tag;
+        const uint8_t *start = marker;
         while (start > begin && start[-1] != '\n')
             --start;
-        if (mpd_skip_utf8_space(start, tag) == tag)
+        if (mpd_skip_utf8_space(start, marker) == marker)
             return true;
-        // The text before this embedded tag precludes a later tag on the
-        // same line, avoiding repeated backwards scans on long comments.
-        cursor = mpd_find_either_byte(cursor, end, '\n', '\n');
-        if (cursor < end)
-            ++cursor;
+        // A nonblank prefix precludes SKIP on this line. Variable markers
+        // can still occur after it, so continue scanning for those.
+        skip_search = mpd_find_either_byte(cursor, end, '\n', '\n');
     }
     return false;
 }
@@ -105,11 +108,7 @@ static void inspect_source_block(hls_source_scan *scan, const uint8_t *begin, co
     if (!scan->utf8 || scan->requires_contiguous)
         return;
 
-    const uint8_t *cursor = begin;
-    mpd_hls_line line;
-    scan->requires_contiguous = mpd_hls_next_variable_line_utf8(begin, end, &cursor, &line, NULL);
-    if (!scan->requires_contiguous)
-        scan->requires_contiguous = source_block_has_skip(begin, end);
+    scan->requires_contiguous = source_block_requires_contiguous(begin, end);
 }
 
 static int32_t finish_seekable_scan(const hls_source_scan *scan)
