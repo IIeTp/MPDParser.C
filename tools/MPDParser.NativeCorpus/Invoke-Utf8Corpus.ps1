@@ -12,6 +12,7 @@ param(
     [string] $MemoryCsv,
     [string] $ProcessMemoryCsv,
     [string] $SpeedCsv,
+    [string] $HistoricalFixtures,
     [switch] $NoBuild
 )
 
@@ -156,6 +157,10 @@ Add-Fixture 'dynamic-timeline.mpd' '<MPD type="dynamic" availabilityStartTime="2
 
 Add-Fixture 'dynamic-offset.mpd' '<MPD type="dynamic" availabilityStartTime="2025-01-01T00:00:00Z" timeShiftBufferDepth="PT20S"><BaseURL availabilityTimeOffset="2">edge/</BaseURL><Period><AdaptationSet><SegmentTemplate duration="5" presentationTimeOffset="7" availabilityTimeOffset="3" media="seg-$Number$.m4s"/><Representation id="video" bandwidth="1000"/></AdaptationSet></Period></MPD>'
 
+if ($HistoricalFixtures) {
+    $entries.AddRange([IO.File]::ReadAllLines((Resolve-Path -LiteralPath $HistoricalFixtures).Path,
+        [Text.UTF8Encoding]::new($false, $true)))
+}
 $list = Join-Path $work 'fixtures.tsv'
 [IO.File]::WriteAllLines($list, $entries, [Text.UTF8Encoding]::new($false))
 if ([string]::IsNullOrWhiteSpace($Csv)) {

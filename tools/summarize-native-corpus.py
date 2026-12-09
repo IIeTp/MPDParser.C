@@ -16,6 +16,7 @@ RESULT_FIELDS = [
 ]
 CONTENT_FIELDS = ["fixture", "content_fingerprint"]
 EXPECTED_CONTENT = Path(__file__).with_name("MPDParser.NativeCorpus") / "expected-content.csv"
+EXPECTED_HISTORICAL_CONTENT = EXPECTED_CONTENT.with_name("expected-historical-content.csv")
 MEMORY_FIELDS = [
     "fixture", "format", "input_bytes", "peak_tracked_heap_bytes", "peak_source_buffer_bytes",
     "peak_other_tracked_heap_bytes", "heap_growth_calls", "peak_phase",
@@ -62,11 +63,13 @@ def read_csv(path, fields):
     return rows
 
 
-def check_manifest_content(rows):
+def check_manifest_content(rows, historical=False):
     assertions = read_csv(EXPECTED_CONTENT, CONTENT_FIELDS)
+    if historical:
+        assertions.extend(read_csv(EXPECTED_HISTORICAL_CONTENT, CONTENT_FIELDS))
     expected = {row["fixture"]: row["content_fingerprint"] for row in assertions}
     if len(expected) != len(assertions):
-        raise ValueError(f"{EXPECTED_CONTENT}: duplicate manifest expectation")
+        raise ValueError("Duplicate manifest expectation")
     actual = {row[1]: row[-2] for row in rows[1:] if row[0] == "document"}
     if actual.keys() != expected.keys():
         missing = sorted(expected.keys() - actual.keys())
@@ -195,9 +198,9 @@ def write_release_reports(inputs, output, fixtures, memory_reports):
     (output / "release-linux-x64.md").write_text("\n".join(notes) + "\n", encoding="utf-8")
 
 
-def summarize(inputs, output, release=False):
+def summarize(inputs, output, release=False, historical=False):
     baseline, fixtures = read_results(inputs / "report-win-x64" / "corpus-native.csv")
-    check_manifest_content(baseline)
+    check_manifest_content(baseline, historical)
     output.mkdir(parents=True, exist_ok=True)
     with (output / "corpus-results.csv").open("w", encoding="utf-8", newline="") as stream:
         csv.writer(stream).writerows(row for row in baseline if row[0] == "document")
@@ -246,6 +249,7 @@ if __name__ == "__main__":
     parser.add_argument("inputs", type=Path, nargs="?")
     parser.add_argument("output", type=Path, nargs="?")
     parser.add_argument("--release", action="store_true", help="Require timing and runner reports for all runtimes")
+    parser.add_argument("--historical", action="store_true", help="Require the historical DASH fixtures")
     parser.add_argument("--check-content", type=Path, metavar="CORPUS_CSV",
                         help="Check fingerprints in a single native corpus report")
     args = parser.parse_args()
@@ -254,11 +258,11 @@ if __name__ == "__main__":
             if args.inputs or args.output or args.release:
                 parser.error("--check-content takes only a corpus CSV")
             rows, fixtures = read_results(args.check_content)
-            check_manifest_content(rows)
+            check_manifest_content(rows, args.historical)
             print(f"{len(fixtures)} manifest content fingerprints match.")
         else:
             if not args.inputs or not args.output:
                 parser.error("supply inputs and output, or use --check-content")
-            summarize(args.inputs, args.output, args.release)
+            summarize(args.inputs, args.output, args.release, args.historical)
     except (OSError, ValueError) as error:
         parser.exit(1, f"{error}\n")
