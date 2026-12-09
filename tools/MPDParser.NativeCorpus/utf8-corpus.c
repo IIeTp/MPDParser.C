@@ -59,6 +59,8 @@ static struct {
     typeof(&mpd_hls_read_packed_media_utf8) hls_packed_media;
     typeof(&mpd_hls_prepare_packed_media_source_utf8) hls_prepare_source;
     typeof(&mpd_hls_read_prepared_packed_media_source_utf8) hls_read_source;
+    typeof(&mpd_hls_prepare_packed_media_source_with_context_utf8) hls_prepare_context_source;
+    typeof(&mpd_hls_read_prepared_packed_media_source_with_context_utf8) hls_read_context_source;
     typeof(&mpd_hls_write_compact_media_row_utf8) hls_write_row;
     typeof(&mpd_dash_read_utf8) dash_read;
     typeof(&mpd_find_dash_xml_control_utf8) find_control;
@@ -134,6 +136,12 @@ static void load_api(const test_path_char *candidate_path)
         "mpd_hls_read_prepared_packed_media_source_utf8");
     if ((api.hls_prepare_source == NULL) != (api.hls_read_source == NULL))
         fail("The parsing library exposes an incomplete HLS packed source interface.");
+    api.hls_prepare_context_source = (typeof(api.hls_prepare_context_source))test_library_symbol(candidate,
+        "mpd_hls_prepare_packed_media_source_with_context_utf8");
+    api.hls_read_context_source = (typeof(api.hls_read_context_source))test_library_symbol(candidate,
+        "mpd_hls_read_prepared_packed_media_source_with_context_utf8");
+    if ((api.hls_prepare_context_source == NULL) != (api.hls_read_context_source == NULL))
+        fail("The parsing library exposes an incomplete HLS source context interface.");
     api.hls_write_row = (typeof(api.hls_write_row))get_export(candidate, "mpd_hls_write_compact_media_row_utf8");
     api.dash_read = (typeof(api.dash_read))get_export(candidate, "mpd_dash_read_utf8");
     api.find_control = (typeof(api.find_control))get_export(candidate, "mpd_find_dash_xml_control_utf8");
@@ -1697,18 +1705,43 @@ static int32_t prepare_hls_delta_seed(const char *path, const mpd_hls_compact_wo
         uint8_t *scratch = resize_corpus_heap(NULL, window + retained + pending, corpus_source);
         if (!scratch)
             fail("HLS source buffer allocation failed.");
-        const mpd_hls_seekable_source source = {
+        mpd_hls_seekable_source source = {
             .read_at = read_fixture_at, .context = &previous, .length = previous_length,
             .window = scratch, .window_capacity = window,
             .retained = scratch + window, .retained_capacity = retained,
             .pending = scratch + window + retained, .pending_capacity = pending
         };
         mpd_hls_prepared_packed_media_source prepared;
-        const int32_t measured = api.hls_prepare_source(&source, hls_base, hls_base_length, &prepared);
+        int32_t measured = api.hls_prepare_source(&source, hls_base, hls_base_length, &prepared);
+        mpd_hls_source_variable_workspace variables = {0};
+        if (measured == MPD_HLS_MEDIA_UNSUPPORTED && api.hls_prepare_context_source) {
+            corpus_heap.phase = "hls-delta-context-seed";
+            enum { raw_block = 64 * 1024, expanded_block = 128 * 1024, definition_bytes = 2048, query_bytes = 2048 };
+            release_corpus_heap(scratch);
+            scratch = resize_corpus_heap(NULL, raw_block + retained + pending + expanded_block + definition_bytes +
+                query_bytes, corpus_source);
+            if (!scratch)
+                fail("HLS source context buffer allocation failed.");
+            source.window = scratch;
+            source.window_capacity = raw_block;
+            source.retained = scratch + raw_block;
+            source.pending = source.retained + retained;
+            variables.variables = *expansion->expansion;
+            variables.block = source.pending + pending;
+            variables.block_capacity = expanded_block;
+            variables.definitions = variables.block + expanded_block;
+            variables.definition_capacity = definition_bytes;
+            variables.variables.query_values = variables.definitions + definition_bytes;
+            variables.variables.query_capacity = query_bytes;
+            measured = api.hls_prepare_context_source(&source, hls_base, hls_base_length, expansion->variables,
+                &variables, &prepared);
+        }
         int32_t status = measured;
         if (measured == 0) {
             work->seed = media_test_workspace(&prepared.storage.media);
-            status = api.hls_read_source(&prepared, &work->seed, &work->previous);
+            status = variables.block
+                ? api.hls_read_context_source(&prepared, expansion->variables, &variables, &work->seed, &work->previous)
+                : api.hls_read_source(&prepared, &work->seed, &work->previous);
             work->seed.storage = NULL;
         }
         fclose(previous.file);

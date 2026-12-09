@@ -412,6 +412,99 @@ static void append_replay(line_replay *replay, const uint8_t *bytes, int32_t len
     replay->length = next;
 }
 
+typedef struct {
+    hls_source_expansion *state;
+    expansion_table table;
+    line_replay replay;
+    int32_t raw_length;
+} source_expansion_block;
+
+static int32_t own_source_definition(source_expansion_block *block, const uint8_t **text, int32_t length)
+{
+    const uintptr_t offset = (uintptr_t)*text - (uintptr_t)block->table.source;
+    if (length == 0 || offset >= (uint32_t)block->raw_length)
+        return 0;
+    hls_source_expansion *state = block->state;
+    const mpd_hls_source_variable_workspace *work = state->workspace;
+    if (length > work->definition_capacity - state->definition_bytes)
+        return MPD_HLS_CAPACITY;
+    uint8_t *owned = work->definitions + state->definition_bytes;
+    __builtin_memcpy(owned, *text, (size_t)length);
+    state->definition_bytes += length;
+    *text = owned;
+    return 0;
+}
+
+static int32_t expand_source_token(void *context, variable_token token)
+{
+    source_expansion_block *block = context;
+    const int32_t previous = block->table.variable_count;
+    const mpd_hls_variable *reference;
+    const int32_t status = apply_variable_token(&block->table, token, &reference);
+    if (status < 0)
+        return status;
+    if (status == 0) {
+        if (block->table.variable_count == previous)
+            return 0;
+        // Definitions in this window must survive the next raw refill.
+        mpd_hls_variable *variable = block->table.work->variables + previous;
+        const int32_t name = own_source_definition(block, &variable->name, variable->name_length);
+        return name < 0 ? name : own_source_definition(block, &variable->value, variable->value_length);
+    }
+
+    line_replay *replay = &block->replay;
+    append_replay(replay, block->table.source + replay->position, token.start - replay->position);
+    append_replay(replay, reference->value, reference->value_length);
+    replay->position = token.start + token.length;
+    replay->replaced = true;
+    block->state->expanded_length += (int64_t)reference->value_length - token.length;
+    return replay->length > replay->capacity ? MPD_HLS_CAPACITY : 0;
+}
+
+int32_t hls_expand_source_block(hls_source_expansion *state, bool restart, const uint8_t *raw, int32_t raw_length,
+    const uint8_t **expanded, int32_t *expanded_length)
+{
+    if (restart) {
+        if (!valid_variable_options(&state->options))
+            return MPD_HLS_INVALID;
+        state->expanded_length = 0;
+        state->variable_count = state->query_used = state->definition_bytes = 0;
+    }
+    if (mpd_validate_utf8(raw, raw_length) < 0)
+        return MPD_HLS_INVALID;
+    state->expanded_length += raw_length;
+    const mpd_hls_source_variable_workspace *work = state->workspace;
+    source_expansion_block block = {
+        .state = state, .raw_length = raw_length,
+        .table = {.source = raw, .options = &state->options, .work = &work->variables,
+            .variable_count = state->variable_count, .query_used = state->query_used},
+        .replay = {.output = work->block, .capacity = work->block_capacity}
+    };
+    const uint8_t *cursor = raw, *end = raw + raw_length;
+    mpd_hls_line slice;
+    int32_t first;
+    while (mpd_hls_next_variable_line_utf8(raw, end, &cursor, &slice, &first)) {
+        const int32_t status = mpd_hls_visit_variable_line_utf8(raw, slice, first, expand_source_token, &block);
+        if (status < 0)
+            return status;
+    }
+    if (state->expanded_length > expansion_limit(&state->options) || state->expanded_length > INT32_MAX)
+        return MPD_HLS_EXPANDED_LIMIT;
+    state->variable_count = block.table.variable_count;
+    state->query_used = block.table.query_used;
+    if (!block.replay.replaced) {
+        *expanded = raw;
+        *expanded_length = raw_length;
+        return 0;
+    }
+    append_replay(&block.replay, raw + block.replay.position, raw_length - block.replay.position);
+    if (block.replay.length > block.replay.capacity)
+        return MPD_HLS_CAPACITY;
+    *expanded = block.replay.length != 0 ? work->block : raw;
+    *expanded_length = (int32_t)block.replay.length;
+    return 0;
+}
+
 static int32_t replay_token(void *state, variable_token token)
 {
     line_replay *replay = state;

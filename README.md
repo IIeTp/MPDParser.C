@@ -4,7 +4,7 @@ The C23 library parses MPEG-DASH and HLS as UTF-8 and returns C records in calle
 
 Include [mpdparser.h](native/MPDParser.C/mpdparser.h) from a C23 application. For seekable DASH input use **mpd_dash_read_source_snapshot_utf8** and **mpd_dash_plan_source_track_utf8**. For DASH bytes already in memory use **mpd_dash_read_snapshot_utf8** and **mpd_dash_plan_snapshot_track_with_list_utf8**. For ready HLS data use **mpd_hls_read_streamed_master_utf8** for master playlists and **mpd_hls_read_compact_media_utf8** for media playlists. Binary index kernels are available in the same DLL.
 
-For a complete seekable HLS media playlist with long media or part URLs, use **mpd_hls_prepare_packed_media_source_utf8** and **mpd_hls_read_prepared_packed_media_source_utf8** to build packed output from a bounded input window. Allocate the result workspace from the prepared storage sizes. The source and preparation buffers can be released after a successful read. Variable expansion and delta history use the contiguous interfaces.
+For a complete seekable HLS media playlist with long media or part URLs, use **mpd_hls_prepare_packed_media_source_utf8** and **mpd_hls_read_prepared_packed_media_source_utf8** to build packed output from a bounded input window. For a complete playlist with `EXT-X-DEFINE`, use the corresponding **with_context** functions to expand one input block at a time. Allocate the result workspace from the prepared storage sizes. The source and preparation buffers can be released after a successful read. Apply delta updates with **mpd_hls_read_packed_media_utf8** and the previous snapshot.
 
 ## NuGet
 

@@ -2,10 +2,13 @@
 
 static_assert(sizeof(mpd_hls_prepared_media_source) == 152 &&
     sizeof(mpd_hls_prepared_packed_media_source) == 2920, "HLS prepared source ABI");
-enum { source_direct_declarations = 1, source_retry_declarations = 1 };
+enum { source_direct_declarations = 1, source_context_supplied = 2, source_retry_declarations = 1 };
 
 typedef struct {
     const mpd_hls_seekable_source *source;
+    hls_source_expansion *expansion;
+    const uint8_t *block;
+    int32_t block_length;
     int32_t fetched, buffered, consumed, retained, borrowed, longest_media;
     bool pending_uri, declaration_capacity;
 } hls_source_reader;
@@ -23,6 +26,27 @@ static bool valid_seekable_source(const mpd_hls_seekable_source *source)
         !source_overlap(source->window, source->window_capacity, source->retained, source->retained_capacity) &&
         !source_overlap(source->window, source->window_capacity, source->pending, source->pending_capacity) &&
         !source_overlap(source->retained, source->retained_capacity, source->pending, source->pending_capacity);
+}
+
+static bool valid_source_expansion(const mpd_hls_seekable_source *source,
+    const mpd_hls_source_variable_workspace *work)
+{
+    int32_t variable_bytes;
+    if (!work || ckd_mul(&variable_bytes, work->variables.variable_capacity, sizeof(mpd_hls_variable)))
+        return false;
+    const uint8_t *buffers[] = {source->window, source->retained, source->pending,
+        (const uint8_t *)work->variables.variables, work->variables.query_values, work->definitions, work->block};
+    const int32_t capacities[] = {source->window_capacity, source->retained_capacity, source->pending_capacity,
+        variable_bytes, work->variables.query_capacity, work->definition_capacity, work->block_capacity};
+    for (size_t i = 3; i < sizeof buffers / sizeof *buffers; ++i) {
+        if (!valid_buffer(buffers[i], capacities[i]))
+            return false;
+        for (size_t j = 0; j < i; ++j) {
+            if (source_overlap(buffers[i], capacities[i], buffers[j], capacities[j]))
+                return false;
+        }
+    }
+    return true;
 }
 
 // Only the freshly read suffix can complete the carried partial line. The
@@ -58,8 +82,17 @@ static int32_t next_source_block(hls_source_reader *reader, const uint8_t **begi
                 continue;
         }
         reader->consumed = complete;
-        *begin = reader->buffered == reader->fetched ? mpd_skip_utf8_bom(window, complete) : window;
-        *end = window + complete;
+        const bool first = reader->buffered == reader->fetched;
+        reader->block = window;
+        reader->block_length = complete;
+        if (reader->expansion) {
+            const int32_t status = hls_expand_source_block(reader->expansion, first, window, complete,
+                &reader->block, &reader->block_length);
+            if (status < 0)
+                return status;
+        }
+        *begin = first ? mpd_skip_utf8_bom(reader->block, reader->block_length) : reader->block;
+        *end = reader->block + reader->block_length;
         return 1;
     }
 }
@@ -69,10 +102,10 @@ typedef struct {
     bool header, started, utf8, requires_contiguous;
 } hls_source_scan;
 
-static bool source_block_requires_contiguous(const uint8_t *begin, const uint8_t *end)
+static bool source_block_requires_contiguous(const uint8_t *begin, const uint8_t *end, bool expanded)
 {
     const uint8_t *cursor = begin, *skip_search = begin;
-    while ((cursor = mpd_find_either_byte(cursor, end, '{', '#')) < end) {
+    while ((cursor = mpd_find_either_byte(cursor, end, expanded ? '#' : '{', '#')) < end) {
         const uint8_t *marker = cursor++;
         if (*marker == '{') {
             if (cursor < end && *cursor == '$')
@@ -80,7 +113,7 @@ static bool source_block_requires_contiguous(const uint8_t *begin, const uint8_t
             continue;
         }
         const size_t remaining = (size_t)(end - marker);
-        if (mpd_match_ascii_prefix(marker, remaining, "#EXT-X-DEFINE", 13, false))
+        if (!expanded && mpd_match_ascii_prefix(marker, remaining, "#EXT-X-DEFINE", 13, false))
             return true;
         if (marker < skip_search || !mpd_match_ascii_prefix(marker, remaining, "#EXT-X-SKIP:", 12, false))
             continue;
@@ -96,7 +129,7 @@ static bool source_block_requires_contiguous(const uint8_t *begin, const uint8_t
     return false;
 }
 
-static void inspect_source_block(hls_source_scan *scan, const uint8_t *begin, const uint8_t *end)
+static void inspect_source_block(hls_source_scan *scan, const uint8_t *begin, const uint8_t *end, bool expanded)
 {
     if (!scan->started) {
         const uint8_t *trimmed = mpd_skip_utf8_space(begin, end);
@@ -105,14 +138,14 @@ static void inspect_source_block(hls_source_scan *scan, const uint8_t *begin, co
             scan->header = mpd_match_ascii_prefix(trimmed, (size_t)(end - trimmed), "#extm3u", 7, true);
         }
     }
-    if (scan->utf8)
+    if (scan->utf8 && !expanded)
         scan->utf8 = media_utf8_valid(begin, end);
     if (!(scan->markers & HLS_PLAYLIST_HAS_TARGET))
         scan->markers |= mpd_hls_playlist_markers(begin, (int32_t)(end - begin));
     if (!scan->utf8 || scan->requires_contiguous)
         return;
 
-    scan->requires_contiguous = source_block_requires_contiguous(begin, end);
+    scan->requires_contiguous = source_block_requires_contiguous(begin, end, expanded);
 }
 
 static int32_t finish_seekable_scan(const hls_source_scan *scan)
@@ -160,7 +193,7 @@ static int32_t retain_source_events(hls_source_reader *reader, hls_media_event *
     bool retained = false;
     for (int32_t i = 0; i < *count; ++i) {
         hls_media_event *event = events + i;
-        const uint8_t *text = reader->source->window + event->start;
+        const uint8_t *text = reader->block + event->start;
         switch (event->kind) {
         case MPD_HLS_EVENT_OTHER: {
             if (direct_declarations ||
@@ -218,7 +251,7 @@ typedef struct {
     mpd_hls_live_text *const *slots, int32_t slot_count)
 {
     const mpd_hls_seekable_source *source = reader->source;
-    const uintptr_t window = (uintptr_t)source->window;
+    const uintptr_t window = (uintptr_t)reader->block;
     const int32_t high = source->retained_capacity;
     const uintptr_t tail = (uintptr_t)source->retained + (uint32_t)(high - reader->borrowed);
     hls_borrowed_text refs[borrowed_reference_limit];
@@ -229,7 +262,7 @@ typedef struct {
             continue;
         const uintptr_t bytes = (uintptr_t)slot->bytes;
         const bool carried = bytes - tail < (uint32_t)reader->borrowed;
-        if (!carried && bytes - window >= (uint32_t)source->window_capacity)
+        if (!carried && bytes - window >= (uint32_t)reader->block_length)
             continue;
         const uint8_t *end = slot->bytes + slot->length;
         int32_t pos = count++;
@@ -296,14 +329,14 @@ typedef struct {
 
 // Source-only signed offsets identify retained text. The ordinary consumers
 // see one buffer and nonnegative offsets, as in the contiguous path.
-static inline int32_t next_source_group(hls_media_event *events, int32_t count, const mpd_hls_seekable_source *source,
+static inline int32_t next_source_group(hls_media_event *events, int32_t count, const hls_source_reader *reader,
     const uint8_t **bytes)
 {
     const bool retained = events[0].start < 0;
     int32_t end = 1;
     while (end < count && (events[end].start < 0) == retained)
         ++end;
-    *bytes = retained ? source->retained : source->window;
+    *bytes = retained ? reader->source->retained : reader->block;
     if (retained) {
         for (int32_t i = 0; i < end; ++i)
             events[i].start -= INT32_MIN;
@@ -312,17 +345,17 @@ static inline int32_t next_source_group(hls_media_event *events, int32_t count, 
 }
 
 static int32_t read_seekable_media_events(live_state *state, const mpd_hls_seekable_source *source,
-    const uint8_t *effective_url, int32_t url_length)
+    hls_source_expansion *expansion, const uint8_t *effective_url, int32_t url_length)
 {
-    hls_source_reader reader = {.source = source};
+    hls_source_reader reader = {.source = source, .expansion = expansion};
     hls_media_event events[media_event_batch_capacity];
     const uint8_t *cursor, *end;
     int32_t status = 0, header = 0, index = 0;
     while (header == 0 && (status = next_source_block(&reader, &cursor, &end)) > 0) {
         while (header == 0 && cursor < end) {
-            const int32_t count = mpd_hls_read_media_event_batch(source->window, end, &cursor,
+            const int32_t count = mpd_hls_read_media_event_batch(reader.block, end, &cursor,
                 &reader.pending_uri, events, media_event_batch_capacity);
-            header = hls_source_kernels.read_header(state, source->window, events, index, count);
+            header = hls_source_kernels.read_header(state, reader.block, events, index, count);
             index += count;
         }
     }
@@ -337,24 +370,24 @@ static int32_t read_seekable_media_events(live_state *state, const mpd_hls_seeka
     index = 0;
     if (reader.consumed > 0 && reader.buffered == reader.fetched) {
         // Header inspection never wrote to this first window.
-        cursor = mpd_skip_utf8_bom(source->window, reader.consumed);
-        end = source->window + reader.consumed;
+        cursor = mpd_skip_utf8_bom(reader.block, reader.block_length);
+        end = reader.block + reader.block_length;
         reader.pending_uri = false;
         status = 1;
     } else {
-        reader = (hls_source_reader){.source = source};
+        reader = (hls_source_reader){.source = source, .expansion = expansion};
         status = next_source_block(&reader, &cursor, &end);
     }
     while (status > 0) {
         while (cursor < end) {
-            int32_t count = mpd_hls_read_media_event_batch(source->window, end, &cursor,
+            int32_t count = mpd_hls_read_media_event_batch(reader.block, end, &cursor,
                 &reader.pending_uri, events, media_event_batch_capacity);
             const int32_t prepared = retain_source_events(&reader, events, &count, false, state->own_source_declarations);
             if (prepared < 0)
                 return prepared;
             for (int32_t i = 0; i < count;) {
-                const uint8_t *bytes = source->window;
-                const int32_t group = prepared == 0 ? count : next_source_group(events + i, count - i, source, &bytes);
+                const uint8_t *bytes = reader.block;
+                const int32_t group = prepared == 0 ? count : next_source_group(events + i, count - i, &reader, &bytes);
                 const int32_t read = hls_source_kernels.read_events(state, bytes, events + i, index, group);
                 if (read < 0)
                     return read;
@@ -424,9 +457,10 @@ static int32_t read_seekable_media_events(live_state *state, const mpd_hls_seeka
 }
 
 [[gnu::noinline]] static int32_t measure_seekable_storage(const mpd_hls_seekable_source *source,
-    media_storage_measure *measure, packed_media_measure *packed, mpd_hls_media_capacity *counts, bool direct_declarations)
+    hls_source_expansion *expansion, media_storage_measure *measure, packed_media_measure *packed,
+    mpd_hls_media_capacity *counts, bool direct_declarations)
 {
-    hls_source_reader reader = {.source = source};
+    hls_source_reader reader = {.source = source, .expansion = expansion};
     hls_source_scan scan = {.utf8 = true};
     // Keep the sizing frame below one stack page in the freestanding build.
     enum { sizing_batch_capacity = 32 };
@@ -435,17 +469,17 @@ static int32_t read_seekable_media_events(live_state *state, const mpd_hls_seeka
     const uint8_t *cursor, *end;
     int32_t status, measure_status = 0;
     while ((status = next_source_block(&reader, &cursor, &end)) > 0) {
-        inspect_source_block(&scan, cursor, end);
+        inspect_source_block(&scan, cursor, end, expansion != NULL);
         // Finish validating the input even when sizing cannot accept it.
         if (measure_status < 0 || !scan.utf8 || scan.requires_contiguous)
             continue;
         while (cursor < end && measure_status >= 0) {
-            int32_t count = mpd_hls_read_media_event_batch(source->window, end, &cursor,
+            int32_t count = mpd_hls_read_media_event_batch(reader.block, end, &cursor,
                 &reader.pending_uri, events, sizing_batch_capacity);
             const int32_t prepared_events = retain_source_events(&reader, events, &count, true, direct_declarations);
             for (int32_t i = 0; i < count && measure_status >= 0;) {
-                const uint8_t *bytes = source->window;
-                const int32_t group = prepared_events == 0 ? count : next_source_group(events + i, count - i, source, &bytes);
+                const uint8_t *bytes = reader.block;
+                const int32_t group = prepared_events == 0 ? count : next_source_group(events + i, count - i, &reader, &bytes);
                 measure_status = hls_source_kernels.measure_media_events(bytes, events + i, group, counts, measure, packed, false, date_id_filter);
                 i += group;
             }
@@ -476,9 +510,10 @@ static int32_t read_seekable_media_events(live_state *state, const mpd_hls_seeka
 }
 
 [[gnu::noinline]] static int32_t measure_source_declarations(const mpd_hls_seekable_source *source,
-    media_storage_measure *measure, packed_media_measure *packed, mpd_hls_media_capacity *counts, uint32_t *flags)
+    hls_source_expansion *expansion, media_storage_measure *measure, packed_media_measure *packed,
+    mpd_hls_media_capacity *counts, uint32_t *flags)
 {
-    const int32_t status = measure_seekable_storage(source, measure, packed, counts, false);
+    const int32_t status = measure_seekable_storage(source, expansion, measure, packed, counts, false);
     if (status != source_retry_declarations)
         return status;
     *measure = (media_storage_measure){.base = measure->base, .shared = measure->shared,
@@ -492,7 +527,7 @@ static int32_t read_seekable_media_events(live_state *state, const mpd_hls_seeka
     }
     // Validate the entire input on this pass. Only the exact no-update case
     // has enough output space to own declarations directly during playback.
-    const int32_t retry = measure_seekable_storage(source, measure, packed, counts, true);
+    const int32_t retry = measure_seekable_storage(source, expansion, measure, packed, counts, true);
     if (retry < 0)
         return retry;
     if (measure->date_conservative || measure->date_update_count)
@@ -501,7 +536,7 @@ static int32_t read_seekable_media_events(live_state *state, const mpd_hls_seeka
     return 0;
 }
 
-int32_t mpd_hls_prepare_media_source_utf8(const mpd_hls_seekable_source *source,
+static int32_t prepare_media_source(const mpd_hls_seekable_source *source, hls_source_expansion *expansion,
     const uint8_t *effective_url, int32_t url_length, mpd_hls_prepared_media_source *prepared)
 {
     if (!prepared)
@@ -515,7 +550,7 @@ int32_t mpd_hls_prepare_media_source_utf8(const mpd_hls_seekable_source *source,
     mpd_url_prepare_base(&measure.base, effective_url, (size_t)url_length);
     measure.shared = mpd_url_shared_directory(&measure.base);
     mpd_hls_media_storage *storage = &prepared->storage;
-    int32_t status = measure_source_declarations(source, &measure, NULL, &storage->rows, &prepared->private_flags);
+    int32_t status = measure_source_declarations(source, expansion, &measure, NULL, &storage->rows, &prepared->private_flags);
     if (status < 0)
         return status;
     status = finish_ordinary_storage(&measure, measure.bytes, storage);
@@ -526,6 +561,12 @@ int32_t mpd_hls_prepare_media_source_utf8(const mpd_hls_seekable_source *source,
     prepared->effective_url = effective_url;
     prepared->url_length = url_length;
     return 0;
+}
+
+int32_t mpd_hls_prepare_media_source_utf8(const mpd_hls_seekable_source *source,
+    const uint8_t *effective_url, int32_t url_length, mpd_hls_prepared_media_source *prepared)
+{
+    return prepare_media_source(source, NULL, effective_url, url_length, prepared);
 }
 
 int32_t mpd_hls_read_prepared_compact_media_source_utf8(const mpd_hls_prepared_media_source *prepared,
@@ -542,13 +583,13 @@ int32_t mpd_hls_read_prepared_compact_media_source_utf8(const mpd_hls_prepared_m
         return MPD_HLS_MEDIA_UNSUPPORTED;
     mpd_hls_compact_workspace work = *workspace;
     work.storage = &prepared->storage;
-    return read_compact_media(NULL, 0, &prepared->source, prepared->private_flags == source_direct_declarations,
+    return read_compact_media(NULL, 0, &prepared->source, NULL, prepared->private_flags == source_direct_declarations,
         prepared->effective_url, prepared->url_length,
         NULL, &work, NULL, NULL, result);
 }
 
 [[gnu::noinline]] static int32_t finish_seekable_packed_storage(const mpd_hls_seekable_source *source,
-    const uint8_t *effective_url, int32_t url_length, packed_media_measure *packed,
+    hls_source_expansion *expansion, const uint8_t *effective_url, int32_t url_length, packed_media_measure *packed,
     mpd_hls_packed_media_storage *storage, uint32_t *flags)
 {
     media_storage_measure measure = {
@@ -556,13 +597,13 @@ int32_t mpd_hls_read_prepared_compact_media_source_utf8(const mpd_hls_prepared_m
     };
     mpd_url_prepare_base(&measure.base, effective_url, (size_t)url_length);
     measure.shared = mpd_url_shared_directory(&measure.base);
-    const int32_t measured = measure_source_declarations(source, &measure, packed, &storage->media.rows, flags);
+    const int32_t measured = measure_source_declarations(source, expansion, &measure, packed, &storage->media.rows, flags);
     if (measured < 0)
         return measured;
     const int32_t status = finish_packed_storage(&measure, packed, true, NULL, storage);
     if (status == MPD_HLS_CAPACITY && !storage->segments.bytes && !storage->parts.bytes) {
         mpd_hls_prepared_media_source ordinary;
-        const int32_t retry = mpd_hls_prepare_media_source_utf8(source, effective_url, url_length, &ordinary);
+        const int32_t retry = prepare_media_source(source, expansion, effective_url, url_length, &ordinary);
         if (retry == 0) {
             storage->media = ordinary.storage;
             *flags = ordinary.private_flags;
@@ -587,16 +628,17 @@ int32_t mpd_hls_read_prepared_compact_media_source_utf8(const mpd_hls_prepared_m
 }
 
 [[gnu::noinline]] static int32_t prepare_seekable_packed_parts(const mpd_hls_seekable_source *source,
-    const uint8_t *effective_url, int32_t url_length, hls_packed_probe *segments,
+    hls_source_expansion *expansion, const uint8_t *effective_url, int32_t url_length, hls_packed_probe *segments,
     mpd_hls_packed_media_storage *storage, uint32_t *flags)
 {
     hls_packed_probe parts = {.allow_wide = true};
     packed_media_measure packed = {.segments = segments, .parts = &parts, .keep_ordinary = true, .ordinary.available = true};
-    return finish_seekable_packed_storage(source, effective_url, url_length, &packed, storage, flags);
+    return finish_seekable_packed_storage(source, expansion, effective_url, url_length, &packed, storage, flags);
 }
 
-int32_t mpd_hls_prepare_packed_media_source_utf8(const mpd_hls_seekable_source *source,
-    const uint8_t *effective_url, int32_t url_length, mpd_hls_prepared_packed_media_source *prepared)
+static int32_t prepare_packed_media_source(const mpd_hls_seekable_source *source,
+    const uint8_t *effective_url, int32_t url_length, hls_source_expansion *expansion,
+    mpd_hls_prepared_packed_media_source *prepared)
 {
     if (!prepared)
         return MPD_HLS_INVALID;
@@ -607,31 +649,78 @@ int32_t mpd_hls_prepare_packed_media_source_utf8(const mpd_hls_seekable_source *
     mpd_hls_packed_media_storage *storage = &prepared->storage;
     storage->media = (mpd_hls_media_storage){0};
     storage->segments.bytes = storage->segments.header_bytes = storage->parts.bytes = storage->parts.header_bytes = 0;
-    if (!valid_buffer(effective_url, url_length) || !valid_seekable_source(source))
+    if (!valid_buffer(effective_url, url_length) || !valid_seekable_source(source) ||
+        (expansion && !valid_source_expansion(source, expansion->workspace)))
         return MPD_HLS_INVALID;
     hls_packed_probe segments = {.allow_wide = true};
-    const int32_t status = prepare_seekable_packed_parts(source, effective_url, url_length, &segments, storage, &prepared->private_flags);
+    const int32_t status = prepare_seekable_packed_parts(source, expansion, effective_url, url_length, &segments,
+        storage, &prepared->private_flags);
     if (status < 0)
         return status;
     prepared->source = *source;
     prepared->effective_url = effective_url;
     prepared->url_length = url_length;
+    if (expansion)
+        prepared->private_flags |= source_context_supplied;
     return 0;
 }
 
-int32_t mpd_hls_read_prepared_packed_media_source_utf8(const mpd_hls_prepared_packed_media_source *prepared,
-    const mpd_hls_compact_workspace *workspace, mpd_hls_compact_snapshot *result)
+int32_t mpd_hls_prepare_packed_media_source_utf8(const mpd_hls_seekable_source *source,
+    const uint8_t *effective_url, int32_t url_length, mpd_hls_prepared_packed_media_source *prepared)
+{
+    return prepare_packed_media_source(source, effective_url, url_length, NULL, prepared);
+}
+
+int32_t mpd_hls_prepare_packed_media_source_with_context_utf8(const mpd_hls_seekable_source *source,
+    const uint8_t *effective_url, int32_t url_length, const mpd_hls_variable_options *options,
+    const mpd_hls_source_variable_workspace *expansion_workspace, mpd_hls_prepared_packed_media_source *prepared)
+{
+    hls_source_expansion expansion = {.workspace = expansion_workspace};
+    if (options)
+        expansion.options = *options;
+    expansion.options.effective_url = effective_url;
+    expansion.options.effective_url_length = url_length;
+    return prepare_packed_media_source(source, effective_url, url_length, &expansion, prepared);
+}
+
+static int32_t read_prepared_packed_media_source(const mpd_hls_prepared_packed_media_source *prepared,
+    hls_source_expansion *expansion, const mpd_hls_compact_workspace *workspace,
+    mpd_hls_compact_snapshot *result)
 {
     if (!result)
         return MPD_HLS_INVALID;
     *result = (mpd_hls_compact_snapshot){0};
     if (!prepared || !valid_seekable_source(&prepared->source) || !workspace ||
-        !valid_buffer(prepared->effective_url, prepared->url_length))
+        !valid_buffer(prepared->effective_url, prepared->url_length) ||
+        ((prepared->private_flags & source_context_supplied) != 0) != (expansion != NULL) ||
+        (expansion && !valid_source_expansion(&prepared->source, expansion->workspace)))
         return MPD_HLS_INVALID;
     if (workspace->expansion || workspace->variables)
         return MPD_HLS_MEDIA_UNSUPPORTED;
+    if (expansion) {
+        expansion->options.effective_url = prepared->effective_url;
+        expansion->options.effective_url_length = prepared->url_length;
+    }
     uint8_t row_url[hls_packed_affix_bytes];
-    return read_compact_media(NULL, 0, &prepared->source, prepared->private_flags == source_direct_declarations,
+    return read_compact_media(NULL, 0, &prepared->source, expansion,
+        (prepared->private_flags & source_direct_declarations) != 0,
         prepared->effective_url, prepared->url_length,
         NULL, workspace, &prepared->storage, row_url, result);
+}
+
+int32_t mpd_hls_read_prepared_packed_media_source_utf8(const mpd_hls_prepared_packed_media_source *prepared,
+    const mpd_hls_compact_workspace *workspace, mpd_hls_compact_snapshot *result)
+{
+    return read_prepared_packed_media_source(prepared, NULL, workspace, result);
+}
+
+int32_t mpd_hls_read_prepared_packed_media_source_with_context_utf8(
+    const mpd_hls_prepared_packed_media_source *prepared, const mpd_hls_variable_options *options,
+    const mpd_hls_source_variable_workspace *expansion_workspace, const mpd_hls_compact_workspace *workspace,
+    mpd_hls_compact_snapshot *result)
+{
+    hls_source_expansion expansion = {.workspace = expansion_workspace};
+    if (options)
+        expansion.options = *options;
+    return read_prepared_packed_media_source(prepared, &expansion, workspace, result);
 }

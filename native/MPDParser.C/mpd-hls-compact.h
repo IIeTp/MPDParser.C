@@ -162,6 +162,30 @@ int32_t mpd_hls_prepare_packed_media_source_utf8(const mpd_hls_seekable_source *
 int32_t mpd_hls_read_prepared_packed_media_source_utf8(const mpd_hls_prepared_packed_media_source *prepared,
     const mpd_hls_compact_workspace *workspace, mpd_hls_compact_snapshot *result);
 
+typedef struct {
+    mpd_hls_variable_workspace variables;
+    uint8_t *definitions, *block;
+    int32_t definition_capacity, block_capacity;
+} mpd_hls_source_variable_workspace;
+
+// Expands DEFINE during sizing and playback of a full media snapshot. Delta
+// updates use the contiguous APIs with a previous snapshot.
+// From variables, supply only the variable records and query-value workspace.
+// definitions owns the referenced variable names and values from raw blocks.
+// block holds one expanded raw window. A short buffer returns MPD_HLS_CAPACITY.
+// Keep the source, effective URL, options and imported variables unchanged
+// through read. The source window, retained and pending buffers, DEFINE
+// scratch, borrowed options and result workspace must be disjoint.
+// The result owns its text. Source and scratch can be released after read.
+int32_t mpd_hls_prepare_packed_media_source_with_context_utf8(const mpd_hls_seekable_source *source,
+    const uint8_t *effective_url, int32_t url_length, const mpd_hls_variable_options *options,
+    const mpd_hls_source_variable_workspace *expansion_workspace,
+    mpd_hls_prepared_packed_media_source *prepared);
+int32_t mpd_hls_read_prepared_packed_media_source_with_context_utf8(
+    const mpd_hls_prepared_packed_media_source *prepared, const mpd_hls_variable_options *options,
+    const mpd_hls_source_variable_workspace *expansion_workspace, const mpd_hls_compact_workspace *workspace,
+    mpd_hls_compact_snapshot *result);
+
 // Measures storage for unchanged source, URL, and previous snapshot. Only
 // variable options, replay workspace and line scratch are read from expansion.
 // Rows and text are allocated by the caller after sizing. The URL plan can

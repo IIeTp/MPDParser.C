@@ -3261,7 +3261,7 @@ int32_t mpd_hls_measure_packed_media_with_ranges_utf8(const uint8_t *source, int
 
 #ifdef MPD_HLS_PREPARED_TU
 static int32_t read_seekable_media_events(live_state *state, const mpd_hls_seekable_source *source,
-    const uint8_t *effective_url, int32_t url_length);
+    hls_source_expansion *expansion, const uint8_t *effective_url, int32_t url_length);
 #endif
 
 static int32_t prepare_packed_writer(const mpd_hls_compact_rows *rows, hls_packed_view *writer)
@@ -3278,7 +3278,7 @@ static int32_t prepare_packed_writer(const mpd_hls_compact_rows *rows, hls_packe
 }
 static int32_t read_media(const uint8_t *source, int32_t length, const uint8_t *effective_url, int32_t url_length,
 #ifdef MPD_HLS_PREPARED_TU
-    const mpd_hls_seekable_source *seekable, bool own_source_declarations,
+    const mpd_hls_seekable_source *seekable, hls_source_expansion *expansion, bool own_source_declarations,
     const mpd_hls_compact_workspace *compact_work, const mpd_hls_compact_snapshot *compact_previous,
 #else
     const mpd_hls_compact_workspace *compact_work, const mpd_hls_compact_snapshot *compact_previous,
@@ -3342,7 +3342,7 @@ static int32_t read_media(const uint8_t *source, int32_t length, const uint8_t *
 #ifdef MPD_HLS_PREPARED_TU
     if (seekable) {
         state.own_source_declarations = own_source_declarations;
-        status = read_seekable_media_events(&state, seekable, effective_url, url_length);
+        status = read_seekable_media_events(&state, seekable, expansion, effective_url, url_length);
     } else
         status = lines.edit_count ? read_expanded_lines(&state, lines, effective_url, url_length)
             : read_streamed_events(&state, source, length, effective_url, url_length, lines.source != NULL);
@@ -3459,7 +3459,7 @@ static bool packed_rows_complete(const mpd_hls_compact_rows *rows)
 
 #ifdef MPD_HLS_PREPARED_TU
 static int32_t read_compact_media(const uint8_t *source, int32_t length, const mpd_hls_seekable_source *seekable,
-    bool own_source_declarations,
+    hls_source_expansion *expansion, bool own_source_declarations,
 #else
 static int32_t read_compact_media(const uint8_t *source, int32_t length,
 #endif
@@ -3520,7 +3520,8 @@ static int32_t read_compact_media(const uint8_t *source, int32_t length,
 
     mpd_hls_live_text prefix = {0};
 #ifdef MPD_HLS_PREPARED_TU
-    const int32_t status = read_media(source, length, effective_url, url_length, seekable, own_source_declarations, workspace, previous, &view,
+    const int32_t status = read_media(source, length, effective_url, url_length, seekable, expansion, own_source_declarations,
+        workspace, previous, &view,
 #else
     const int32_t status = read_media(source, length, effective_url, url_length, workspace, previous, &view,
 #endif
