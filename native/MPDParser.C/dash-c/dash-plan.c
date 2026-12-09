@@ -2593,7 +2593,7 @@ static int32_t render_compact_fixed_number_span(const plan *p, const dash_bound_
 }
 
 static inline bool disjoint_time_output(const mpd_dash_plan_workspace *workspace,
-    const mpd_dash_compact_workspace *compact, uint8_t *urls, size_t available, const void *rows, size_t row_bytes)
+    const mpd_dash_compact_workspace *compact, const uint8_t *urls, size_t available, const void *rows, size_t row_bytes)
 {
     // Keep the old write/reload order for overlapping caller storage.
     return !buffers_overlap(urls, available, workspace, sizeof(*workspace)) &&
@@ -2625,11 +2625,11 @@ static inline bool disjoint_time_output(const mpd_dash_plan_workspace *workspace
 
     for (int32_t i = first;;) {
         const int32_t offset = p->result.url_bytes;
-        const int32_t available = workspace->url_capacity - offset;
+        const int32_t remaining = workspace->url_capacity - offset;
         // A successfully bound Time template always emits at least one digit.
-        if (available <= 0)
+        if (remaining <= 0)
             return MPD_DASH_CAPACITY;
-        const int32_t length = dash_render_bound_template(bound, 0, time, workspace->urls + offset, available);
+        const int32_t length = dash_render_bound_template(bound, 0, time, workspace->urls + offset, remaining);
         if (length < 0)
             return length;
 
