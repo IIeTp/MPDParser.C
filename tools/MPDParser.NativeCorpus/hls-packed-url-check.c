@@ -279,11 +279,44 @@ static void check_owned_long_urls(typeof(&mpd_hls_measure_packed_media_utf8) mea
     free(bytes);
 }
 
+enum { signed_url_capacity = 640 };
+
+typedef struct {
+    char (*urls)[signed_url_capacity];
+    int32_t next;
+    bool relative, parts;
+} signed_visit;
+
+static int32_t signed_expected(char *output, const char *url, bool relative)
+{
+    const char *tail = url[0] == '.' ? url + 2 : url;
+    return sprintf(output, "%s%s", relative ? directory : "", tail);
+}
+
+static bool visit_signed_url(void *context, int32_t ordinal, const mpd_hls_live_segment *row, const uint8_t *url,
+    int32_t length)
+{
+    signed_visit *state = context;
+    char expected[signed_url_capacity];
+    assert(ordinal == state->next++);
+    const int32_t expected_length = signed_expected(expected, state->urls[ordinal], state->relative);
+    assert(row && row->duration == (state->parts ? 1 : 4));
+    assert(url && length == expected_length && memcmp(url, expected, (size_t)length) == 0);
+    return true;
+}
+
 static void check_signed_affixes(typeof(&mpd_hls_measure_packed_media_utf8) measure,
     typeof(&mpd_hls_read_packed_media_utf8) read, typeof(&mpd_hls_write_compact_media_row_utf8) write,
+    typeof(&mpd_hls_visit_compact_media_rows_utf8) visit,
     bool relative, int32_t mode)
 {
-    enum { count = 130, padding = 70000, width = 128, url_capacity = 256 };
+    enum { count = 130, padding = 70000, width = 128, url_capacity = signed_url_capacity };
+    const bool variable = mode >= 6;
+    const bool wide_split = mode == 7;
+    char directory_path[402];
+    memset(directory_path, 'x', sizeof directory_path - 2);
+    directory_path[sizeof directory_path - 2] = '/';
+    directory_path[sizeof directory_path - 1] = 0;
     char *playlist = malloc(count * (2 * url_capacity + 96) + padding + 128);
     assert(playlist);
     char urls[count][url_capacity];
@@ -300,19 +333,25 @@ static void check_signed_affixes(typeof(&mpd_hls_measure_packed_media_utf8) meas
         } else {
             static const char alphabet[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
             char token[width + 1];
-            for (int32_t j = 0; j < width; ++j)
+            // An early row still has the first token width, but its shared
+            // literal is too far into the path for a one-byte split offset.
+            const bool long_path = wide_split && i == 1;
+            const int32_t token_width = variable ? 84 + (long_path ? 0 : 4 * (i % 12)) : width;
+            for (int32_t j = 0; j < token_width; ++j)
                 token[j] = mode >= 4 ? alphabet[(j * 33 + i * 19) & 63]
                     : i == 0 ? (char)('0' + j % 10) : hex_char(mode == 1);
-            if (i == count / 2 && mode >= 2 && mode != 4)
+            if (i == count / 2 && mode >= 2 && mode != 4 && !variable)
                 token[width / 2] = mode == 2 ? 'B' : mode == 3 ? 'z' : '+';
-            token[width] = 0;
+            token[token_width] = 0;
             const char *name = i % 3 == 1 ? "long" : "a";
+            const char *nested = long_path ? directory_path : "";
+            const char *token_tail = variable ? "" : "-a";
             if (relative)
-                sprintf(urls[i], "%s%s-%05d.m4s?signature=%s-a&expires=18446744073709551615#video",
-                    i % 2 ? "./" : "", name, i, token);
+                sprintf(urls[i], "%s%s%s-%05d.m4s?signature=%s%s&expires=18446744073709551615#video",
+                    i % 2 ? "./" : "", nested, name, i, token, token_tail);
             else
-                sprintf(urls[i], "https://%s.example.test/%s-%05d.m4s?signature=%s-a&expires=18446744073709551615#video",
-                    name, i % 2 ? "part" : "full", i, token);
+                sprintf(urls[i], "https://%s.example.test/%s%s-%05d.m4s?signature=%s%s&expires=18446744073709551615#video",
+                    name, nested, i % 2 ? "part" : "full", i, token, token_tail);
         }
         at += sprintf(at, "#EXT-X-PART:DURATION=1,URI=\"%s\"\n#EXTINF:4,\n#EXT-X-BYTERANGE:%s\n%s\n",
             urls[i], i == 64 ? "4" : "4@16", urls[i]);
@@ -326,13 +365,20 @@ static void check_signed_affixes(typeof(&mpd_hls_measure_packed_media_utf8) meas
         assert(plan.segments.bytes > 0 && plan.parts.bytes > 0);
         assert(plan.media.text_bytes < count * 250);
     }
+    if (variable && !wide_split) {
+        // The fixed-width token alone takes over 16 KiB per absolute lane
+        // and over 13 KiB per relative lane without the shared inner literal.
+        const int32_t bound = (relative ? 13 : 16) * 1024;
+        assert(plan.segments.bytes > 0 && plan.segments.bytes < bound);
+        assert(plan.parts.bytes > 0 && plan.parts.bytes < bound);
+    }
     uint8_t *arena = malloc((size_t)plan.media.text_bytes);
     uint8_t output[url_capacity];
     mpd_hls_line segment_urls[count], part_urls[count];
     mpd_hls_compact_run segments[count], parts[count];
     mpd_hls_live_declaration declaration;
     assert(arena);
-    const mpd_hls_compact_workspace workspace = {
+    mpd_hls_compact_workspace workspace = {
         .media = {.bytes = arena, .byte_capacity = plan.media.text_bytes,
             .declarations = &declaration, .declaration_capacity = 1},
         .segments = {.runs = segments, .run_capacity = count, .capacity = count,
@@ -343,14 +389,19 @@ static void check_signed_affixes(typeof(&mpd_hls_measure_packed_media_utf8) meas
     mpd_hls_compact_snapshot snapshot;
     uint8_t mutable_base[sizeof base];
     memcpy(mutable_base, base, sizeof base);
+    if (variable) {
+        --workspace.media.byte_capacity;
+        assert(read(input, length, mutable_base, sizeof mutable_base - 1, NULL, &workspace, &plan,
+            &snapshot) == MPD_HLS_CAPACITY);
+        ++workspace.media.byte_capacity;
+    }
     assert(read(input, length, mutable_base, sizeof mutable_base - 1, NULL, &workspace, &plan, &snapshot) == 0);
     memset(mutable_base, 0, sizeof mutable_base);
     test_clear_bytes(playlist, (size_t)length);
     free(playlist);
     for (int32_t i = 0; i < count; ++i) {
-        const char *tail = urls[i][0] == '.' ? urls[i] + 2 : urls[i];
         char expected[url_capacity + sizeof directory];
-        const int32_t url_bytes = sprintf(expected, "%s%s", relative ? directory : "", tail);
+        const int32_t url_bytes = signed_expected(expected, urls[i], relative);
         mpd_hls_live_segment row;
         assert(url_bytes < (int32_t)sizeof output);
         assert(write(&snapshot, true, i, NULL, output, url_bytes) == url_bytes);
@@ -362,6 +413,43 @@ static void check_signed_affixes(typeof(&mpd_hls_measure_packed_media_utf8) meas
         assert(output[url_bytes] == 0xcc);
         assert(!memcmp(expected, output, (size_t)url_bytes));
         assert(row.range.start == (i == 64 ? 20 : 16) && row.range.end == (i == 64 ? 24 : 20));
+    }
+    if (variable) {
+        enum { first = count - 8, skip = 7 };
+        for (int part = 0; part < 2; ++part) {
+            signed_visit state = {.urls = urls, .next = first, .relative = relative, .parts = part != 0};
+            const int32_t size = write(&snapshot, state.parts, first, NULL, NULL, 0);
+            assert(visit(&snapshot, state.parts, first, skip, output, size - 1, true, visit_signed_url,
+                &state) == MPD_HLS_CAPACITY && state.next == first);
+            assert(visit(&snapshot, state.parts, first, skip, output, sizeof output, true, visit_signed_url,
+                &state) == skip && state.next == first + skip);
+        }
+
+        uint8_t delta[256];
+        const int32_t delta_bytes = sprintf((char *)delta, "#EXTM3U\n#EXT-X-VERSION:9\n#EXT-X-TARGETDURATION:4\n"
+            "#EXT-X-MEDIA-SEQUENCE:%d\n#EXT-X-SKIP:SKIPPED-SEGMENTS=%d\n#EXTINF:4,\n./next.m4s\n", first, skip);
+        mpd_hls_packed_media_storage updated_plan;
+        assert(measure(delta, delta_bytes, base, sizeof base - 1, &snapshot, NULL, &updated_plan) == 0);
+        uint8_t updated_arena[256];
+        mpd_hls_compact_run updated_runs[2];
+        mpd_hls_live_declaration updated_declaration;
+        mpd_hls_compact_span history[2];
+        const mpd_hls_compact_workspace updated_workspace = {
+            .media = {.bytes = updated_arena, .byte_capacity = sizeof updated_arena,
+                .declarations = &updated_declaration, .declaration_capacity = 1},
+            .segments = {.runs = updated_runs, .run_capacity = 2, .capacity = 1},
+            .history = history, .history_capacity = 2
+        };
+        mpd_hls_compact_snapshot updated;
+        assert(read(delta, delta_bytes, base, sizeof base - 1, &snapshot, &updated_workspace, &updated_plan,
+            &updated) == 0);
+        assert(updated.history_segments == skip && updated.media.segment_count == skip + 1);
+        for (int32_t i = 0; i < skip; ++i) {
+            char expected[url_capacity];
+            const int32_t size = signed_expected(expected, urls[first + i], relative);
+            assert(write(&updated, false, i, NULL, output, size) == size);
+            assert(memcmp(expected, output, (size_t)size) == 0);
+        }
     }
     free(arena);
 }
@@ -417,7 +505,9 @@ int test_main(int argc, test_path_char **argv)
         (typeof(read))test_library_symbol(library, "mpd_hls_read_packed_media_utf8");
     typeof(&mpd_hls_write_compact_media_row_utf8) write =
         (typeof(write))test_library_symbol(library, "mpd_hls_write_compact_media_row_utf8");
-    assert(measure && read && write);
+    typeof(&mpd_hls_visit_compact_media_rows_utf8) visit =
+        (typeof(visit))test_library_symbol(library, "mpd_hls_visit_compact_media_rows_utf8");
+    assert(measure && read && write && visit);
     check_mixed_long_urls(measure, read, write, false);
     check_mixed_long_urls(measure, read, write, true);
     check_wide_affixes(measure, read, write);
@@ -425,9 +515,9 @@ int test_main(int argc, test_path_char **argv)
     check_hex_widths(measure, read, write);
     check_owned_long_urls(measure, read, write, false);
     check_owned_long_urls(measure, read, write, true);
-    for (int32_t mode = 0; mode < 6; ++mode) {
-        check_signed_affixes(measure, read, write, false, mode);
-        check_signed_affixes(measure, read, write, true, mode);
+    for (int32_t mode = 0; mode <= 7; ++mode) {
+        check_signed_affixes(measure, read, write, visit, false, mode);
+        check_signed_affixes(measure, read, write, visit, true, mode);
     }
 
     uint8_t *playlist = malloc((size_t)rows * 128);
