@@ -1050,6 +1050,8 @@ typedef struct {
 [[gnu::noinline]] static int32_t project_explicit_timeline_run(projection *p, const uint8_t *text, int32_t available,
     explicit_timeline_probe *probe)
 {
+    enum { max_row_bytes = 6 + 18 + 5 + 18 + 3 };
+    const uint8_t *block = text;
     const uint8_t *end = text + available;
     int64_t time;
     const uint8_t *suffix = explicit_timeline_time(text, end, &time);
@@ -1063,7 +1065,10 @@ typedef struct {
         return 0;
 
     const uint8_t *first_end = tail + 3;
+    const int32_t first_bytes = (int32_t)(first_end - text);
     const size_t suffix_bytes = (size_t)(first_end - suffix);
+    uint8_t first_row[max_row_bytes];
+    bool saved = false;
     const uint8_t *next = first_end;
     int32_t count = 1;
     // Both numeric fields have at most 18 digits. Their sum fits in int64_t.
@@ -1073,12 +1078,36 @@ typedef struct {
             ++row;
         int64_t following;
         const uint8_t *row_suffix = explicit_timeline_time(row, end, &following);
-        if (!row_suffix || following != time + duration || (size_t)(end - row_suffix) < suffix_bytes ||
-            !mpd_bytes_equal(row_suffix, suffix, suffix_bytes))
+        if (row_suffix && following == time + duration && (size_t)(end - row_suffix) >= suffix_bytes &&
+            mpd_bytes_equal(row_suffix, suffix, suffix_bytes)) {
+            next = row_suffix + suffix_bytes;
+            time = following;
+            ++count;
+            continue;
+        }
+        const int32_t left = (int32_t)(end - row);
+        if (count == 1 || left >= max_row_bytes || end - block == p->source->length - p->cursor.position ||
+            (left >= 5 && !matching_at(row, left, "<S t=", 5)))
             break;
-        next = row_suffix + suffix_bytes;
-        time = following;
-        ++count;
+        // A certified run can continue through the refill. Keep its first
+        // row and its suffix while the input window moves.
+        if (!saved) {
+            __builtin_memcpy(first_row, text, (size_t)first_bytes);
+            suffix = first_row + (suffix - text);
+            saved = true;
+        }
+        p->cursor.position += (int32_t)(row - block);
+        uint8_t *const input = p->work->input;
+        const int32_t capacity = p->work->input_capacity;
+        const int32_t skipped = skip_space(&p->cursor, p->source, input, capacity, p->source->length);
+        if (skipped < 0)
+            return skipped;
+        available = available_input(&p->cursor, p->source, input, capacity, max_row_bytes);
+        if (available < 0)
+            return available;
+        block = input + (p->cursor.position - p->cursor.buffer_offset);
+        next = block;
+        end = block + available;
     }
     // Two singletons defer the next probe to the next input block.
     if (count == 1 && probe->singleton) {
@@ -1087,8 +1116,8 @@ typedef struct {
     } else {
         probe->singleton = count == 1;
     }
-    p->cursor.position += (int32_t)(next - text);
-    return emit_timeline_run(p, text, (int32_t)(first_end - text), -count);
+    p->cursor.position += (int32_t)(next - block);
+    return emit_timeline_run(p, saved ? first_row : text, first_bytes, -count);
 }
 
 #if defined(__SSE2__)
@@ -1236,11 +1265,10 @@ static int32_t project_timeline_run(projection *p, const uint8_t *text, int32_t 
     return emit_timeline_run(p, row, bytes, count);
 }
 
-enum { minimum_cycle_bytes = 8192 };
+enum { minimum_cycle_bytes = 8192, max_cycle_bytes = dash_cycle_max_period * dash_cycle_row_bytes };
 
 [[gnu::noinline]] static int32_t project_duration_cycle(projection *p, const uint8_t *text, int32_t available)
 {
-    const uint8_t *end = text + available;
     for (int32_t period = 2; period <= dash_cycle_max_period; ++period) {
         const int32_t bytes = period * dash_cycle_row_bytes;
         if (!mpd_bytes_equal(text, text + bytes, (size_t)bytes))
@@ -1255,22 +1283,51 @@ enum { minimum_cycle_bytes = 8192 };
                 !mpd_read_short_decimal(start + 6, start + 10, &duration) || duration <= 0)
                 return 0;
         }
+        const uint8_t *block = text, *end = text + available;
+        const uint8_t *pattern = text;
+        uint8_t saved[max_cycle_bytes];
+        const int32_t start = p->cursor.position;
+        const int32_t max_cycles = (INT32_MAX >> MPD_XML_DASH_TIMELINE_REPEAT_SHIFT) / period;
         int32_t cycles = 2;
-        const uint8_t *next = text + bytes * cycles;
-        while (end - next >= bytes && mpd_bytes_equal(next, text, (size_t)bytes)) {
-            next += bytes;
-            ++cycles;
+        const uint8_t *next = block + bytes * cycles;
+        for (;;) {
+            while (cycles < max_cycles && end - next >= bytes && mpd_bytes_equal(next, pattern, (size_t)bytes)) {
+                next += bytes;
+                ++cycles;
+            }
+            if (cycles == max_cycles || end - next >= bytes || end - block == p->source->length - p->cursor.position)
+                break;
+            if (pattern == text) {
+                __builtin_memcpy(saved, pattern, (size_t)bytes);
+                pattern = saved;
+            }
+            p->cursor.position += (int32_t)(next - block);
+            uint8_t *const input = p->work->input;
+            available = available_input(&p->cursor, p->source, input, p->work->input_capacity, bytes);
+            if (available < 0)
+                return available;
+            block = input + (p->cursor.position - p->cursor.buffer_offset);
+            end = block + available;
+            next = block;
         }
         // This span would already be a sparse token, so sequence visitors
         // which need individual attributes keep the same eligibility.
-        if (next - text < minimum_cycle_bytes)
+        if ((int64_t)cycles * bytes < minimum_cycle_bytes) {
+            if (p->cursor.position != start) {
+                p->cursor.position = start;
+                const int32_t restored = available_input(&p->cursor, p->source, p->work->input,
+                    p->work->input_capacity, dash_cycle_row_bytes);
+                if (restored < 0)
+                    return restored;
+            }
             return 0;
+        }
         uint8_t marker[sizeof "<S q=\"0000000000000000\"/>" - 1];
         __builtin_memcpy_inline(marker, "<S q=\"", 6);
         for (int32_t i = 0; i < period; ++i)
-            __builtin_memcpy_inline(marker + 6 + i * 4, text + i * dash_cycle_row_bytes + 6, 4);
+            __builtin_memcpy_inline(marker + 6 + i * 4, pattern + i * dash_cycle_row_bytes + 6, 4);
         __builtin_memcpy_inline(marker + 6 + period * 4, "\"/>", 3);
-        p->cursor.position += (int32_t)(next - text);
+        p->cursor.position += (int32_t)(next - block);
         return emit_timeline_run(p, marker, 9 + period * 4, dash_cycle_record_base + period * cycles);
     }
     return 0;
@@ -1327,7 +1384,7 @@ int32_t dash_project_stream(const mpd_dash_source *source, mpd_dash_stream_works
                 text[timeline_prefix_bytes + 3] == 'd') {
                 // In eligible rows only the quoted duration attribute can differ.
                 if (!timeline_prefix_bytes && cycle_blocked_at != p.cursor.buffer_offset &&
-                    available >= minimum_cycle_bytes &&
+                    available >= 2 * max_cycle_bytes && source->length - p.cursor.position >= minimum_cycle_bytes &&
                     !mpd_bytes_equal(text + 3, text + dash_cycle_row_bytes + 3, 8)) {
                     if (!explicit_namespace_checked) {
                         explicit_namespace_checked = true;
@@ -1335,7 +1392,8 @@ int32_t dash_project_stream(const mpd_dash_source *source, mpd_dash_stream_works
                     }
                     if (explicit_namespace)
                         projected = project_duration_cycle(&p, text, available);
-                    cycle_blocked_at = p.cursor.buffer_offset;
+                    if (projected == 0)
+                        cycle_blocked_at = p.cursor.buffer_offset;
                 }
                 if (projected == 0)
                     projected = project_timeline_run(&p, text, available, timeline_prefix, timeline_prefix_bytes);

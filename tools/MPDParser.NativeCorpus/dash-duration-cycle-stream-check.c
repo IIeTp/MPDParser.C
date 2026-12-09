@@ -10,7 +10,7 @@ enum { row_count = 2600, duration_row_bytes = 13 };
 
 typedef struct {
     const uint8_t *input;
-    int32_t length;
+    int32_t length, read_limit;
 } cycle_fixture;
 
 static int32_t read_cycle_fixture(void *context, int32_t offset, uint8_t *output, int32_t capacity)
@@ -18,13 +18,15 @@ static int32_t read_cycle_fixture(void *context, int32_t offset, uint8_t *output
     const cycle_fixture *fixture = context;
     if (offset < 0 || offset > fixture->length || capacity < 0 || capacity > fixture->length - offset)
         return -1;
+    if (fixture->read_limit && capacity > fixture->read_limit)
+        capacity = fixture->read_limit;
     memcpy(output, fixture->input + offset, (size_t)capacity);
     return capacity;
 }
 
 static int32_t row_duration(int32_t position, int32_t period, bool interrupted)
 {
-    return interrupted && position == 1210 ? 4678 : 4000 + position % period;
+    return interrupted && position == 210 ? 4678 : 4000 + position % period;
 }
 
 typedef struct {
@@ -170,7 +172,7 @@ static bool check_shared_compact_runs(const mpd_dash_snapshot *snapshot)
         .effective_url = (const uint8_t *)EFFECTIVE_URL, .effective_url_length = sizeof EFFECTIVE_URL - 1,
         .max_references = row_count, .max_declarations = row_count
     };
-    const int32_t windows[][2] = {{1, row_count}, {1208, 1214}, {row_count - 1, row_count}};
+    const int32_t windows[][2] = {{1, row_count}, {208, 214}, {row_count - 1, row_count}};
     bool ok = true;
     for (size_t i = 0; ok && i < sizeof windows / sizeof *windows; ++i) {
         options.first = windows[i][0];
@@ -215,9 +217,9 @@ static bool check_fixture(int32_t period, bool interrupted, bool constant)
     memcpy(input + length, footer, sizeof footer - 1);
     length += sizeof footer - 1;
 
-    cycle_fixture fixture = {input, length};
+    cycle_fixture fixture = {.input = input, .length = length};
     const mpd_dash_source source = {read_cycle_fixture, &fixture, length};
-    uint8_t chunk[MPD_DASH_STREAM_INITIAL_INPUT], xml[4096];
+    uint8_t chunk[MPD_DASH_STREAM_MIN_INPUT], xml[6144];
     const mpd_dash_stream_workspace storage = {
         .input = chunk, .input_capacity = sizeof chunk, .xml = xml, .xml_capacity = sizeof xml
     };
@@ -234,7 +236,8 @@ static bool check_fixture(int32_t period, bool interrupted, bool constant)
     mpd_dash_stream_snapshot snapshot;
     const int32_t status = mpd_dash_read_stream_snapshot_utf8(&source, 1, &storage, &parse, &snapshot);
     if (status != 0 || snapshot.snapshot.document.source_length >= (int32_t)sizeof xml) {
-        fprintf(stderr, "Duration cycle projection failed (%d)\n", status);
+        fprintf(stderr, "Duration cycle projection failed for period %d, interrupted %d (%d)\n",
+            period, interrupted, status);
         return false;
     }
     memset(input, 0, sizeof input);
@@ -260,14 +263,70 @@ static bool check_fixture(int32_t period, bool interrupted, bool constant)
         check_recipe(&snapshot.snapshot, xml, period, interrupted, constant);
 }
 
+static bool check_explicit_refills(void)
+{
+    static const char header[] = "<MPD><Period><AdaptationSet><SegmentTemplate media='seg-$Time$.m4s'><SegmentTimeline>";
+    static const char footer[] =
+        "</SegmentTimeline></SegmentTemplate><Representation id='video'/></AdaptationSet></Period></MPD>";
+    static uint8_t input[sizeof header + row_count * 34 + sizeof footer];
+    memcpy(input, header, sizeof header - 1);
+    int32_t length = sizeof header - 1;
+    for (int32_t row = 0; row < row_count; ++row) {
+        const int32_t written = snprintf((char *)input + length, sizeof input - (size_t)length,
+            "<S t='%d' d='4000'/>", (row + 1) * 4000 + (row >= row_count / 2 ? 1 : 0));
+        if (written <= 0 || (size_t)written >= sizeof input - (size_t)length)
+            return false;
+        length += written;
+    }
+    memcpy(input + length, footer, sizeof footer - 1);
+    length += sizeof footer - 1;
+    cycle_fixture fixture = {.input = input, .length = length, .read_limit = 37};
+    const mpd_dash_source source = {read_cycle_fixture, &fixture, length};
+    uint8_t chunk[MPD_DASH_STREAM_MIN_INPUT], xml[384];
+    const mpd_dash_stream_workspace storage = {
+        .input = chunk, .input_capacity = sizeof chunk, .xml = xml, .xml_capacity = sizeof xml
+    };
+    mpd_xml_token tokens[48];
+    mpd_xml_resolved names[48];
+    mpd_xml_name depth[16];
+    mpd_xml_binding scope[32];
+    mpd_dash_track track;
+    const mpd_dash_workspace parse = {
+        .tokens = tokens, .names = names, .token_capacity = 48,
+        .nesting = depth, .max_depth = 16, .scope = scope, .scope_capacity = 32,
+        .tracks = &track, .track_capacity = 1
+    };
+    mpd_dash_stream_snapshot snapshot;
+    const int32_t status = mpd_dash_read_stream_snapshot_utf8(&source, 1, &storage, &parse, &snapshot);
+    if (status != 0) {
+        fprintf(stderr, "DASH explicit timeline needs more than one small projection (%d).\n", status);
+        return false;
+    }
+    const mpd_dash_document *document = &snapshot.snapshot.document;
+    int32_t timeline = 0;
+    while (timeline < document->token_count && names[timeline].kind != MPD_DASH_SEGMENTTIMELINE)
+        ++timeline;
+    static mpd_dash_timeline_run rows[row_count];
+    int32_t required = -1;
+    if (mpd_dash_read_timeline_rows_utf8(document->source, document->source_length, tokens, names,
+        document->token_count, timeline, rows, row_count, &required) != row_count || required != row_count)
+        return false;
+    for (int32_t row = 0; row < row_count; ++row) {
+        if (rows[row].time != (row + 1) * 4000 + (row >= row_count / 2 ? 1 : 0) ||
+            rows[row].duration != 4000 || rows[row].count != 0)
+            return false;
+    }
+    return true;
+}
+
 int main(void)
 {
     for (int32_t period = 2; period <= 4; ++period) {
         if (!check_fixture(period, false, false) || !check_fixture(period, false, true))
             return 1;
     }
-    if (!check_fixture(3, true, false))
+    if (!check_fixture(3, true, false) || !check_explicit_refills())
         return 1;
-    puts("DASH duration cycles preserve declarations and detached recipe timings.");
+    puts("DASH timeline projection preserves declarations and recipe timings across refills.");
     return 0;
 }
