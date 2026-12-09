@@ -76,8 +76,11 @@ int32_t mpd_dash_plan_snapshot_track_with_list_utf8(const mpd_dash_snapshot *sna
 // ranges remain separate media rows, even when they match Initialization. Empty
 // media attributes use the resolved BaseURL. Timing is in media ticks. A
 // declared duration starts at the presentation time offset and advances by
-// media position. A SegmentTimeline uses its source times and requires runs
-// workspace. Rows without declared timing have duration zero. Initialization
+// media position. A SegmentTimeline uses its source times. To write timing
+// directly to the selected rows, set workspace->runs to NULL and run_capacity
+// to zero. On error, direct timing may have written a prefix in the caller's
+// segment buffer. A supplied run workspace retains its capacity checks.
+// Rows without declared timing have duration zero. Initialization
 // is separate and inherits from the nearest SegmentList ancestor.
 // This function performs no live-window filtering. Other addressing modes
 // return MPD_DASH_COMPACT_UNSUPPORTED. No list hash scratch is required.

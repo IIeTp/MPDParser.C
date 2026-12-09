@@ -2,7 +2,7 @@
 #define MPD_DASH_TIMELINE_INTERNAL_H
 
 #include "dash-xml-view.h"
-#include "../mpd-dash-live.h"
+#include "../mpd-dash-plan.h"
 
 // The active run prefix is written in order. Source and runs may be the same.
 int32_t mpd_plan_dash_timeline_dense(const mpd_dash_timeline_run *source, int32_t *run_count,
@@ -41,6 +41,32 @@ typedef struct {
 int32_t mpd_plan_dash_timeline_window(dash_xml_view xml, int32_t timeline, int64_t period_last_start,
     int32_t skip, int32_t budget, int32_t max_declarations, mpd_dash_timeline_run *runs, int32_t capacity,
     dash_timeline_window *window, bool certified_sparse, dash_timeline_index *index, bool projected);
+
+// Writes timing into locations already selected and validated by the ordered list planner.
+int32_t dash_write_ordered_list_timeline(dash_xml_view xml, int32_t timeline, int64_t period_last_start,
+    int32_t skip, int32_t count, int32_t max_declarations, mpd_dash_plan_segment *segments,
+    bool certified_sparse, bool projected);
+
+static inline int32_t dash_write_ordered_timing_run(mpd_dash_plan_segment *segments, int32_t count,
+    int32_t written, mpd_dash_timeline_run run, int32_t leading)
+{
+    const int64_t length = run.count - leading;
+    if (run.duration <= 0 || length <= 0 || length > count - written)
+        return MPD_DASH_INVALID;
+
+    const _BitInt(128) first = run.time + (_BitInt(128))leading * run.duration;
+    if (first + (_BitInt(128))(length - 1) * run.duration > INT64_MAX)
+        return MPD_DASH_ITEM_LIMIT;
+    int64_t time = (int64_t)first;
+    const int32_t end = written + (int32_t)length;
+    for (;;) {
+        segments[written].time = time;
+        segments[written].duration = run.duration;
+        if (++written == end)
+            return end;
+        time += run.duration;
+    }
+}
 
 int32_t mpd_plan_dash_live_timeline_window(dash_xml_view xml, int32_t timeline, int64_t period_last_start,
     int32_t skip, int32_t budget, int32_t max_declarations, mpd_dash_timeline_run *runs, int32_t capacity,

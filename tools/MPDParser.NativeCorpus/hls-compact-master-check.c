@@ -185,7 +185,8 @@ static void check_auxiliary_order(void)
     static const uint8_t base[] = "https://cdn.test/live/master.m3u8";
     static const uint8_t key[] = "https://cdn.test/live/key";
     static const uint8_t session[] = "https://cdn.test/live/session";
-    enum { pairs = 20, rows = pairs + 1 };
+    static const uint8_t late[] = "https://cdn.test/live/late";
+    enum { pairs = 20, rows = pairs + 2 };
     char source[8192];
     int32_t length = sprintf(source, "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nkey\n");
     int32_t event_indices[pairs];
@@ -195,23 +196,28 @@ static void check_auxiliary_order(void)
         event_indices[i] = ++event;
         ++event;
     }
+    const int32_t late_event = event;
+    length += sprintf(source + length, "#EXT-X-STREAM-INF:BANDWIDTH=2\nlate\n");
+    event += 2;
     const uint8_t *input = (const uint8_t *)source;
     mpd_hls_master_storage need;
     assert(measure(input, length, base, sizeof base - 1, &need) == 0);
-    assert(need.tracks == 1 && need.events == event && need.urls == rows);
+    assert(need.tracks == 2 && need.events == event && need.urls == rows);
     uint8_t *bytes = cells(need.text_bytes, 1);
-    mpd_hls_streamed_master_ref track;
+    mpd_hls_streamed_master_ref tracks[2];
     mpd_hls_resolved_url urls[rows];
     const mpd_hls_url_workspace workspace = {urls, rows, bytes, need.text_bytes};
     mpd_hls_streamed_master master;
-    assert(read_streamed(input, length, base, sizeof base - 1, &track, 1, &workspace, &master) == 0);
+    assert(read_streamed(input, length, base, sizeof base - 1, tracks, 2, &workspace, &master) == 0);
     assert(master.document.url_bytes == need.text_bytes);
     check_url(&master, &workspace, 0, MPD_HLS_URL_TRACK, 0, key, sizeof key - 1);
+    assert(tracks[1].track.event_index == late_event);
+    check_url(&master, &workspace, 1, MPD_HLS_URL_TRACK, 1, late, sizeof late - 1);
     for (int32_t i = 0; i < pairs; ++i) {
         if (i % 2)
-            check_url(&master, &workspace, i + 1, MPD_HLS_URL_KEY, event_indices[i], key, sizeof key - 1);
+            check_url(&master, &workspace, i + 2, MPD_HLS_URL_KEY, event_indices[i], key, sizeof key - 1);
         else
-            check_url(&master, &workspace, i + 1, MPD_HLS_URL_SESSION_DATA, event_indices[i], session,
+            check_url(&master, &workspace, i + 2, MPD_HLS_URL_SESSION_DATA, event_indices[i], session,
                 sizeof session - 1);
     }
     free(bytes);

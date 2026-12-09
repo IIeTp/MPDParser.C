@@ -2170,9 +2170,17 @@ static int32_t set_ordered_list_timing(plan *p, int32_t element, int32_t count)
         p->result.presentation_time_offset) : INT64_MIN;
     const uint32_t flags = p->snapshot->live.reserved;
     const bool certified_sparse = (flags & (sparse_snapshot_tag | timeline_snapshot_tag | buffered_sparse_tag)) != 0;
+    const bool projected = (flags & dash_stream_snapshot_tag) != 0;
+    if (!p->work->runs) {
+        if (p->work->run_capacity != 0)
+            return MPD_DASH_INVALID;
+        return dash_write_ordered_list_timeline(xml, timeline, bound, skip, count, p->options->max_declarations,
+            segments, certified_sparse, projected);
+    }
+
     dash_timeline_window window;
     status = mpd_plan_dash_timeline_window(xml, timeline, bound, skip, skip + count, p->options->max_declarations,
-        p->work->runs, p->work->run_capacity, &window, certified_sparse, NULL, (flags & dash_stream_snapshot_tag) != 0);
+        p->work->runs, p->work->run_capacity, &window, certified_sparse, NULL, projected);
     if (status < 0)
         return status;
     if (window.segments != skip + count)
@@ -2183,23 +2191,9 @@ static int32_t set_ordered_list_timing(plan *p, int32_t element, int32_t count)
     int32_t written = 0;
     int32_t leading = window.leading_skip;
     for (int32_t i = 0; i < window.run_count; ++i) {
-        const mpd_dash_timeline_run run = p->work->runs[i];
-        const int64_t length = run.count - leading;
-        if (run.duration <= 0 || length <= 0 || length > count - written)
-            return MPD_DASH_INVALID;
-
-        const _BitInt(128) first = run.time + (_BitInt(128))leading * run.duration;
-        if (first + (_BitInt(128))(length - 1) * run.duration > INT64_MAX)
-            return MPD_DASH_ITEM_LIMIT;
-        int64_t time = (int64_t)first;
-        const int32_t end = written + (int32_t)length;
-        for (;;) {
-            segments[written].time = time;
-            segments[written].duration = run.duration;
-            if (++written == end)
-                break;
-            time += run.duration;
-        }
+        written = dash_write_ordered_timing_run(segments, count, written, p->work->runs[i], leading);
+        if (written < 0)
+            return written;
         leading = 0;
     }
     return written == count ? 0 : MPD_DASH_INVALID;

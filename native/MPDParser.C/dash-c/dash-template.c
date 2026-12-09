@@ -354,7 +354,12 @@ static inline uint8_t *write_bound_number(uint8_t *end, int64_t value, int32_t k
 static inline void copy_bound_bytes(uint8_t *destination, const uint8_t *source, size_t length)
 {
     if (length > 32) {
-        __builtin_memcpy(destination, source, length);
+        if (length <= 64) {
+            __builtin_memcpy_inline(destination, source, 32);
+            __builtin_memcpy_inline(destination + length - 32, source + length - 32, 32);
+        } else {
+            __builtin_memcpy(destination, source, length);
+        }
     } else if (length >= 16) {
         __builtin_memcpy_inline(destination, source, 16);
         __builtin_memcpy_inline(destination + length - 16, source + length - 16, 16);
@@ -506,12 +511,50 @@ static inline int32_t fixed_number_stride(const dash_bound_template *bound, int6
     return last_end - mpd_write_u64_decimal(last_end, last) <= width ? stride : 0;
 }
 
+enum { compact_url_cache_bytes = 256 };
+
+#if defined(__x86_64__)
+[[gnu::aligned(32)]]
+#endif
+[[gnu::noinline]] static int32_t render_cached_number_span(const dash_bound_template *bound, int64_t first_number,
+    int32_t count, int32_t stride, uint8_t *destination, int32_t offset, int32_t *url_ends)
+{
+    uint8_t url[compact_url_cache_bytes];
+    const int32_t prefix = bound->prefix_length, width = bound->width;
+    uint8_t *number = url + prefix;
+    uint8_t *end = number + width;
+    copy_bound_bytes(url, bound->fixed, (size_t)prefix);
+    uint8_t *digits = mpd_write_u64_decimal(end, (uint64_t)first_number);
+    while (digits != number)
+        *--digits = '0';
+    copy_bound_bytes(end, bound->fixed + prefix, (size_t)bound->suffix_length);
+
+    for (int32_t i = 0;;) {
+        copy_bound_bytes(destination, url, (size_t)stride);
+        offset += stride;
+        url_ends[i] = offset;
+        if (++i == count)
+            return count * stride;
+
+        // The last number fits, so the carry stops inside the numeric field.
+        uint8_t *digit = end - 1;
+        while (*digit == '9') {
+            *digit = '0';
+            --digit;
+        }
+        ++*digit;
+        destination += stride;
+    }
+}
+
 int32_t dash_render_fixed_number_span(const dash_bound_template *bound, int64_t first_number, int32_t count,
     uint8_t *destination, int32_t offset, int32_t available, int32_t *url_ends)
 {
     const int32_t stride = fixed_number_stride(bound, first_number, count, available);
     if (!stride)
         return 0;
+    if (count >= 8 && stride <= compact_url_cache_bytes)
+        return render_cached_number_span(bound, first_number, count, stride, destination, offset, url_ends);
 
     const int32_t prefix = bound->prefix_length, suffix = bound->suffix_length, width = bound->width;
     for (int32_t i = 0; i < count; ++i) {

@@ -142,17 +142,23 @@ static mpd_hls_line master_uri_attribute(const uint8_t *source, int32_t start, i
     return hls_uri_attribute(source, start, length);
 }
 
+static const char session_data_tag[] = "#EXT-X-SESSION-DATA:";
+
+static inline bool session_data_event(const uint8_t *source, const mpd_hls_event *event)
+{
+    return event->kind == MPD_HLS_EVENT_OTHER &&
+        mpd_match_ascii_prefix(source + event->line_start, (size_t)event->line_length,
+            session_data_tag, sizeof session_data_tag - 1, false);
+}
+
 static int32_t event_uri(const uint8_t *source, const mpd_hls_event *event, mpd_hls_line *uri)
 {
     int32_t kind = MPD_HLS_URL_KEY;
     int32_t start = event->value_start;
     int32_t length = event->value_length;
     if (event->kind != MPD_HLS_EVENT_KEY && event->kind != MPD_HLS_EVENT_SESSION_KEY) {
-        static const char tag[] = "#EXT-X-SESSION-DATA:";
-        const int32_t tag_length = sizeof tag - 1;
-        if (event->kind != MPD_HLS_EVENT_OTHER ||
-            !mpd_match_ascii_prefix(source + event->line_start, (size_t)event->line_length,
-                tag, tag_length, false))
+        const int32_t tag_length = sizeof session_data_tag - 1;
+        if (!session_data_event(source, event))
             return -1;
         kind = MPD_HLS_URL_SESSION_DATA;
         start = event->line_start + tag_length;
@@ -172,32 +178,34 @@ typedef struct {
     mpd_hls_line uri;
 } hls_master_aux_ref;
 
-static bool read_master_track_ref(const uint8_t *source, const mpd_hls_event *event, int32_t index,
+typedef enum { master_possible_auxiliary, master_track_declaration, master_track_reference } hls_master_event;
+
+static hls_master_event read_master_track_ref(const uint8_t *source, const mpd_hls_event *event, int32_t index,
     hls_master_pending *pending, mpd_hls_streamed_master_ref *track)
 {
     switch (event->kind) {
     case MPD_HLS_EVENT_STREAM_INF:
         *pending = (hls_master_pending){index, event->line_start};
-        return false;
+        return master_track_declaration;
     case MPD_HLS_EVENT_MASTER_URI:
         if (pending->event_index < 0)
-            return false;
+            return master_track_declaration;
         *track = (mpd_hls_streamed_master_ref){
             .track = {pending->event_index, {event->value_start, event->value_length}},
             .attributes_line_start = pending->line_start
         };
         pending->event_index = -1;
-        return true;
+        return master_track_reference;
     case MPD_HLS_EVENT_I_FRAME_STREAM_INF:
     case MPD_HLS_EVENT_MEDIA: {
         const mpd_hls_line uri = master_uri_attribute(source, event->value_start, event->value_length);
         if (event->kind == MPD_HLS_EVENT_I_FRAME_STREAM_INF && uri.length == 0)
-            return false;
+            return master_track_declaration;
         *track = (mpd_hls_streamed_master_ref){.track = {index, uri}, .attributes_line_start = event->line_start};
-        return true;
+        return master_track_reference;
     }
     default:
-        return false;
+        return master_possible_auxiliary;
     }
 }
 
@@ -231,6 +239,12 @@ static url_writer make_url_writer(const uint8_t *effective_url, int32_t url_leng
     return writer;
 }
 
+static bool source_overlaps_storage(const uint8_t *source, int32_t length, const void *storage, size_t bytes)
+{
+    const uintptr_t start = (uintptr_t)source, other = (uintptr_t)storage;
+    return bytes != 0 && (start <= other ? other - start < (size_t)length : start - other < bytes);
+}
+
 static int32_t stream_master(const uint8_t *source, int32_t length, url_writer *writer,
     mpd_hls_streamed_master_ref *tracks, int32_t track_capacity, mpd_hls_master_storage *result)
 {
@@ -244,13 +258,14 @@ static int32_t stream_master(const uint8_t *source, int32_t length, url_writer *
     enum { deferred_capacity = 8 };
     hls_master_aux_ref deferred[deferred_capacity];
     int32_t deferred_count = 0, resume_index = 0;
-    const uint8_t *resume = NULL;
+    const uint8_t *resume = NULL, *replay_end = end;
     const uint8_t *cursor = first;
     while (cursor != end) {
         const int32_t count = mpd_hls_read_master_event_batch(source, end, &cursor, events, 64);
         for (int32_t i = 0; i < count; ++i) {
             mpd_hls_streamed_master_ref track;
-            if (read_master_track_ref(source, events + i, measured.events + i, &pending, &track)) {
+            const hls_master_event role = read_master_track_ref(source, events + i, measured.events + i, &pending, &track);
+            if (role == master_track_reference) {
                 if (writer->work) {
                     if (measured.tracks == track_capacity)
                         return MPD_HLS_CAPACITY;
@@ -261,6 +276,8 @@ static int32_t stream_master(const uint8_t *source, int32_t length, url_writer *
                 if (status < 0)
                     return status;
                 ++measured.tracks;
+            } else if (role == master_track_declaration) {
+                continue;
             } else if (!resume) {
                 mpd_hls_line uri;
                 const int32_t kind = event_uri(source, events + i, &uri);
@@ -270,8 +287,20 @@ static int32_t stream_master(const uint8_t *source, int32_t length, url_writer *
                     else {
                         resume = source + events[i].line_start;
                         resume_index = measured.events + i;
+                        const mpd_hls_url_workspace *work = writer->work;
+                        if (!work || (!source_overlaps_storage(source, length, tracks,
+                            (size_t)track_capacity * sizeof(*tracks)) &&
+                            !source_overlaps_storage(source, length, work->rows,
+                                (size_t)work->row_capacity * sizeof(*work->rows)) &&
+                            !source_overlaps_storage(source, length, work->bytes, (size_t)work->byte_capacity)))
+                            replay_end = resume + events[i].line_length;
                     }
                 }
+            } else if (replay_end != end && (events[i].kind == MPD_HLS_EVENT_KEY ||
+                events[i].kind == MPD_HLS_EVENT_SESSION_KEY || session_data_event(source, events + i))) {
+                // The event already ends at the trimmed line boundary. Its
+                // classification is identical if replay ends there as well.
+                replay_end = source + events[i].line_start + events[i].line_length;
             }
         }
         measured.events += count;
@@ -287,8 +316,8 @@ static int32_t stream_master(const uint8_t *source, int32_t length, url_writer *
     if (resume) {
         cursor = resume;
         int32_t offset = resume_index;
-        while (cursor != end) {
-            const int32_t count = mpd_hls_read_master_event_batch(source, end, &cursor, events, 64);
+        while (cursor != replay_end) {
+            const int32_t count = mpd_hls_read_master_event_batch(source, replay_end, &cursor, events, 64);
             for (int32_t i = 0; i < count; ++i) {
                 const int32_t status = write_event_url(writer, source, events + i, offset + i);
                 if (status < 0)

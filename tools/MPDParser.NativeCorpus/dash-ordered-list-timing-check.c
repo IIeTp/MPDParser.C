@@ -84,6 +84,35 @@ static int timeline(void)
     CHECK(rows[0].number == 16 && rows[0].time == 5 && rows[0].duration == 2);
     CHECK(rows[1].number == 17 && rows[1].time == 7 && rows[1].duration == 2);
     CHECK(rows[2].number == 18 && rows[2].time == 10 && rows[2].duration == 3);
+    mpd_dash_plan_workspace direct = output;
+    direct.runs = NULL;
+    direct.run_capacity = 0;
+    direct.segment_capacity = 3;
+    rows[3].number = INT64_MAX;
+    CHECK(plan(xml, sizeof xml - 1, &slice, &direct, &result) == 0);
+    CHECK(result.segment_count == 3 && result.timescale == 2 && result.presentation_time_offset == 3);
+    CHECK(rows[0].number == 16 && rows[0].time == 5 && rows[0].duration == 2);
+    CHECK(rows[1].number == 17 && rows[1].time == 7 && rows[1].duration == 2);
+    CHECK(rows[2].number == 18 && rows[2].time == 10 && rows[2].duration == 3);
+    CHECK(rows[3].number == INT64_MAX);
+    --direct.segment_capacity;
+    rows[2].number = INT64_MAX;
+    CHECK(plan(xml, sizeof xml - 1, &slice, &direct, &result) == MPD_DASH_CAPACITY);
+    CHECK(result.segment_count == 0 && rows[2].number == INT64_MAX);
+    ++direct.segment_capacity;
+    direct.run_capacity = 1;
+    CHECK(plan(xml, sizeof xml - 1, &slice, &direct, &result) == MPD_DASH_INVALID);
+    direct.run_capacity = 0;
+
+    static const uint8_t pattern[] = MANIFEST_OPEN
+        "<SegmentList><SegmentTimeline><Pattern id='1'><P d='2'/><P d='3'/></Pattern>"
+        "<S p='1' t='3' r='3'/></SegmentTimeline>" URLS_FOUR "</SegmentList>" MANIFEST_CLOSE;
+    CHECK(plan(pattern, sizeof pattern - 1, &slice, &direct, &result) == 0);
+    CHECK(result.segment_count == 3);
+    CHECK(rows[0].time == 5 && rows[0].duration == 3);
+    CHECK(rows[1].time == 8 && rows[1].duration == 2);
+    CHECK(rows[2].time == 10 && rows[2].duration == 3);
+
     mpd_dash_plan_workspace one_run = output;
     one_run.run_capacity = 1;
     CHECK(plan(xml, sizeof xml - 1, &slice, &one_run, &result) == MPD_DASH_CAPACITY);
@@ -116,12 +145,43 @@ static int errors(void)
     static const uint8_t long_run[] = MANIFEST_OPEN
         "<SegmentList><SegmentTimeline><S t='9223372036854775805' d='3' r='3'/></SegmentTimeline>"
         URLS_FOUR "</SegmentList>" MANIFEST_CLOSE;
+    static const uint8_t malformed_tail[] = MANIFEST_OPEN
+        "<SegmentList><SegmentTimeline><S t='9223372036854775805' d='3' r='3'/><S d='?'/></SegmentTimeline>"
+        URLS_FOUR "</SegmentList>" MANIFEST_CLOSE;
+    static const uint8_t partial_tail[] = MANIFEST_OPEN
+        "<SegmentList><SegmentTimeline><S t='5' d='10'/><S t='20' d='2'/><S t='24' d='3' r='1'/>"
+        "<S d='?'/></SegmentTimeline>" URLS_FOUR "</SegmentList>" MANIFEST_CLOSE;
+    static const uint8_t short_overflow[] = MANIFEST_OPEN
+        "<SegmentList><SegmentTimeline><S t='9223372036854775805' d='3' r='1'/></SegmentTimeline>"
+        URLS_FOUR "</SegmentList>" MANIFEST_CLOSE;
+    static const uint8_t excess_tail[] = MANIFEST_OPEN
+        "<SegmentList><SegmentTimeline><S d='0'/><S d='1'/><S d='1'/><S d='1'/><S d='1'/></SegmentTimeline>"
+        URLS_FOUR "</SegmentList>" MANIFEST_CLOSE;
+    mpd_dash_plan_workspace direct = output;
+    direct.runs = NULL;
+    direct.run_capacity = 0;
     mpd_dash_track_plan result;
     CHECK(plan(short_timeline, sizeof short_timeline - 1, &full, &output, &result) == MPD_DASH_INVALID);
     CHECK(plan(zero_duration, sizeof zero_duration - 1, &full, &output, &result) == MPD_DASH_INVALID);
     CHECK(plan(zero_run, sizeof zero_run - 1, &full, &output, &result) == MPD_DASH_INVALID);
     CHECK(plan(long_duration, sizeof long_duration - 1, &full, &output, &result) == MPD_DASH_ITEM_LIMIT);
     CHECK(plan(long_run, sizeof long_run - 1, &full, &output, &result) == MPD_DASH_ITEM_LIMIT);
+    CHECK(plan(long_run, sizeof long_run - 1, &full, &direct, &result) == MPD_DASH_ITEM_LIMIT);
+    CHECK(plan(malformed_tail, sizeof malformed_tail - 1, &full, &output, &result) == MPD_DASH_UNSUPPORTED_DECLARATION);
+    CHECK(plan(malformed_tail, sizeof malformed_tail - 1, &full, &direct, &result) == MPD_DASH_UNSUPPORTED_DECLARATION);
+    rows[4].number = INT64_MAX;
+    CHECK(plan(partial_tail, sizeof partial_tail - 1, &full, &output, &result) == MPD_DASH_UNSUPPORTED_DECLARATION);
+    CHECK(result.segment_count == 0 && result.url_bytes == 0 && rows[0].duration == 0);
+    CHECK(plan(partial_tail, sizeof partial_tail - 1, &full, &direct, &result) == MPD_DASH_UNSUPPORTED_DECLARATION);
+    CHECK(result.segment_count == 0 && result.url_bytes == 0 && rows[0].time == 5 && rows[0].duration == 10);
+    CHECK(rows[1].duration == 0 && rows[4].number == INT64_MAX);
+    CHECK(plan(short_overflow, sizeof short_overflow - 1, &full, &output, &result) == MPD_DASH_INVALID);
+    CHECK(plan(short_overflow, sizeof short_overflow - 1, &full, &direct, &result) == MPD_DASH_INVALID);
+    CHECK(plan(zero_run, sizeof zero_run - 1, &full, &direct, &result) == MPD_DASH_INVALID);
+    mpd_dash_plan_options limited = full;
+    limited.max_declarations = 4;
+    CHECK(plan(excess_tail, sizeof excess_tail - 1, &limited, &output, &result) == MPD_DASH_ITEM_LIMIT);
+    CHECK(plan(excess_tail, sizeof excess_tail - 1, &limited, &direct, &result) == MPD_DASH_ITEM_LIMIT);
     return 0;
 }
 
