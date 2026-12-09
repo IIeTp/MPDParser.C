@@ -1185,22 +1185,21 @@ static bool previous_url_matches(const live_state *state, const mpd_hls_compact_
     return size > 0 && hls_equal_urls(&prefix, (mpd_hls_live_text){bytes, size}, url);
 }
 
-// Return a size only when the offset depends on the preceding resource.
-static inline int64_t read_range(mpd_hls_live_segment *row, mpd_hls_live_text text)
+typedef struct {
+    int64_t implicit_size;
+    uint32_t flags;
+} hls_range_result;
+
+// Every result replaces the previous range, even when the new tag is empty.
+static inline hls_range_result read_range(mpd_hls_byte_range *range, mpd_hls_live_text text)
 {
-    if (!text.bytes) {
-        row->flags |= MPD_HLS_LIVE_RANGE_VALID;
-        return 0;
-    }
-    mpd_hls_byte_range range;
-    const int32_t status = mpd_parse_hls_byte_range_utf8(text.bytes, text.length, 0, &range);
-    if (!(status & RANGE_VALID))
-        return 0;
-    if (!(status & RANGE_EXPLICIT))
-        return range.end;
-    row->range = range;
-    row->flags |= MPD_HLS_LIVE_RANGE_VALID | MPD_HLS_LIVE_HAS_RANGE;
-    return 0;
+    const int32_t status = text.bytes ? mpd_parse_hls_byte_range_utf8(text.bytes, text.length, 0, range) : 0;
+    if (status == (RANGE_VALID | RANGE_EXPLICIT))
+        return (hls_range_result){0, MPD_HLS_LIVE_RANGE_VALID | MPD_HLS_LIVE_HAS_RANGE};
+
+    const int64_t implicit_size = status & RANGE_VALID ? range->end : 0;
+    *range = (mpd_hls_byte_range){0};
+    return (hls_range_result){implicit_size, text.bytes ? 0 : MPD_HLS_LIVE_RANGE_VALID};
 }
 
 static void finish_implicit_range(const live_state *state, mpd_hls_live_segment *row, int64_t size,
@@ -1329,7 +1328,9 @@ static int32_t read_part_fields(const uint8_t *attrs, const hls_snapshot_tag *ta
     mpd_hls_live_text range = {0};
     if (tag->byte_range.length || (tag->flags & TAG_RANGE_DECLARED))
         range = slice(attrs, tag->byte_range);
-    *implicit_size = read_range(part, range);
+    const hls_range_result result = read_range(&part->range, range);
+    *implicit_size = result.implicit_size;
+    part->flags |= result.flags;
     return 0;
 }
 
@@ -1397,7 +1398,9 @@ static int32_t append_segment(live_state *state, mpd_hls_live_text uri)
         .discontinuity = state->discontinuity, .part_index = -1, .map = state->map, .key = state->key,
         .flags = state->duration_valid ? MPD_HLS_LIVE_DURATION_VALID : 0
     };
-    const int64_t implicit_size = read_range(&segment, state->pending_range);
+    const hls_range_result range = read_range(&segment.range, state->pending_range);
+    const int64_t implicit_size = range.implicit_size;
+    segment.flags |= range.flags;
     int32_t status = resolve_row(state, false, implicit_size != 0, uri, &segment.url);
     if (status < 0)
         return status;
@@ -2308,10 +2311,29 @@ static void measure_run_capacities(mpd_hls_media_storage *storage, const media_t
 }
 
 typedef struct {
+    const uint8_t *bytes;
+    int32_t length;
+    uint32_t uri;
+} media_tag_measure;
+
+static inline uint32_t measure_uri_span(mpd_hls_line uri)
+{
+    // Keep the sizing state the same size as the raw tag span. Larger
+    // attributes can always be parsed again.
+    return (uint32_t)uri.start < UINT16_MAX && (uint32_t)uri.length <= UINT16_MAX
+        ? (uint32_t)uri.start << 16 | (uint32_t)uri.length : UINT32_MAX;
+}
+
+static inline mpd_hls_line measure_read_uri_span(uint32_t span)
+{
+    return (mpd_hls_line){(int32_t)(span >> 16), (uint16_t)span};
+}
+
+typedef struct {
     mpd_url_base base;
     mpd_url_span shared;
     mpd_hls_live_text first_segment, first_part;
-    mpd_hls_live_text last_key, last_map;
+    media_tag_measure last_key, last_map;
     hls_url_reference_cache references;
     int32_t bytes, metadata_bytes;
     bool stored_prefix, distinct_segments, distinct_parts, date_conservative;
@@ -2500,13 +2522,23 @@ static int32_t measure_packed_meta_url(media_storage_measure *measure, packed_me
 static int32_t measure_key(media_storage_measure *measure, packed_media_measure *packed, mpd_hls_live_text value,
     bool new_key, int32_t *key_count)
 {
+    if (!new_key && measure->last_key.uri != UINT32_MAX) {
+        const mpd_hls_line field = measure_read_uri_span(measure->last_key.uri);
+        if (field.length == 0)
+            return 0;
+        const mpd_hls_live_text uri = slice(value.bytes, field);
+        return packed ? measure_packed_meta_url(measure, packed, uri) : measure_media_uri(measure, uri);
+    }
     mpd_hls_line fields[MPD_HLS_LIVE_KEY_FIELD_COUNT];
     const int32_t status = hls_scan_key_fields(value.bytes, value.length, fields, MPD_HLS_LIVE_KEY_FIELD_COUNT);
     if (status < 0)
         return status;
     const mpd_hls_live_text method = slice(value.bytes, fields[MPD_HLS_LIVE_KEY_METHOD]);
-    if (method.length == 0 || (method.length == 4 && mpd_match_ascii_prefix(method.bytes, 4, "none", 4, true)))
+    if (method.length == 0 || (method.length == 4 && mpd_match_ascii_prefix(method.bytes, 4, "none", 4, true))) {
+        measure->last_key.uri = 0;
         return 0;
+    }
+    measure->last_key.uri = measure_uri_span(fields[MPD_HLS_LIVE_KEY_URI]);
     const mpd_hls_live_text uri = slice(value.bytes, fields[MPD_HLS_LIVE_KEY_URI]);
     if (new_key) {
         ++*key_count;
@@ -2679,11 +2711,13 @@ static int32_t measure_packed_meta_url(media_storage_measure *measure, packed_me
     return size < 0 ? size : measure_packed_metadata(packed, size);
 }
 
-static inline bool count_media_tag(mpd_hls_live_text *previous, mpd_hls_live_text value, bool transient)
+static inline bool count_media_tag(media_tag_measure *previous, mpd_hls_live_text value, bool transient)
 {
-    if (!transient && previous->bytes && same_text(*previous, value))
+    const mpd_hls_live_text prior = {previous->bytes, previous->length};
+    if (!transient && prior.bytes && same_text(prior, value))
         return false;
-    *previous = transient ? ((mpd_hls_live_text){0}) : value;
+    previous->bytes = transient ? NULL : value.bytes;
+    previous->length = value.length;
     return true;
 }
 
@@ -2713,19 +2747,27 @@ static inline bool count_media_tag(mpd_hls_live_text *previous, mpd_hls_live_tex
             if (packed->ordinary.available)
                 measure_distinct_uri(&measure->first_segment, &measure->distinct_segments, uri);
             break;
-        case MPD_HLS_EVENT_MAP:
-            if (count_media_tag(&measure->last_map, value, transient)) {
+        case MPD_HLS_EVENT_MAP: {
+            const bool new_map = count_media_tag(&measure->last_map, value, transient);
+            if (new_map) {
                 ++counts->maps;
                 ++measure->timing.epoch;
             }
-            uri = measure_uri_attribute(value);
+            if (new_map || measure->last_map.uri == UINT32_MAX) {
+                const mpd_hls_line field = hls_uri_attribute(value.bytes, 0, value.length);
+                measure->last_map.uri = measure_uri_span(field);
+                uri = slice(value.bytes, field);
+            } else {
+                uri = slice(value.bytes, measure_read_uri_span(measure->last_map.uri));
+            }
             break;
+        }
         case MPD_HLS_EVENT_KEY: {
             const bool new_key = count_media_tag(&measure->last_key, value, transient);
             if (new_key) {
                 ++measure->timing.epoch;
                 // The same MAP can produce a new record after the active key changes.
-                measure->last_map = (mpd_hls_live_text){0};
+                measure->last_map.bytes = NULL;
             }
             status = measure_key(measure, packed, value, new_key, &counts->keys);
             if (status < 0)
@@ -2749,12 +2791,11 @@ static inline bool count_media_tag(mpd_hls_live_text *previous, mpd_hls_live_tex
             break;
         }
         case MPD_HLS_EVENT_BYTERANGE: {
-            mpd_hls_live_segment row = {0};
             // Replay owns transient values and represents an empty copy as absent.
             const mpd_hls_live_text range = transient && value.length == 0 ? ((mpd_hls_live_text){0}) : value;
-            measure->timing.implicit_size = read_range(&row, range);
-            measure->timing.segment_range = row.range;
-            measure->timing.range_flags = row.flags;
+            const hls_range_result result = read_range(&measure->timing.segment_range, range);
+            measure->timing.implicit_size = result.implicit_size;
+            measure->timing.range_flags = result.flags;
             if (transient && (status = measure_metadata_text(measure, value.length)) < 0)
                 return status;
             break;

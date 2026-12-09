@@ -103,6 +103,36 @@ café/音.mp4?auth=a%2Fb&exp=123
 #EXT-X-ENDLIST
 '@ $true
 
+Add-Fixture 'repeated-media-metadata.m3u8' @'
+#EXTM3U
+#EXT-X-VERSION:7
+#EXT-X-TARGETDURATION:4
+#EXT-X-KEY:METHOD=AES-128,URI="key.bin",IV=0x1
+#EXT-X-MAP:BYTERANGE="4@0",URI="init.mp4"
+#EXTINF:4,
+#EXT-X-BYTERANGE:32@4
+media.mp4
+#EXT-X-KEY:METHOD=AES-128,URI="key.bin",IV=0x1
+#EXT-X-MAP:BYTERANGE="4@0",URI="init.mp4"
+#EXTINF:4,
+#EXT-X-BYTERANGE:32
+media.mp4
+#EXT-X-KEY:METHOD=NONE
+#EXT-X-MAP:BYTERANGE="4@0",URI="init.mp4"
+#EXTINF:4,
+#EXT-X-BYTERANGE:32@68
+media.mp4
+#EXT-X-KEY:METHOD=NONE
+#EXT-X-MAP:BYTERANGE="4@0",URI="init.mp4"
+#EXTINF:4,
+#EXT-X-BYTERANGE:7@100
+#EXT-X-BYTERANGE:invalid
+media.mp4
+#EXTINF:4,
+different.mp4
+#EXT-X-ENDLIST
+'@
+
 $timeline = [Text.StringBuilder]::new('<MPD xmlns="urn:mpeg:dash:schema:mpd:2011"><Period><AdaptationSet mimeType="video/mp4"><Representation id="v" bandwidth="1000000"><SegmentTemplate timescale="1000" media="segment-$Time$.m4s"><SegmentTimeline>')
 $ranges = [Text.StringBuilder]::new("#EXTM3U$lf#EXT-X-VERSION:7$lf#EXT-X-TARGETDURATION:4$lf" + '#EXT-X-MAP:URI="init.mp4"' + $lf)
 $invariant = [Globalization.CultureInfo]::InvariantCulture
