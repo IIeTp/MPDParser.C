@@ -92,6 +92,46 @@ int32_t mpd_hls_read_compact_media_utf8(const uint8_t *source, int32_t length,
     const uint8_t *effective_url, int32_t url_length, const mpd_hls_compact_snapshot *previous,
     const mpd_hls_compact_workspace *workspace, mpd_hls_compact_snapshot *result);
 
+// Borrowed seekable source. read_at may return a short positive read.
+// The workspace buffers must be disjoint from the descriptor, effective URL,
+// source bytes, result buffers and each other. The reader needs one
+// full LF-framed line in window. Retained holds the live URI references,
+// current KEY and MAP attributes, and declarations and playlist type values
+// needed through the end of the read. Ignored comments need no retained space.
+// Pending preserves a BYTERANGE until its following media event.
+// A short buffer returns MPD_HLS_CAPACITY. Variable expansion and delta
+// history use the contiguous interfaces; this route returns
+// MPD_HLS_MEDIA_UNSUPPORTED for those inputs, before writing row or URL
+// storage. Only already-expanded full media playlists are read here. Reuse
+// the existing contiguous APIs for imported variables or previous snapshots.
+// Output data owns its text. Source and scratch may be released after read.
+typedef int32_t (*mpd_hls_read_at_fn)(void *context, int32_t offset, uint8_t *output, int32_t capacity);
+
+typedef struct {
+    mpd_hls_read_at_fn read_at;
+    void *context;
+    int32_t length;
+    uint8_t *window, *retained, *pending;
+    int32_t window_capacity, retained_capacity, pending_capacity;
+} mpd_hls_seekable_source;
+
+typedef struct {
+    mpd_hls_media_storage storage;
+    mpd_hls_seekable_source source;
+    const uint8_t *effective_url;
+    int32_t url_length;
+} mpd_hls_prepared_media_source;
+
+// Validates the input and measures storage in one call. After a successful
+// prepare, allocate the result buffers from prepared->storage. Keep the
+// prepared value, backing input and effective URL unchanged until reading
+// finishes. Reading may modify its workspace on error.
+int32_t mpd_hls_prepare_media_source_utf8(const mpd_hls_seekable_source *source,
+    const uint8_t *effective_url, int32_t url_length, mpd_hls_prepared_media_source *prepared);
+int32_t mpd_hls_read_prepared_compact_media_source_utf8(const mpd_hls_prepared_media_source *prepared,
+    const mpd_hls_compact_workspace *workspace,
+    mpd_hls_compact_snapshot *result);
+
 enum { MPD_HLS_PACKED_URL_HEADER_BYTES = 1376 };
 
 typedef struct {

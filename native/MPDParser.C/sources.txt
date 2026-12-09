@@ -43,3 +43,4 @@ dash-c/dash-catalog.c
 dash-c/dash-addressing.c
 mpd-url.c
 mpd-runtime.c
+hls-c/hls-prepared.c

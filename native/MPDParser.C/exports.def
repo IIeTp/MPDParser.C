@@ -113,3 +113,5 @@ EXPORTS
     mpd_dash_replace_period_xlink_utf8 @147
     mpd_dash_complete_segment_base_sidx_utf8 @148
     mpd_hls_measure_packed_media_with_ranges_utf8 @149
+    mpd_hls_prepare_media_source_utf8 @150
+    mpd_hls_read_prepared_compact_media_source_utf8 @151
