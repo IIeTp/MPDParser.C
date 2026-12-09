@@ -464,11 +464,11 @@ static bool check_compact_template(const mpd_dash_snapshot *snapshot, int32_t tr
     const mpd_dash_plan_options *options, const mpd_dash_plan_workspace *work, const mpd_dash_track_plan *expected)
 {
     corpus_heap.phase = "dash-compact-comparison";
+    const int32_t run_limit = work->run_capacity > 0 ? work->run_capacity : 1;
     mpd_dash_compact_workspace packed = {
-        .url_end_capacity = expected->segment_count, .run_capacity = work->run_capacity > 0 ? work->run_capacity : 1
+        .url_end_capacity = expected->segment_count, .run_capacity = run_limit < 16 ? run_limit : 16
     };
     packed.url_ends = array_malloc((size_t)packed.url_end_capacity, sizeof(*packed.url_ends));
-    packed.runs = array_malloc((size_t)packed.run_capacity, sizeof(*packed.runs));
 
     mpd_dash_plan_workspace target = *work;
     target.segments = NULL;
@@ -478,7 +478,15 @@ static bool check_compact_template(const mpd_dash_snapshot *snapshot, int32_t tr
     target.urls = array_malloc((size_t)target.url_capacity, 1);
 
     mpd_dash_compact_plan plan;
-    int32_t status = api.dash_plan_compact(snapshot, track, options, &target, &packed, &plan);
+    int32_t status;
+    for (;;) {
+        packed.runs = array_malloc((size_t)packed.run_capacity, sizeof(*packed.runs));
+        status = api.dash_plan_compact(snapshot, track, options, &target, &packed, &plan);
+        if (status != MPD_DASH_CAPACITY || packed.run_capacity == run_limit)
+            break;
+        release_corpus_heap(packed.runs);
+        packed.run_capacity = packed.run_capacity > run_limit / 2 ? run_limit : packed.run_capacity * 2;
+    }
     bool same = status == MPD_DASH_COMPACT_UNSUPPORTED && expected->kind != MPD_DASH_ADDRESS_TEMPLATE;
     if (status == 0) {
         const mpd_dash_track_plan *actual = &plan.track;
@@ -589,31 +597,32 @@ static bool check_dash_ready(const char *path, const mpd_dash_snapshot *snapshot
         return true;
 
     const int32_t tokens = document->token_count;
-    int32_t run_capacity = tokens, references = tokens;
+    int32_t run_capacity = 0, references = 0;
     for (int32_t i = 0; i < tokens; ++i) {
         const uint32_t flags = (uint32_t)snapshot->tokens[i].flags;
         int32_t *capacity;
-        uint32_t rows;
+        uint32_t rows = 1;
         if (snapshot->names[i].kind == MPD_DASH_TIMELINEENTRY) {
             if (flags & MPD_XML_DASH_TIMELINE_RUN)
                 rows = flags >> MPD_XML_DASH_TIMELINE_RUN_SHIFT;
             else if (flags & MPD_XML_DASH_TIMELINE_REPEAT)
                 rows = flags >> MPD_XML_DASH_TIMELINE_REPEAT_SHIFT;
-            else
-                continue;
             capacity = &run_capacity;
-        } else if (snapshot->names[i].kind == MPD_DASH_SEGMENTURL && (flags & MPD_XML_DASH_LIST_RUN)) {
-            rows = flags >> MPD_XML_DASH_LIST_RUN_SHIFT;
+        } else if (snapshot->names[i].kind == MPD_DASH_SEGMENTURL) {
+            if (flags & MPD_XML_DASH_LIST_RUN)
+                rows = flags >> MPD_XML_DASH_LIST_RUN_SHIFT;
             capacity = &references;
         } else
             continue;
 
-        // Every compressed marker already occupies one token in the estimate.
-        if (rows < 2 || rows - 1u > (uint32_t)(INT32_MAX - *capacity))
+        if (rows == 0 || rows > (uint32_t)(INT32_MAX - *capacity))
             return false;
-        *capacity += (int32_t)(rows - 1u);
+        *capacity += (int32_t)rows;
     }
-    int32_t max_attribute = 0, hash = 2;
+    // Duration-only templates need at most one run. List scratch is only needed for media rows.
+    if (run_capacity == 0)
+        run_capacity = 1;
+    int32_t max_attribute = 0, hash = references ? 2 : 0;
     if (source) {
         for (int32_t i = 0; i < source->snapshot->run_count; ++i) {
             const mpd_dash_stream_list_run *run = source->snapshot->runs + i;
@@ -646,7 +655,6 @@ static bool check_dash_ready(const char *path, const mpd_dash_snapshot *snapshot
     work.urls = array_malloc((size_t)work.url_capacity, 1);
     work.scratch = array_malloc((size_t)work.scratch_capacity, 1);
     work.parts = array_malloc((size_t)work.part_capacity, sizeof(*work.parts));
-    work.source_runs = array_malloc((size_t)run_capacity, sizeof(*work.source_runs));
     work.runs = array_malloc((size_t)run_capacity, sizeof(*work.runs));
     const mpd_dash_list_plan_workspace list = {
         .references = array_malloc((size_t)references, sizeof(mpd_dash_list_row)), .reference_capacity = references,
@@ -656,6 +664,8 @@ static bool check_dash_ready(const char *path, const mpd_dash_snapshot *snapshot
     bool ok = true;
     for (int32_t track = 0; track < document->track_count && ok; ++track) {
         corpus_heap.phase = "dash-plan";
+        if (!work.source_runs)
+            work.source_runs = array_malloc((size_t)run_capacity, sizeof(*work.source_runs));
         mpd_dash_track_plan plan;
         int32_t status;
         do {
@@ -708,6 +718,8 @@ static bool check_dash_ready(const char *path, const mpd_dash_snapshot *snapshot
 
         if (ok && plan.kind == MPD_DASH_ADDRESS_TEMPLATE &&
             (strstr(path, "timeline-32768.mpd") || strstr(path, "dynamic-timeline.mpd") || sliced_timeline)) {
+            release_corpus_heap(work.source_runs);
+            work.source_runs = NULL;
             ok = check_single_timeline_buffer(snapshot, source, track, &defaults, &work, &plan);
             if (!ok)
                 fprintf(stderr, "%s single-buffer DASH track %d differs.\n", path, track);

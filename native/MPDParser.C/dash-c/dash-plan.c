@@ -3015,7 +3015,8 @@ static int32_t template_plan(plan *p, const mpd_dash_addressing *address)
     int64_t declared = 0;
     if (number_limit > 0 && first_number <= number_limit && ckd_add(&declared, number_limit - first_number, 1))
         declared = INT64_MAX;
-    int64_t total = number_limit > 0 ? declared : mpd_count_dash_duration_segments(period_ticks, scale, duration);
+    // A nonempty declaration list supplies the count, even if its window selects zero segments.
+    int64_t total = number_limit > 0 ? declared : -1;
     int32_t timeline_budget = p->last;
     int64_t live_first = p->first, live_last = timeline_budget;
     int64_t bounded_budget = (int64_t)p->first + p->options->max_references;
@@ -3044,15 +3045,19 @@ static int32_t template_plan(plan *p, const mpd_dash_addressing *address)
         apply_clock = status > 0;
     }
 
-    int64_t period_bound = bounded_period ? period_last_start(period_ticks, scale, offset) : INT64_MIN;
-    if (!bounded_period && apply_clock && clocked_live && (stream || run_count > 0)) {
-        _BitInt(128) horizon = (_BitInt(128))p->options->now_utc_ticks - metadata->availability_start_utc_ticks - period_start;
-        int64_t available_offset = p->explicit_offset ? p->availability_offset :
-            (metadata->flags & MPD_DASH_LIVE_OFFSET) ? metadata->availability_time_offset_ticks : 0;
-        if (available_offset != INT64_MIN && available_offset != INT64_MAX)
-            horizon += available_offset;
-        if (horizon >= 0)
-            period_bound = period_last_start(horizon > INT64_MAX ? INT64_MAX : (int64_t)horizon, scale, offset);
+    int64_t period_bound = INT64_MIN;
+    if (stream || run_count > 0) {
+        if (bounded_period) {
+            period_bound = period_last_start(period_ticks, scale, offset);
+        } else if (apply_clock && clocked_live) {
+            _BitInt(128) horizon = (_BitInt(128))p->options->now_utc_ticks - metadata->availability_start_utc_ticks - period_start;
+            int64_t available_offset = p->explicit_offset ? p->availability_offset :
+                (metadata->flags & MPD_DASH_LIVE_OFFSET) ? metadata->availability_time_offset_ticks : 0;
+            if (available_offset != INT64_MIN && available_offset != INT64_MAX)
+                horizon += available_offset;
+            if (horizon >= 0)
+                period_bound = period_last_start(horizon > INT64_MAX ? INT64_MAX : (int64_t)horizon, scale, offset);
+        }
     }
 
     mpd_dash_live_timing timing = {
@@ -3085,6 +3090,8 @@ static int32_t template_plan(plan *p, const mpd_dash_addressing *address)
         total = mpd_plan_dash_timeline_dense(timeline_source(p), &run_count, period_bound, timeline_budget, p->work->runs);
     }
 
+    if (total < 0)
+        total = mpd_count_dash_duration_segments(period_ticks, scale, duration);
     if (apply_clock && !filtered && (run_count > 0 || duration > 0 || untimed_segments)) {
         timing.numbered_count = !bounded_period && number_limit <= 0 ? INT64_MAX : total;
         status = mpd_dash_live_window(metadata, &timing, p->work->runs, run_count, &live);

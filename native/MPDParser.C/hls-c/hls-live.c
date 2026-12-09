@@ -1041,11 +1041,16 @@ static inline mpd_url_span trim_row_reference(mpd_hls_live_text uri)
     return (mpd_url_span){start, (size_t)(end - start)};
 }
 
+static inline mpd_url_span row_reference_text(mpd_hls_live_text uri, bool trimmed)
+{
+    return trimmed ? (mpd_url_span){uri.bytes, (size_t)uri.length} : trim_row_reference(uri);
+}
+
 static int32_t resolve_row_full(const mpd_url_base *base, mpd_url_span shared, mpd_hls_live_text uri,
-    uint8_t *bytes, int32_t capacity, mpd_url_span *verbatim_tail)
+    bool trimmed, uint8_t *bytes, int32_t capacity, mpd_url_span *verbatim_tail)
 {
     if (shared.length) {
-        const mpd_url_span text = trim_row_reference(uri);
+        const mpd_url_span text = row_reference_text(uri, trimmed);
         const mpd_url_span tail = text.length ? mpd_url_flat_relative_tail(text) : (mpd_url_span){0};
         if (tail.bytes) {
             int32_t size;
@@ -1069,7 +1074,8 @@ __attribute__((noinline))
 static int32_t resolve_packed_row(live_state *state, bool part, int32_t mode, bool comparison,
     mpd_hls_live_text reference, mpd_hls_live_text *url)
 {
-    if (!state->row_url || is_space_text(reference))
+    // MEDIA_URI comes from a nonempty, trimmed line. PART uses an attribute value.
+    if (!state->row_url || (part && is_space_text(reference)))
         return MPD_HLS_INVALID;
     // Sizing verified the numeric recipe. Only an implicit byte range needs
     // the URL while reading rows.
@@ -1079,9 +1085,8 @@ static int32_t resolve_packed_row(live_state *state, bool part, int32_t mode, bo
         return 0;
     }
     if (mode == hls_packed_token_reference && !comparison) {
-        const uint8_t *start = reference.bytes, *end = start + reference.length;
-        mpd_trim_utf8(&start, &end);
-        *url = (mpd_hls_live_text){start, (int32_t)(end - start)};
+        const mpd_url_span text = row_reference_text(reference, !part);
+        *url = (mpd_hls_live_text){text.bytes, (int32_t)text.length};
         return 0;
     }
     if (mode == hls_packed_affixes && !comparison) {
@@ -1091,7 +1096,7 @@ static int32_t resolve_packed_row(live_state *state, bool part, int32_t mode, bo
             *url = literal;
             return 0;
         }
-        const mpd_url_span text = trim_row_reference(reference);
+        const mpd_url_span text = row_reference_text(reference, !part);
         const int32_t shared_head = writer->shared_head;
         const mpd_url_span tail = state->shared.length ? mpd_url_flat_relative_tail(text) : (mpd_url_span){0};
         if (tail.bytes && shared_head) {
@@ -1112,7 +1117,7 @@ static int32_t resolve_packed_row(live_state *state, bool part, int32_t mode, bo
     const mpd_hls_compact_rows *rows = part ? &state->compact->parts : &state->compact->segments;
     const int32_t size = recipe_only
         ? hls_packed_write(rows, rows->count, state->row_url, mpd_url_numeric_bytes)
-        : resolve_row_full(&state->base, state->shared, reference, state->row_url, mpd_url_numeric_bytes, NULL);
+        : resolve_row_full(&state->base, state->shared, reference, !part, state->row_url, mpd_url_numeric_bytes, NULL);
     if (size <= 0)
         return size < 0 ? size : MPD_HLS_INVALID;
     *url = (mpd_hls_live_text){state->row_url, size};
@@ -1255,8 +1260,9 @@ static int32_t read_key(live_state *state, mpd_hls_live_text value)
         return 0;
     }
 
-    mpd_hls_live_text uri = row.fields[MPD_HLS_LIVE_KEY_URI];
-    if (!is_space_text(uri)) {
+    const mpd_hls_live_text uri = row.fields[MPD_HLS_LIVE_KEY_URI];
+    const bool resolved_uri = !is_space_text(uri);
+    if (resolved_uri) {
         int32_t status = resolve(state, uri, row.fields + MPD_HLS_LIVE_KEY_URI);
         if (status < 0)
             return status;
@@ -1275,7 +1281,7 @@ static int32_t read_key(live_state *state, mpd_hls_live_text value)
             return 0;
     }
     for (int32_t field = 0; field < MPD_HLS_LIVE_KEY_FIELD_COUNT; ++field) {
-        if (row.fields[field].length == 0 || (field == MPD_HLS_LIVE_KEY_URI && !is_space_text(uri)))
+        if (row.fields[field].length == 0 || (field == MPD_HLS_LIVE_KEY_URI && resolved_uri))
             continue;
         const int32_t status = own_text(state, row.fields + field);
         if (status < 0)
@@ -2503,14 +2509,15 @@ static int32_t measure_row_url(const media_storage_measure *measure, packed_medi
             ++probe->numeric.rows;
         return 0;
     }
-    if (cached < 0 && is_space_text(uri))
+    const bool trimmed = probe == packed->segments;
+    if (!trimmed && cached < 0 && is_space_text(uri))
         return MPD_HLS_INVALID;
     if (!transient && probe->count == 0)
         probe->first_reference = uri;
     if (probe->count >= 2 && !probe->numeric_valid && !probe->disabled) {
         // Once the numeric recipe is ruled out, affix and token probing can read
         // an unchanged reference directly while sizing the owning arena.
-        const mpd_url_span text = trim_row_reference(uri);
+        const mpd_url_span text = row_reference_text(uri, trimmed);
         const size_t shared = measure->shared.length;
         if (shared && shared <= (size_t)probe->head && hls_equal_bytes(probe->first, measure->shared.bytes, (int32_t)shared)) {
             const mpd_url_span tail = mpd_url_flat_relative_tail(text);
@@ -2531,11 +2538,11 @@ static int32_t measure_row_url(const media_storage_measure *measure, packed_medi
     }
     uint8_t bytes[mpd_url_numeric_bytes];
     mpd_url_span verbatim_tail = {0};
-    int32_t size = resolve_row_full(&measure->base, measure->shared, uri,
+    int32_t size = resolve_row_full(&measure->base, measure->shared, uri, trimmed,
         probe->disabled ? NULL : bytes, probe->disabled ? 0 : (int32_t)sizeof bytes, &verbatim_tail);
     if (size == MPD_HLS_CAPACITY)
         size = verbatim_tail.bytes ? (int32_t)(measure->shared.length + verbatim_tail.length)
-            : resolve_row_full(&measure->base, measure->shared, uri, NULL, 0, NULL);
+            : resolve_row_full(&measure->base, measure->shared, uri, trimmed, NULL, 0, NULL);
     if (size <= 0)
         return size < 0 ? size : MPD_HLS_INVALID;
     if (packed->ordinary.available && cached < 0)
@@ -2555,7 +2562,7 @@ static int32_t measure_packed_meta_url(media_storage_measure *measure, packed_me
             return status;
     }
     mpd_url_span flat = {0};
-    const int32_t size = resolve_row_full(&measure->base, measure->shared, uri, NULL, 0, &flat);
+    const int32_t size = resolve_row_full(&measure->base, measure->shared, uri, false, NULL, 0, &flat);
     if (size >= 0 && packed->ordinary.available && find_url_reference(&packed->ordinary.references, uri) < 0)
         measure_ordinary_url(measure, packed, uri, size, flat);
     return size < 0 ? size : measure_packed_metadata(packed, size);

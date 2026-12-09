@@ -402,6 +402,28 @@ static const uint8_t *comment_literal_prefix(const uint8_t *text, const uint8_t 
 }
 #endif
 
+// After a lone dash, validate ASCII and locate the first double dash together.
+static const uint8_t *comment_literal_with_dashes(const uint8_t *text, const uint8_t *end)
+{
+#if defined(__SSE2__)
+    const __m128i minimum = _mm_set1_epi8(32);
+    const __m128i hyphens = _mm_set1_epi8('-');
+    while (end - text >= 18) {
+        const __m128i bytes = _mm_loadu_si128((const __m128i_u *)text);
+        const unsigned dashes = (unsigned)_mm_movemask_epi8(_mm_cmpeq_epi8(bytes, hyphens));
+        const unsigned pairs = dashes & ((dashes >> 1) | ((unsigned)(text[16] == '-') << 15));
+        const unsigned exceptions = pairs | (unsigned)_mm_movemask_epi8(_mm_cmplt_epi8(bytes, minimum));
+        if (exceptions)
+            return text + __builtin_ctz(exceptions);
+        text += 16;
+    }
+#endif
+    while (text < end && *text >= 32 && *text < 0x80 &&
+        (*text != '-' || (end - text >= 3 && text[1] != '-')))
+        ++text;
+    return text;
+}
+
 static int32_t project_comment(projection *p)
 {
     static const char empty_comment[] = "<!---->";
@@ -421,6 +443,8 @@ static int32_t project_comment(projection *p)
             use_avx2 ? comment_literal_prefix_avx2(text, end) :
 #endif
             comment_literal_prefix(text, end);
+        if (end - unchecked >= 3 && *unchecked == '-' && unchecked[1] != '-')
+            unchecked = comment_literal_with_dashes(unchecked + 1, end);
         const bool at_eof = available == p->source->length - p->cursor.position;
         if (unchecked == end) {
             if (at_eof)

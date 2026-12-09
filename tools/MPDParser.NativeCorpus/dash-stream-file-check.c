@@ -374,6 +374,8 @@ static int32_t read_comment(void *context, int32_t offset, uint8_t *destination,
             byte = mode == invalid_comment_utf8 ? 'x' : 0x80;
         else if (position == (int32_t)sizeof chunk + 1)
             byte = 0xa6;
+        else if (position == (int32_t)sizeof comment_header - 1 || position == 2 * (int32_t)sizeof chunk + 47)
+            byte = '-';
         else if (mode == invalid_comment_dash && (position == comment_end - 10 || position == comment_end - 9))
             byte = '-';
         destination[i] = byte;

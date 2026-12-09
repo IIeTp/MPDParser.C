@@ -225,6 +225,30 @@ static inline int32_t scan_open(const uint8_t *source, int32_t length, int32_t s
 
 static int32_t scan_text(const uint8_t *source, int32_t length, int32_t cursor)
 {
+#if defined(__SSE2__)
+    const __m128i open = _mm_set1_epi8('<');
+    const __m128i bracket = _mm_set1_epi8(']');
+    const __m128i close = _mm_set1_epi8('>');
+    while (length - cursor >= 18) {
+        const uint8_t *read = source + cursor;
+        const __m128i block = _mm_loadu_si128((const __m128i_u *)read);
+        unsigned matches = (unsigned)_mm_movemask_epi8(_mm_cmpeq_epi8(block, open));
+        const __m128i brackets = _mm_cmpeq_epi8(block, bracket);
+        const unsigned positions = (unsigned)_mm_movemask_epi8(brackets);
+        // A trailing bracket may begin a delimiter that crosses the vector boundary.
+        if (positions & ((positions >> 1) | 0x8000u)) {
+            const __m128i next = _mm_loadu_si128((const __m128i_u *)(read + 1));
+            const __m128i last = _mm_loadu_si128((const __m128i_u *)(read + 2));
+            matches |= (unsigned)_mm_movemask_epi8(_mm_and_si128(brackets,
+                _mm_and_si128(_mm_cmpeq_epi8(next, bracket), _mm_cmpeq_epi8(last, close))));
+        }
+        if (matches) {
+            cursor += __builtin_ctz(matches);
+            return source[cursor] == '<' ? cursor : XML_INVALID;
+        }
+        cursor += 16;
+    }
+#endif
     while (cursor < length && source[cursor] != '<') {
         if (source[cursor] == ']' && length - cursor >= 3 &&
             source[cursor + 1] == ']' && source[cursor + 2] == '>') {

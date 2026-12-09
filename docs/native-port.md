@@ -38,6 +38,8 @@ For a ready master playlist, expand DEFINE with **mpd_hls_expand_with_context_ut
 
 For media playlists and live updates, use **mpd_hls_read_compact_media_utf8** or measure and read with the packed media functions. Both readers process events in bounded batches. The result contains segments, parts, maps, keys and auxiliary declarations with resolved URLs. Allocate run arrays for new rows using the measured `segment_runs` and `part_runs` upper bounds. For the compact reader, pass the sizing result via `workspace.storage`. The text arena budget includes any exact duration storage. Media range ends are exclusive.
 
+After a successful media read, release the UTF-8 input and expansion scratch. For a large local playlist, the input can be a read-only file mapping that is unmapped after the call. A streamed master borrows its original input for track access.
+
 Use **mpd_hls_write_compact_media_row_utf8** to get one segment or part and its complete UTF-8 URL from either media representation.
 
 Packed signed URLs can refer to the original source at verified constant offsets. Keep those source bytes while the result or a later delta refers to them.
