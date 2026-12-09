@@ -25,6 +25,9 @@ typedef struct {
 // Keeps separate base, initialization, media and index locations in the URL
 // workspace. No segment or per-URL arrays are needed. Non-template tracks
 // return MPD_DASH_COMPACT_UNSUPPORTED and can use the expanded API.
+// Three equal byte spans are enough for workspace->scratch when that buffer
+// is separate from the URL, template part and run storage. Each span must
+// accommodate an individual resolved URL or decoded attribute.
 // Keep the result's runs, parts and URL storage unchanged while using it.
 // Pass NULL, zero and NULL for the reuse arguments when starting a new recipe.
 // Shares previous_runs only when every run matches. On success with reused_runs

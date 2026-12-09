@@ -17,7 +17,7 @@
 
 #include <stdckdint.h>
 
-enum { scratch_spans = 5, ticks_per_second = 10000000, minimum_bound_segments = 16 };
+enum { scratch_spans = 5, recipe_scratch_spans = 3, ticks_per_second = 10000000, minimum_bound_segments = 16 };
 
 // A tagged layout stores the shared prefix in bits 0..15 and suffix in 16..30.
 // Untagged rows keep the original full-width prefix representation.
@@ -136,15 +136,19 @@ typedef struct {
     int32_t first, last;
     slice base;
     int64_t availability_offset;
-    bool explicit_offset;
+    bool explicit_offset, reuse_base_scratch;
 } plan;
+
+static slice source_slice(const uint8_t *source, int32_t source_length, int32_t offset, int32_t length)
+{
+    if ((uint32_t)offset > (uint32_t)source_length || (uint32_t)length > (uint32_t)(source_length - offset))
+        return (slice){0};
+    return (slice){source + offset, length};
+}
 
 static slice text_at(const plan *p, int32_t offset, int32_t length)
 {
-    if ((uint32_t)offset > (uint32_t)p->doc->source_length ||
-        (uint32_t)length > (uint32_t)(p->doc->source_length - offset))
-        return (slice){0};
-    return (slice){p->doc->source + offset, length};
+    return source_slice(p->doc->source, p->doc->source_length, offset, length);
 }
 
 static const mpd_xml_token *attribute(const plan *p, int32_t element, const char *name, int32_t length)
@@ -747,7 +751,7 @@ static unsigned list_replay_flags(slice notes)
     return flags <= (dash_replay_distinct_tails | dash_replay_common_media_prefix) ? flags : 0u;
 }
 
-[[clang::always_inline]] static inline int32_t next_list_row(const plan *p, list_row_cursor *cursor,
+[[clang::always_inline]] static inline int32_t next_list_row(const plan *p, const uint8_t *source, list_row_cursor *cursor,
     slice *media, slice *range, bool use_notes)
 {
     const mpd_xml_token *tokens = p->snapshot->tokens;
@@ -783,7 +787,6 @@ static unsigned list_replay_flags(slice notes)
             return 1;
         }
         if (cursor->run_position < cursor->run_end) {
-            const uint8_t *source = p->doc->source;
             int32_t position = cursor->run_position;
             while (position < cursor->run_end && mpd_xml_space(source[position]))
                 ++position;
@@ -810,7 +813,8 @@ static unsigned list_replay_flags(slice notes)
             const int32_t name_length = tokens[child].name_length;
             cursor->replay_prefix = (slice){0};
             if (name_length >= 12) {
-                const slice prefix = text_at(p, tokens[child].name_offset, name_length - 10);
+                const slice prefix = source_slice(source, p->doc->source_length, tokens[child].name_offset,
+                    name_length - 10);
                 if (prefix.text && prefix.text[prefix.length - 1] == ':')
                     cursor->replay_prefix = prefix;
             }
@@ -840,16 +844,16 @@ static unsigned list_replay_flags(slice notes)
                 }
                 continue;
             }
-            const slice raw = text_at(p, tokens[child].offset, tokens[child].length);
-            if (!raw.text || raw.length == 0)
+            const int32_t offset = tokens[child].offset, length = tokens[child].length;
+            const int32_t source_length = p->doc->source_length;
+            if (length <= 0 || (uint32_t)offset > (uint32_t)source_length || length > source_length - offset)
                 return MPD_DASH_INVALID;
-            cursor->run_position = tokens[child].offset;
-            cursor->run_end = cursor->run_position + raw.length;
+            cursor->run_position = offset;
+            cursor->run_end = offset + length;
             if (cursor->replay_prefix.length > 0) {
-                const int32_t prefix = dash_buffered_list_prefix(p->doc->source, cursor->run_end,
-                    cursor->run_position);
+                const int32_t prefix = dash_buffered_list_prefix(source, cursor->run_end, cursor->run_position);
                 cursor->replay_prefix = prefix == cursor->replay_prefix.length ?
-                    (slice){raw.text + 1, prefix} : (slice){0};
+                    (slice){source + offset + 1, prefix} : (slice){0};
             }
         } else {
             const mpd_xml_token *media_token = NULL, *range_token = NULL;
@@ -1141,6 +1145,7 @@ typedef struct {
     int32_t frame_fields = 0;
     affine_frame_digits number = {0};
     int32_t count = 0, longest = 0;
+    const uint8_t *source = p->doc->source;
     list_row_cursor cursor = {.child = element + 1, .end = end, .run_index = first_run};
     slice media, range;
     int32_t status;
@@ -1158,7 +1163,7 @@ typedef struct {
             ++count;
             continue;
         }
-        status = next_list_row(p, &cursor, &media, &range, false);
+        status = next_list_row(p, source, &cursor, &media, &range, false);
         if (status <= 0)
             break;
         if (count == p->options->max_declarations)
@@ -1540,6 +1545,7 @@ static bool train_affine_range(affine_range_recipe *range, int32_t row, int32_t 
 static int32_t affine_ranged_list_plan(plan *p, const mpd_url_base *base, int32_t element, int32_t end,
     int32_t first_run)
 {
+    const uint8_t *source = p->doc->source;
     list_row_cursor cursor = {.child = element + 1, .end = end, .run_index = first_run};
     mpd_url_numeric_recipe urls;
     affine_range_recipe ranges = {0};
@@ -1549,7 +1555,7 @@ static int32_t affine_ranged_list_plan(plan *p, const mpd_url_base *base, int32_
     mpd_dash_location previous_range = {0};
     bool numeric = false, missing = false;
     int32_t status;
-    while ((status = next_list_row(p, &cursor, &media, &range, false)) > 0) {
+    while ((status = next_list_row(p, source, &cursor, &media, &range, false)) > 0) {
         if (rows == p->options->max_declarations)
             return MPD_DASH_ITEM_LIMIT;
         if (!media.text || media.length > mpd_url_numeric_bytes)
@@ -1824,12 +1830,13 @@ static int32_t list_plan(plan *p, const mpd_dash_addressing *address)
     int32_t anchor_media_run = 0;
     mpd_dash_location previous_url = {0};
     uint32_t previous_packet_hash = 0;
+    const uint8_t *source = p->doc->source;
     list_row_cursor cursor = {.child = address->element + 1, .end = end, .run_index = first_run};
     slice raw, range_token;
     // The streamed plan reads its base from the URL arena, freeing this span for replay.
     uint8_t *previous_cache = streamed && !entropy ? buffer(p, 0) : NULL;
     const int32_t previous_capacity = p->size * (streamed && packed && !entropy ? 2 : 1);
-    while ((status = next_list_row(p, &cursor, &raw, &range_token, true)) > 0) {
+    while ((status = next_list_row(p, source, &cursor, &raw, &range_token, true)) > 0) {
         if (++declared > p->options->max_declarations)
             return MPD_DASH_ITEM_LIMIT;
         int32_t used = p->result.url_bytes;
@@ -1968,7 +1975,8 @@ static int32_t set_ordered_list_timing(plan *p, int32_t element, int32_t count);
 
 static int32_t ordered_list_plan(plan *p, const mpd_dash_addressing *address)
 {
-    if (!p->doc->source)
+    const uint8_t *source = p->doc->source;
+    if (!source)
         return MPD_DASH_INVALID;
     const int32_t element = address->element;
     const int32_t end = child_end(p, element);
@@ -1998,7 +2006,7 @@ static int32_t ordered_list_plan(plan *p, const mpd_dash_addressing *address)
     int32_t position = 0;
     int32_t count = 0;
     slice media, range;
-    while ((status = next_list_row(p, &cursor, &media, &range, true)) > 0) {
+    while ((status = next_list_row(p, source, &cursor, &media, &range, true)) > 0) {
         if (position == p->options->max_declarations)
             return MPD_DASH_ITEM_LIMIT;
         ++position;
@@ -2206,7 +2214,7 @@ static int32_t prepare_template(plan *p, const mpd_xml_token *token, slice input
     prepared_template *cache = p->prepared ? p->prepared->compiled_templates : NULL;
     if (cache && media)
         ++cache;
-    uint8_t *source = buffer(p, 3);
+    uint8_t *source = buffer(p, p->reuse_base_scratch ? 0 : 3);
     if (cache && p->work->part_capacity > 0) {
         const uintptr_t text = (uintptr_t)source, parts = (uintptr_t)p->work->parts;
         const size_t part_bytes = (size_t)p->work->part_capacity * sizeof(*p->work->parts);
@@ -3176,7 +3184,8 @@ static int32_t template_plan(plan *p, const mpd_dash_addressing *address)
         return MPD_DASH_CAPACITY;
 
     slice id;
-    status = decode(p, attribute(p, p->track.representation, "id", 2), buffer(p, 4), &id);
+    status = decode(p, attribute(p, p->track.representation, "id", 2),
+        buffer(p, p->reuse_base_scratch ? 1 : 4), &id);
     if (status < 0)
         return status;
     const mpd_xml_token *init = attributes.initialization;
@@ -3243,6 +3252,20 @@ static int32_t template_plan(plan *p, const mpd_dash_addressing *address)
     return write_expanded_template(p, &window, &request, variable, constant, bound);
 }
 
+[[gnu::noinline]] static bool can_reuse_base_scratch(const mpd_dash_plan_workspace *workspace,
+    const mpd_dash_recipe_workspace *recipe)
+{
+    uint8_t *scratch = workspace->scratch;
+    const size_t bytes = (size_t)workspace->scratch_capacity;
+    const size_t run_bytes = (size_t)workspace->run_capacity * sizeof(*workspace->runs);
+    return !buffers_overlap(scratch, bytes, workspace->urls, (size_t)workspace->url_capacity) &&
+        !buffers_overlap(scratch, bytes, workspace->parts, (size_t)workspace->part_capacity * sizeof(*workspace->parts)) &&
+        !buffers_overlap(scratch, bytes, workspace->runs, run_bytes) &&
+        (!workspace->source_runs || !buffers_overlap(scratch, bytes, workspace->source_runs, run_bytes)) &&
+        !buffers_overlap(scratch, bytes, recipe->parts, (size_t)recipe->part_capacity * sizeof(*recipe->parts)) &&
+        !buffers_overlap(scratch, bytes, recipe->runs, (size_t)recipe->run_capacity * sizeof(*recipe->runs));
+}
+
 static int32_t plan_snapshot_impl(const mpd_dash_snapshot *snapshot, int32_t ordinal,
     const mpd_dash_plan_options *options, const mpd_dash_plan_workspace *workspace,
     const mpd_dash_list_plan_workspace *list, const mpd_dash_compact_workspace *compact,
@@ -3260,7 +3283,7 @@ static int32_t plan_snapshot_impl(const mpd_dash_snapshot *snapshot, int32_t ord
         options->effective_url_length < 0 || (options->effective_url_length > 0 && !options->effective_url) ||
         options->first < 0 || options->last < 0 || (options->last && options->last < options->first) ||
         options->alternative < 0 || options->max_references <= 0 || options->max_declarations <= 0 ||
-        options->now_utc_ticks < 0 || !workspace || !workspace->scratch || workspace->scratch_capacity < scratch_spans ||
+        options->now_utc_ticks < 0 || !workspace || !workspace->scratch || workspace->scratch_capacity < recipe_scratch_spans ||
         workspace->url_capacity < 0 || (workspace->url_capacity && !workspace->urls) ||
         workspace->segment_capacity < 0 || (workspace->segment_capacity && !workspace->segments) ||
         workspace->part_capacity < 0 || (workspace->part_capacity && !workspace->parts) ||
@@ -3270,11 +3293,17 @@ static int32_t plan_snapshot_impl(const mpd_dash_snapshot *snapshot, int32_t ord
                 (!list->hash || (list->hash_capacity & (list->hash_capacity - 1)) != 0)))))
         return MPD_DASH_INVALID;
 
+    const bool reuse_base_scratch = recipe && !recipe->sequence && can_reuse_base_scratch(workspace, recipe->work);
+    const uint32_t scratch_capacity = (uint32_t)workspace->scratch_capacity;
+    const int32_t span_size = reuse_base_scratch ? scratch_capacity / recipe_scratch_spans : scratch_capacity / scratch_spans;
+    if (span_size == 0)
+        return MPD_DASH_INVALID;
     plan p = {
         .doc = document, .snapshot = snapshot, .options = options, .work = workspace, .list = list,
         .compact = compact, .compact_result = compact_result, .recipe = recipe, .packed_list = packed_list,
         .stream = stream, .prepared = prepared, .track = snapshot->tracks[ordinal],
-        .size = workspace->scratch_capacity / scratch_spans, .first = options->first ? options->first : 1,
+        .size = span_size, .first = options->first ? options->first : 1,
+        .reuse_base_scratch = reuse_base_scratch,
         .last = options->last ? options->last : INT32_MAX, .result = {.timescale = 1}
     };
     mpd_dash_addressing address;
@@ -3299,6 +3328,10 @@ static int32_t plan_snapshot_impl(const mpd_dash_snapshot *snapshot, int32_t ord
     status = prepared ? read_base_cached(&p, view, selected, &declared) : read_base(&p, view, selected, &declared);
     if (status < 0)
         return status;
+    // The recipe reads the saved BaseURL while its template and ID reuse the
+    // two spans that resolved the BaseURL chain.
+    if (reuse_base_scratch && p.base.length > 0)
+        p.base.text = workspace->urls + p.result.base_url.offset;
     p.result.kind = address.kind;
     switch (address.kind) {
     case MPD_DASH_ADDRESS_SINGLE:

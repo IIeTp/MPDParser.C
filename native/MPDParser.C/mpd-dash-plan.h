@@ -31,7 +31,7 @@ typedef struct {
     int32_t segment_capacity;
     uint8_t *urls;
     int32_t url_capacity;
-    uint8_t *scratch; // Five equal byte spans, each at least as large as an individual URL.
+    uint8_t *scratch; // Five equal byte spans for expanded and compact plans. See the recipe API for scratch reuse.
     int32_t scratch_capacity;
     mpd_dash_template_part *parts;
     int32_t part_capacity;

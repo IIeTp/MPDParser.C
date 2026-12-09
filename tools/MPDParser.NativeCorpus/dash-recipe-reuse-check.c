@@ -143,17 +143,37 @@ static void run_matrix_case(int32_t inherited_tracks, int32_t padding_length)
     const mpd_dash_compact_run sentinel = {INT64_MAX, INT64_MAX, INT32_MAX};
     mpd_dash_plan_workspace shared_work = work;
     shared_work.urls = reused_urls;
+    shared_work.scratch_capacity = 3 * source.source_length;
     shared_work.runs = shared_runs;
     shared_work.run_capacity = source.run_count;
     mpd_dash_recipe_workspace shared_recipe = {shared_runs, source.run_count, reused_parts, 16};
     mpd_dash_recipe_plan shared;
     uint8_t *guard = (uint8_t *)shared_runs + (size_t)shared_recipe.run_capacity * sizeof sentinel;
     memcpy(guard, &sentinel, sizeof sentinel);
+    scratch[shared_work.scratch_capacity] = 0x7f;
     check(mpd_dash_plan_recipe_snapshot_track_reusing_runs_utf8(&snapshot, 0, &options, &shared_work, &shared_recipe,
         NULL, 0, NULL, &shared) == 0 && shared.run_count == source.run_count &&
-        shared.track.segment_count == source.track.segment_count && memcmp(guard, &sentinel, sizeof sentinel) == 0,
-        "shared run storage fits the exact capacity and preserves the guard");
+        shared.track.segment_count == source.track.segment_count && memcmp(guard, &sentinel, sizeof sentinel) == 0 &&
+        scratch[shared_work.scratch_capacity] == 0x7f,
+        "three working spans and shared run storage fit the exact capacity and preserve both guards");
     compare_replay(&shared, &shared_recipe, reused_urls, &source, &source_recipe, source_urls, 0, padding);
+
+    --shared_work.scratch_capacity;
+    scratch[shared_work.scratch_capacity] = 0x7f;
+    check(mpd_dash_plan_recipe_snapshot_track_reusing_runs_utf8(&snapshot, 0, &options, &shared_work, &shared_recipe,
+        NULL, 0, NULL, &shared) == MPD_DASH_CAPACITY && shared.run_count == 0 &&
+        scratch[shared_work.scratch_capacity] == 0x7f,
+        "one-short scratch reports capacity and preserves the guard");
+    ++shared_work.scratch_capacity;
+
+    // This fixture borrows the effective URL, leaving the first two spans
+    // available for the URL arena under the five-span layout.
+    mpd_dash_plan_workspace overlapped = shared_work;
+    overlapped.scratch_capacity = sizeof scratch;
+    overlapped.urls = scratch;
+    check(mpd_dash_plan_recipe_snapshot_track_reusing_runs_utf8(&snapshot, 0, &options, &overlapped, &shared_recipe,
+        NULL, 0, NULL, &shared) == 0, "recipe preserves overlapping scratch and URL storage");
+    compare_replay(&shared, &shared_recipe, scratch, &source, &source_recipe, source_urls, 0, padding);
 
     --shared_recipe.run_capacity;
     --shared_work.run_capacity;
