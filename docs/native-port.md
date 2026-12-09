@@ -2,6 +2,38 @@
 
 The DASH and HLS APIs accept UTF-8 bytes and caller-owned workspaces. Supply the effective manifest URL after redirects. A DASH live projection also accepts the current UTC time. The resulting records already contain resolved URLs, segments, ranges and live state for presentation.
 
+## Downloading manifests
+
+Pass the UTF-8 response body and final URL from your HTTP client to the parser. The [optional libcurl adapter](../adapters/libcurl) provides this pair through `mpd_curl_fetch_manifest`. Add `adapters/libcurl` with CMake and link the `mpdparser_curl` target, or compile `mpd-curl.c` into your application and link your own libcurl. The adapter requires libcurl 7.85 or newer. The native parser and its NuGet package are independent of this target.
+
+Initialize libcurl once in the application with `curl_global_init`. Each adapter call fetches one HTTP(S) document, follows up to five redirects and enforces the caller's byte limit on the decoded body. The adapter returns a libcurl status code. The byte limit returns `CURLE_FILESIZE_EXCEEDED`, and the caller releases a successful result with `mpd_curl_release_manifest`.
+
+```c
+#include "mpd-curl.h"
+#include "mpdparser.h"
+#include <stdio.h>
+
+static void measure_hls_master(const char *url)
+{
+    mpd_curl_manifest manifest;
+    CURLcode download = mpd_curl_fetch_manifest(url, 8 * 1024 * 1024, &manifest);
+    if (download != CURLE_OK) {
+        fprintf(stderr, "%s\n", curl_easy_strerror(download));
+        return;
+    }
+
+    mpd_hls_master_storage size;
+    int32_t parsed = mpd_hls_measure_master_storage_utf8(
+        manifest.bytes, manifest.length,
+        (const uint8_t *)manifest.effective_url, manifest.url_length, &size);
+    if (parsed == 0)
+        printf("%d HLS tracks\n", (int)size.tracks);
+    mpd_curl_release_manifest(&manifest);
+}
+```
+
+Keep the downloaded bytes alive while a DASH snapshot or streamed HLS master refers to them. To play an HLS variant, fetch its resolved media-playlist URL and use that response's own final URL for the media parser. When a child uses `EXT-X-DEFINE:IMPORT`, pass the master variables to its expansion options.
+
 ## DASH
 
 For a seekable source, call **mpd_dash_read_source_snapshot_utf8** with read-at and resize callbacks. Use **mpd_dash_plan_source_track_utf8** to build the expanded plan. Pass the current input and capacity from the source workspace for list replay. The source and XML records must stay alive until planning and metadata copies finish.

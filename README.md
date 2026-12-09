@@ -35,6 +35,8 @@ dotnet add package MPDParser.C --version 0.0.2
 
 The **Publish Release** workflow builds and tests the package, publishes it to the authenticated `https://nuget.pkg.github.com/IIeTp/index.json` source, attaches it to the GitHub release, and updates the public feed. [.NET usage](packaging/NuGet.md) · [GitHub releases](https://github.com/IIeTp/MPDParser.C/releases)
 
+For remote DASH and HLS manifests, supply the response body and URL after redirects from your HTTP client, or build the [optional libcurl adapter](docs/native-port.md#downloading-manifests) separately.
+
 ## Build and verify on Windows
 
 Use Clang and LLD with the Win64 target. Supply the LLVM path and your output directory to the build script. The corpus test uses Python 3 to prepare the historical DASH and HLS fixtures and verify the results.
