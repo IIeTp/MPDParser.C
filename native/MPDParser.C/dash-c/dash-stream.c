@@ -432,6 +432,13 @@ static int32_t read_projected_snapshot(const mpd_dash_source *source, int32_t ma
     for (int32_t i = 0; i < count; ++i) {
         const mpd_dash_stream_list_run *run = &stream->runs[i];
         token = seek_projected_marker(tokens, token, end, run->xml_offset, sparse_runs);
+        if (run->long_prefixes == dash_source_timeline_span) {
+            if (token == end || tokens[token].offset != run->xml_offset || tokens[token].kind != MPD_XML_OPEN ||
+                workspace->names[token].namespace_id != 1 || workspace->names[token].kind != MPD_DASH_SEGMENTTIMELINE)
+                return MPD_DASH_COMPACT_UNSUPPORTED;
+            ++token;
+            continue;
+        }
         if (token == end || tokens[token].offset != run->xml_offset ||
             tokens[token].kind != MPD_XML_OPEN || !(tokens[token].flags & MPD_XML_EMPTY) ||
             run->rows <= 0 || run->rows > (INT32_MAX >> MPD_XML_DASH_LIST_RUN_SHIFT))
@@ -478,14 +485,14 @@ static int32_t read_projected_snapshot(const mpd_dash_source *source, int32_t ma
 
 static int32_t read_stream_snapshot(const mpd_dash_source *source, int32_t max_items,
     mpd_dash_stream_workspace *stream, const mpd_dash_workspace *workspace,
-    mpd_dash_grow_input_fn grow_input, void *grow_context, mpd_dash_stream_snapshot *result)
+    mpd_dash_grow_input_fn grow_input, void *grow_context, mpd_dash_stream_snapshot *result, bool source_timelines)
 {
     if (!workspace || !result || max_items <= 0)
         return MPD_DASH_INVALID;
     int32_t count;
     bool has_timeline, has_repeated_timeline, ordered_run;
     const int32_t length = dash_project_stream(source, stream, grow_input, grow_context, &count, &has_timeline,
-        &has_repeated_timeline, &ordered_run, NULL);
+        &has_repeated_timeline, &ordered_run, NULL, source_timelines);
     if (length <= 0)
         return length < 0 ? length : MPD_DASH_INVALID;
     const int32_t status = read_projected_snapshot(source, max_items, stream, workspace, length, count, has_timeline,
@@ -501,7 +508,19 @@ int32_t mpd_dash_read_stream_snapshot_utf8(const mpd_dash_source *source, int32_
     if (!stream)
         return MPD_DASH_INVALID;
     mpd_dash_stream_workspace local = *stream;
-    return read_stream_snapshot(source, max_items, &local, workspace, NULL, NULL, result);
+    return read_stream_snapshot(source, max_items, &local, workspace, NULL, NULL, result, false);
+}
+
+int32_t dash_read_template_source_snapshot(const mpd_dash_source *source, int32_t max_items,
+    const mpd_dash_stream_workspace *stream, const mpd_dash_workspace *workspace, mpd_dash_stream_snapshot *result)
+{
+    if (!stream)
+        return MPD_DASH_INVALID;
+    mpd_dash_stream_workspace local = *stream;
+    const int32_t status = read_stream_snapshot(source, max_items, &local, workspace, NULL, NULL, result, false);
+    if (status != MPD_DASH_CAPACITY || local.run_capacity == 0)
+        return status;
+    return read_stream_snapshot(source, max_items, &local, workspace, NULL, NULL, result, true);
 }
 
 int32_t mpd_dash_read_adaptive_stream_snapshot_utf8(const mpd_dash_source *source, int32_t max_items,
@@ -511,7 +530,7 @@ int32_t mpd_dash_read_adaptive_stream_snapshot_utf8(const mpd_dash_source *sourc
     if (!stream || !grow_input ||
         (stream->input_capacity != MPD_DASH_STREAM_INITIAL_INPUT && stream->input_capacity != MPD_DASH_STREAM_MAX_INPUT))
         return MPD_DASH_INVALID;
-    return read_stream_snapshot(source, max_items, stream, workspace, grow_input, grow_context, result);
+    return read_stream_snapshot(source, max_items, stream, workspace, grow_input, grow_context, result, false);
 }
 
 static bool ensure_input(mpd_dash_stream_workspace *stream, int32_t capacity,
@@ -556,7 +575,7 @@ int32_t mpd_dash_read_source_snapshot_utf8(const mpd_dash_source *source, int32_
             int32_t count;
             bool has_timeline, has_repeated_timeline;
             const int32_t length = dash_project_stream(source, stream, grow_input, grow_context, &count, &has_timeline,
-                &has_repeated_timeline, NULL, &retained);
+                &has_repeated_timeline, NULL, &retained, false);
             if (length > 0) {
                 storage->projected_length = length;
                 storage->projected_run_count = count;

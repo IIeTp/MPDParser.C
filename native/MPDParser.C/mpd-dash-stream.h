@@ -90,6 +90,17 @@ int32_t mpd_dash_read_adaptive_stream_snapshot_utf8(const mpd_dash_source *sourc
     mpd_dash_stream_workspace *stream, const mpd_dash_workspace *workspace,
     mpd_dash_grow_input_fn grow_input, void *grow_context, mpd_dash_stream_snapshot *result);
 
+// Visits a SegmentTemplate timeline from a seekable manifest. A plain numeric
+// timeline needs one stream run slot and one complete row in stream->input.
+// The projected XML and parse arrays hold the surrounding manifest metadata.
+// Source bytes must stay stable. Output, source workspace and plan workspace
+// must be disjoint. Rows and URLs last one callback. The return value counts
+// callbacks and result->segment_count describes the full selected window.
+int32_t mpd_dash_visit_source_template_track_utf8(const mpd_dash_source *source, int32_t max_items,
+    const mpd_dash_stream_workspace *stream, const mpd_dash_workspace *parse, int32_t ordinal,
+    const mpd_dash_plan_options *options, const mpd_dash_plan_workspace *workspace,
+    uint8_t *output, int32_t capacity, mpd_dash_segment_visitor visitor, void *context, mpd_dash_track_plan *result);
+
 typedef struct {
     mpd_dash_stream_workspace stream;
     bool buffered;

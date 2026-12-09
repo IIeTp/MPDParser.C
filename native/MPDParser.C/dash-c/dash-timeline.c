@@ -678,6 +678,39 @@ typedef struct {
     int32_t count, written;
 } ordered_timing_output;
 
+typedef struct {
+    dash_timing_run_visitor visitor;
+    void *context;
+    dash_source_timing_reader *source;
+    int32_t status;
+} timing_run_visit;
+
+static inline void visit_timing_run(timing_run_visit *visit, const mpd_dash_timeline_run *run, int32_t position,
+    int32_t leading)
+{
+    if (visit->status > 0)
+        visit->status = visit->visitor(visit->context, run, position, leading);
+}
+
+static inline int32_t read_window_timing_row(dash_xml_view xml, dash_timeline_cursor *cursor, int32_t end,
+    mpd_dash_timeline_run *row, bool certified_sparse, int32_t *skipped, bool extended, timing_run_visit *visit)
+{
+    dash_source_timing_reader *source = visit ? visit->source : NULL;
+    if (!source)
+        return read_next_row(xml, cursor, end, row, certified_sparse, skipped, extended);
+    if (skipped) {
+        *skipped += source->rows;
+        source->rows = 0;
+    }
+    if (source->rows == 0)
+        return 0;
+    const int32_t status = dash_stream_timing_row(source, row);
+    if (status <= 0)
+        return status < 0 ? status : MPD_DASH_INVALID;
+    --source->rows;
+    return 1;
+}
+
 [[gnu::always_inline]] static inline void store_window_run(const dash_timeline_window *window,
     mpd_dash_timeline_run *runs, int32_t capacity, const mpd_dash_timeline_run *pending, ordered_timing_output *ordered)
 {
@@ -884,8 +917,10 @@ static int32_t pattern_end_lower_bound(dash_xml_view xml, const dash_pattern_dec
 [[gnu::always_inline]] static inline int32_t plan_pattern_window_for_output(dash_xml_view xml, int32_t begin,
     int32_t end, int64_t period_last_start, int32_t skip, int32_t budget, int32_t max_declarations,
     mpd_dash_timeline_run *runs, int32_t capacity, dash_timeline_window *window, dash_live_filter *filter,
-    int32_t live_status, mpd_dash_live_range *available, ordered_timing_output *ordered)
+    int32_t live_status, mpd_dash_live_range *available, ordered_timing_output *ordered, timing_run_visit *visit)
 {
+    if (visit)
+        return MPD_DASH_COMPACT_UNSUPPORTED;
     if (ordered)
         return plan_ordered_pattern_window(xml, begin, end, period_last_start, skip, budget, max_declarations,
             window, ordered);
@@ -940,7 +975,8 @@ static const dash_timeline_checkpoint *starting_checkpoint(const dash_timeline_i
 [[gnu::always_inline]] static inline int32_t plan_xml_window(dash_xml_view xml, int32_t timeline, int64_t period_last_start,
     int32_t skip, int32_t budget, int32_t max_declarations, mpd_dash_timeline_run *runs, int32_t capacity,
     dash_timeline_window *window, bool certified_sparse, dash_live_filter *filter, int32_t live_status,
-    mpd_dash_live_range *available, dash_timeline_index *index, bool extended, ordered_timing_output *ordered)
+    mpd_dash_live_range *available, dash_timeline_index *index, bool extended, ordered_timing_output *ordered,
+    timing_run_visit *visit)
 {
     int32_t end = timeline_end(xml, timeline);
     if (end < 0)
@@ -998,7 +1034,7 @@ static const dash_timeline_checkpoint *starting_checkpoint(const dash_timeline_i
             skip -= checkpoint->preceding;
         }
     } else {
-        status = read_next_row(xml, &cursor, end, row, certified_sparse, NULL, extended);
+        status = read_window_timing_row(xml, &cursor, end, row, certified_sparse, NULL, extended, visit);
     }
     while (status > 0) {
         if (index && result.declarations == index->next_checkpoint && remaining > 0 &&
@@ -1023,11 +1059,11 @@ static const dash_timeline_checkpoint *starting_checkpoint(const dash_timeline_i
                 result.declarations += extra;
             }
         }
-        status = read_next_row(xml, &cursor, end, following, certified_sparse, NULL, extended);
+        status = read_window_timing_row(xml, &cursor, end, following, certified_sparse, NULL, extended, visit);
         if (status < 0)
             return status == TIMELINE_PATTERN
-                ? plan_pattern_window_for_output(xml, timeline + 1, end, period_last_start, skip, budget, max_declarations,
-                    runs, capacity, window, filter, live_status, available, ordered)
+                ? plan_pattern_window_for_output(xml, timeline + 1, end, period_last_start, skip, budget,
+                    max_declarations, runs, capacity, window, filter, live_status, available, ordered, visit)
                 : status;
         ++result.declarations;
         if (remaining > 0 && result.declarations <= max_declarations) {
@@ -1050,13 +1086,24 @@ static const dash_timeline_checkpoint *starting_checkpoint(const dash_timeline_i
                             live.first = hit.first;
                         live.last = hit.last;
                         int64_t first = hit.first > skip ? hit.first : (int64_t)skip + 1;
-                        if (first <= hit.last)
-                            retain_window_run(&result, runs, capacity, &pending, planned,
-                                (int32_t)(first - preceding - 1), ordered);
+                        if (first <= hit.last) {
+                            const int32_t leading = (int32_t)(first - preceding - 1);
+                            if (visit) {
+                                mpd_dash_timeline_run selected = planned;
+                                selected.count = hit.last - preceding;
+                                visit_timing_run(visit, &selected, (int32_t)first, leading);
+                            } else {
+                                retain_window_run(&result, runs, capacity, &pending, planned, leading, ordered);
+                            }
+                        }
                     }
                 }
             } else if (planned.count > skip) {
-                retain_window_run(&result, runs, capacity, &pending, planned, skip, ordered);
+                if (visit) {
+                    visit_timing_run(visit, &planned, preceding + skip + 1, skip);
+                } else {
+                    retain_window_run(&result, runs, capacity, &pending, planned, skip, ordered);
+                }
                 skip = 0;
             } else {
                 skip -= (int32_t)planned.count;
@@ -1074,14 +1121,14 @@ static const dash_timeline_checkpoint *starting_checkpoint(const dash_timeline_i
             // the sparse lexer. Ordinary rows can still report late errors.
             do {
                 ++result.declarations;
-                status = read_next_row(xml, &cursor, end, row, true, &result.declarations, extended);
+                status = read_window_timing_row(xml, &cursor, end, row, true, &result.declarations, extended, visit);
             } while (status > 0);
         }
     }
     if (status < 0)
         return status == TIMELINE_PATTERN
-            ? plan_pattern_window_for_output(xml, timeline + 1, end, period_last_start, skip, budget, max_declarations,
-                runs, capacity, window, filter, live_status, available, ordered)
+            ? plan_pattern_window_for_output(xml, timeline + 1, end, period_last_start, skip, budget,
+                max_declarations, runs, capacity, window, filter, live_status, available, ordered, visit)
             : status;
     // Validate the unselected tail before reporting declaration or live errors.
     if (result.declarations > max_declarations)
@@ -1111,10 +1158,27 @@ int32_t mpd_plan_dash_timeline_window(dash_xml_view xml, int32_t timeline, int64
     if (certified_sparse && !projected && xml.tokens && timeline >= 0 && timeline < xml.token_count &&
         xml.tokens[timeline].name_length == (int32_t)(sizeof "SegmentTimeline" - 1)) {
         return plan_xml_window(xml, timeline, period_last_start, skip, budget, max_declarations, runs, capacity,
-            window, true, NULL, 0, NULL, index, false, NULL);
+            window, true, NULL, 0, NULL, index, false, NULL, NULL);
     }
     return plan_xml_window(xml, timeline, period_last_start, skip, budget, max_declarations, runs, capacity,
-        window, certified_sparse, NULL, 0, NULL, index, true, NULL);
+        window, certified_sparse, NULL, 0, NULL, index, true, NULL, NULL);
+}
+
+int32_t dash_visit_timeline_runs(dash_xml_view xml, int32_t timeline, int64_t period_last_start,
+    int32_t skip, int32_t budget, int32_t max_declarations, dash_timeline_window *selection,
+    bool certified_sparse, bool projected, const mpd_dash_live_metadata *metadata,
+    const mpd_dash_live_timing *timing, mpd_dash_live_range *available,
+    dash_source_timing_reader *source, dash_timing_run_visitor visitor, void *context)
+{
+    timing_run_visit visit = {.visitor = visitor, .context = context, .source = source, .status = 1};
+    const bool extended = metadata || !certified_sparse || projected || !xml.tokens || timeline < 0 ||
+        timeline >= xml.token_count || xml.tokens[timeline].name_length != (int32_t)(sizeof "SegmentTimeline" - 1);
+    dash_live_filter filter;
+    const int32_t live_status = metadata ? dash_prepare_live_filter(metadata, timing, &filter) : 0;
+    const int32_t status = plan_xml_window(xml, timeline, period_last_start, skip, budget, max_declarations,
+        NULL, 0, selection, certified_sparse || source, metadata ? &filter : NULL, live_status, available,
+        NULL, extended, NULL, &visit);
+    return status < 0 ? status : visit.status < 0 ? visit.status : 0;
 }
 
 int32_t mpd_plan_dash_live_timeline_window(dash_xml_view xml, int32_t timeline, int64_t period_last_start,
@@ -1126,7 +1190,7 @@ int32_t mpd_plan_dash_live_timeline_window(dash_xml_view xml, int32_t timeline, 
     dash_live_filter filter;
     int32_t status = dash_prepare_live_filter(metadata, timing, &filter);
     return plan_xml_window(xml, timeline, period_last_start, skip, budget, max_declarations, runs, capacity,
-        window, certified_sparse, &filter, status, available, index, true, NULL);
+        window, certified_sparse, &filter, status, available, index, true, NULL, NULL);
 }
 
 int32_t dash_write_ordered_list_timeline(dash_xml_view xml, int32_t timeline, int64_t period_last_start,
@@ -1139,7 +1203,7 @@ int32_t dash_write_ordered_list_timeline(dash_xml_view xml, int32_t timeline, in
         timeline >= xml.token_count || xml.tokens[timeline].name_length != (int32_t)(sizeof "SegmentTimeline" - 1);
     const int32_t budget = skip + count;
     const int32_t status = plan_xml_window(xml, timeline, period_last_start, skip, budget, max_declarations,
-        NULL, count, &window, certified_sparse, NULL, 0, NULL, NULL, extended, &ordered);
+        NULL, count, &window, certified_sparse, NULL, 0, NULL, NULL, extended, &ordered, NULL);
     if (status < 0)
         return status;
     if (window.segments != budget)

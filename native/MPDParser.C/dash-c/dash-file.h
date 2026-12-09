@@ -18,6 +18,21 @@ typedef struct {
     int32_t position, buffer_offset, buffered;
 } dash_stream_cursor;
 
+// Only the internal template visitor uses this span kind.
+enum { dash_source_timeline_span = UINT8_MAX };
+
+typedef struct {
+    const mpd_dash_source *source;
+    uint8_t *input;
+    int32_t capacity, end, rows;
+    dash_stream_cursor cursor;
+} dash_source_timing_reader;
+
+int32_t dash_stream_timing_row(dash_source_timing_reader *reader, mpd_dash_timeline_run *row);
+
+int32_t dash_read_template_source_snapshot(const mpd_dash_source *source, int32_t max_items,
+    const mpd_dash_stream_workspace *stream, const mpd_dash_workspace *workspace, mpd_dash_stream_snapshot *result);
+
 bool mpd_dash_validate_xml_chars(const uint8_t *source, int32_t length);
 
 enum { dash_projected_row_invalid = -1, dash_projected_row_incomplete = -2 };
@@ -76,7 +91,7 @@ int32_t dash_scan_prefixed_stream_list_row(const uint8_t *source, int32_t end, i
 
 int32_t dash_project_stream(const mpd_dash_source *source, mpd_dash_stream_workspace *workspace,
     mpd_dash_grow_input_fn grow_input, void *grow_context, int32_t *run_count, bool *has_timeline,
-    bool *has_repeated_timeline, bool *ordered_run, dash_stream_cursor *retained);
+    bool *has_repeated_timeline, bool *ordered_run, dash_stream_cursor *retained, bool source_timelines);
 
 bool dash_stream_list_number(const uint8_t *text, int32_t length, uint64_t *number);
 

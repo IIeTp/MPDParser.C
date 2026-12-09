@@ -1,5 +1,6 @@
 #include "dash-file.h"
 #include "dash-list-anchors.h"
+#include "dash-timeline-row.h"
 #include "dash-x86-vector.h"
 #include "../mpd-bytes.h"
 #include "../mpd-decimal-integer.h"
@@ -81,6 +82,32 @@ static bool matching_at(const uint8_t *text, int32_t available, const char *lite
 {
     return available >= length &&
         mpd_matching_prefix(text, (const uint8_t *)literal, (size_t)length) == (size_t)length;
+}
+
+int32_t dash_stream_timing_row(dash_source_timing_reader *reader, mpd_dash_timeline_run *row)
+{
+    dash_stream_cursor *cursor = &reader->cursor;
+    const int32_t skipped = skip_space(cursor, reader->source, reader->input, reader->capacity, reader->end);
+    if (skipped < 0 || cursor->position == reader->end)
+        return skipped;
+    int32_t available = available_input_until(cursor, reader->source, reader->input, reader->capacity, 4, reader->end);
+    if (available < 0)
+        return available;
+    const uint8_t *text = reader->input + (cursor->position - cursor->buffer_offset);
+    if (available < 4 || text[0] != '<' || text[1] != 'S')
+        return 0;
+    const uint8_t *end = dash_read_plain_timeline_row(text, text + available, row);
+    if (!end && available < reader->capacity && available < reader->end - cursor->position) {
+        available = fill_input(cursor, reader->source, reader->input, reader->capacity, reader->end);
+        if (available < 0)
+            return available;
+        text = reader->input;
+        end = dash_read_plain_timeline_row(text, text + available, row);
+    }
+    if (!end)
+        return 0;
+    cursor->position += (int32_t)(end - text);
+    return 1;
 }
 
 static void reuse_resident_media_prefix(const dash_stream_cursor *cursor, const uint8_t *input,
@@ -1340,9 +1367,41 @@ static int32_t projected_result(const projection *p, dash_stream_cursor *retaine
     return status;
 }
 
+static int32_t project_source_timeline(projection *p, int32_t xml_offset)
+{
+    const int32_t start = p->cursor.position;
+    dash_source_timing_reader reader = {.source = p->source, .input = p->work->input,
+        .capacity = p->work->input_capacity, .end = p->source->length, .cursor = p->cursor};
+    mpd_dash_timeline_run row;
+    int32_t status;
+    while ((status = dash_stream_timing_row(&reader, &row)) > 0)
+        ++reader.rows;
+    if (status < 0)
+        return status;
+
+    static const char closing[] = "</SegmentTimeline";
+    const int32_t available = available_input(&reader.cursor, p->source, reader.input, reader.capacity, sizeof closing);
+    if (available < 0)
+        return available;
+    const uint8_t *text = reader.input + (reader.cursor.position - reader.cursor.buffer_offset);
+    p->cursor = reader.cursor;
+    if (!reader.rows || available < (int32_t)sizeof closing ||
+        !matching_at(text, available, closing, sizeof closing - 1) ||
+        (text[sizeof closing - 1] != '>' && !mpd_xml_space(text[sizeof closing - 1]))) {
+        // The ordinary XML path still owns mixed or qualified timelines.
+        p->cursor.position = start;
+        return 0;
+    }
+    if (p->run_count == p->work->run_capacity)
+        return MPD_DASH_CAPACITY;
+    p->work->runs[p->run_count++] = (mpd_dash_stream_list_run){.xml_offset = xml_offset, .source_first = start,
+        .source_last = p->cursor.position, .rows = reader.rows, .long_prefixes = dash_source_timeline_span};
+    return 1;
+}
+
 int32_t dash_project_stream(const mpd_dash_source *source, mpd_dash_stream_workspace *workspace,
     mpd_dash_grow_input_fn grow_input, void *grow_context, int32_t *run_count, bool *has_timeline,
-    bool *has_repeated_timeline, bool *ordered_run, dash_stream_cursor *retained)
+    bool *has_repeated_timeline, bool *ordered_run, dash_stream_cursor *retained, bool source_timelines)
 {
     if (!source || !source->read_at || source->length <= 0 || !workspace || !run_count ||
         !workspace->input || !workspace->xml || workspace->xml_capacity <= 0 ||
@@ -1481,6 +1540,12 @@ int32_t dash_project_stream(const mpd_dash_source *source, mpd_dash_stream_works
                     explicit_namespace_checked = false;
                     explicit_probe = (explicit_timeline_probe){.blocked_at = -1};
                     cycle_blocked_at = -1;
+                    if (source_timelines && !timeline_prefix_bytes &&
+                        explicit_timeline_namespace(workspace->xml, ancestors, depth)) {
+                        const int32_t projected = project_source_timeline(&p, before);
+                        if (projected < 0)
+                            return projected_result(&p, retained, projected);
+                    }
                 }
             }
         }

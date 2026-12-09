@@ -1,4 +1,5 @@
 #include "mpd-dash-recipe.h"
+#include "mpd-dash-stream.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -172,6 +173,33 @@ static void check_batch(void)
         "an invalid unselected tail wins over both limits on the full static route");
 }
 
+typedef struct {
+    const mpd_dash_plan_segment *reference;
+    const uint8_t *urls;
+    int32_t count, stop_after;
+} template_visit;
+
+static bool compare_template_row(void *context, int32_t position, const mpd_dash_plan_segment *row,
+    const uint8_t *url, int32_t length)
+{
+    template_visit *visit = context;
+    check(position == visit->count && position < visit->stop_after, "visitor order and stop are exact");
+    check(url && length == row->resource.length &&
+        same_segment(row, url, visit->reference + position, visit->urls), "callback URL and timing match");
+    return ++visit->count < visit->stop_after;
+}
+
+static int32_t read_template_source(void *context, int32_t offset, uint8_t *output, int32_t capacity)
+{
+    const mpd_dash_document *document = context;
+    if (offset < 0 || offset >= document->source_length || capacity <= 0 ||
+        capacity > document->source_length - offset)
+        return -1;
+    const int32_t bytes = capacity > 97 ? 97 : capacity;
+    memcpy(output, document->source + offset, (size_t)bytes);
+    return bytes;
+}
+
 static void check_window(const mpd_dash_snapshot *snapshot, mpd_dash_plan_options options,
     mpd_dash_plan_workspace small, bool empty)
 {
@@ -195,6 +223,52 @@ static void check_window(const mpd_dash_snapshot *snapshot, mpd_dash_plan_option
     check(mpd_dash_plan_snapshot_track_with_list_utf8(snapshot, 0, &options, &small, NULL, &selected) == 0 &&
         selected.segment_count == reference.segment_count && selected.segment_count == (empty ? 0 : window_size),
         "explicit window needs only space for its selected runs");
+
+    mpd_dash_plan_workspace streamed = small;
+    streamed.segments = NULL;
+    streamed.segment_capacity = 0;
+    streamed.runs = NULL;
+    streamed.run_capacity = 0;
+    uint8_t output_url[128];
+    mpd_dash_track_plan visited;
+    template_visit visit = {.reference = full_segments, .urls = full_urls, .stop_after = reference.segment_count};
+    check(mpd_dash_visit_template_snapshot_track_utf8(snapshot, 0, &options, &streamed, output_url,
+        sizeof output_url, compare_template_row, &visit, &visited) == reference.segment_count &&
+        visit.count == reference.segment_count && visited.segment_count == reference.segment_count &&
+        visited.timescale == reference.timescale && visited.presentation_time_offset == reference.presentation_time_offset,
+        "visitor needs neither run nor segment storage");
+    mpd_dash_document document = snapshot->document;
+    const mpd_dash_source source = {.read_at = read_template_source, .context = &document,
+        .length = document.source_length};
+    uint8_t chunk[MPD_DASH_STREAM_MIN_INPUT], projected[768];
+    mpd_dash_stream_list_run span;
+    const mpd_dash_stream_workspace stream = {.input = chunk, .input_capacity = sizeof chunk,
+        .xml = projected, .xml_capacity = sizeof projected, .runs = &span, .run_capacity = 1};
+    mpd_xml_token tokens[48];
+    mpd_xml_resolved names[48];
+    mpd_xml_binding scope[32];
+    mpd_xml_name depth[16];
+    mpd_dash_track track;
+    const mpd_dash_workspace parse = {.tokens = tokens, .names = names, .token_capacity = 48,
+        .scope = scope, .scope_capacity = 32, .nesting = depth, .max_depth = 16,
+        .tracks = &track, .track_capacity = 1};
+    visit.count = 0;
+    check(mpd_dash_visit_source_template_track_utf8(&source, 32, &stream, &parse, 0, &options, &streamed, output_url,
+        sizeof output_url, compare_template_row, &visit, &visited) == reference.segment_count &&
+        visit.count == reference.segment_count && visited.segment_count == reference.segment_count &&
+        visited.timescale == reference.timescale && visited.presentation_time_offset == reference.presentation_time_offset,
+        "seekable visitor does not retain XML timeline rows");
+    if (!empty) {
+        visit.count = 0;
+        visit.stop_after = 2;
+        check(mpd_dash_visit_template_snapshot_track_utf8(snapshot, 0, &options, &streamed, output_url,
+            sizeof output_url, compare_template_row, &visit, &visited) == 2 &&
+            visit.count == 2 && visited.segment_count == reference.segment_count, "visitor stops within a run");
+        visit.count = 0;
+        check(mpd_dash_visit_template_snapshot_track_utf8(snapshot, 0, &options, &streamed, output_url, 1,
+            compare_template_row, &visit, &visited) == MPD_DASH_CAPACITY && visit.count == 0,
+            "visitor enforces the reusable URL capacity");
+    }
 
     int32_t ends[window_size];
     mpd_dash_compact_run compact_runs[window_size], recipe_runs[window_size];

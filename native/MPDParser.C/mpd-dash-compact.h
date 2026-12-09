@@ -46,6 +46,19 @@ int32_t mpd_dash_compact_segment(const mpd_dash_compact_plan *plan, const mpd_da
 typedef bool (*mpd_dash_segment_visitor)(void *context, int32_t position, const mpd_dash_plan_segment *segment,
     const uint8_t *url, int32_t length);
 
+// Visits a SegmentTemplate with S rows in the same window and order as the
+// expanded planner. Patterns and tracks without timing rows are unsupported.
+// No segment or timing-run arrays are needed. The URL workspace keeps
+// base, initialization, index and constant media locations. Variable URLs use
+// the output buffer. Keep input, workspace and output spans disjoint.
+// Callback rows and URLs last until the callback
+// returns. The return value counts callbacks, including a stopping callback.
+// On success result->segment_count describes the full selected window. A
+// negative status may follow callbacks.
+int32_t mpd_dash_visit_template_snapshot_track_utf8(const mpd_dash_snapshot *snapshot, int32_t ordinal,
+    const mpd_dash_plan_options *options, const mpd_dash_plan_workspace *workspace,
+    uint8_t *output, int32_t capacity, mpd_dash_segment_visitor visitor, void *context, mpd_dash_track_plan *result);
+
 // Visits a zero-based range in plan order. Returning false stops the visit.
 // The return value counts successful callbacks, including the stopping callback.
 // A negative result is an error and may follow earlier callbacks.

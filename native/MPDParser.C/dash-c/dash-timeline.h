@@ -2,6 +2,7 @@
 #define MPD_DASH_TIMELINE_INTERNAL_H
 
 #include "dash-xml-view.h"
+#include "dash-file.h"
 #include "../mpd-dash-plan.h"
 
 // The active run prefix is written in order. Source and runs may be the same.
@@ -50,6 +51,17 @@ typedef struct {
 int32_t mpd_plan_dash_timeline_window(dash_xml_view xml, int32_t timeline, int64_t period_last_start,
     int32_t skip, int32_t budget, int32_t max_declarations, mpd_dash_timeline_run *runs, int32_t capacity,
     dash_timeline_window *window, bool certified_sparse, dash_timeline_index *index, bool projected);
+
+typedef int32_t (*dash_timing_run_visitor)(void *context, const mpd_dash_timeline_run *run,
+    int32_t position, int32_t leading);
+
+// The visitor receives the first selected one-based position in the run.
+// Returns positive to continue, zero to stop or a negative status.
+int32_t dash_visit_timeline_runs(dash_xml_view xml, int32_t timeline, int64_t period_last_start,
+    int32_t skip, int32_t budget, int32_t max_declarations, dash_timeline_window *selection,
+    bool certified_sparse, bool projected, const mpd_dash_live_metadata *metadata,
+    const mpd_dash_live_timing *timing, mpd_dash_live_range *available,
+    dash_source_timing_reader *source, dash_timing_run_visitor visitor, void *context);
 
 // Writes timing into locations already selected and validated by the ordered list planner.
 int32_t dash_write_ordered_list_timeline(dash_xml_view xml, int32_t timeline, int64_t period_last_start,

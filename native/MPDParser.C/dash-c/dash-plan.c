@@ -131,6 +131,15 @@ typedef struct {
 } packed_list_output;
 
 typedef struct {
+    uint8_t *url;
+    int32_t capacity, emitted;
+    mpd_dash_segment_visitor callback;
+    void *context;
+    const mpd_dash_stream_snapshot *source_snapshot;
+    const mpd_dash_stream_workspace *stream;
+} template_track_visit;
+
+typedef struct {
     const mpd_dash_document *doc;
     const mpd_dash_snapshot *snapshot;
     const mpd_dash_plan_options *options;
@@ -141,6 +150,7 @@ typedef struct {
     const template_recipe *recipe;
     const packed_list_output *packed_list;
     const stream_list_input *stream;
+    template_track_visit *template_visit;
     prepared_timeline *prepared;
     mpd_dash_track_plan result;
     mpd_dash_track track;
@@ -3601,6 +3611,13 @@ static bool matching_timeline_timing(const mpd_dash_live_timing *t, const mpd_da
         t->flags == u->flags;
 }
 
+static bool sparse_timeline(const plan *p, bool projected)
+{
+    const uint32_t flags = p->snapshot->live.reserved;
+    return (flags & (sparse_snapshot_tag | timeline_snapshot_tag | buffered_sparse_tag)) != 0 ||
+        (projected && p->options->last != 0);
+}
+
 static int32_t plan_timeline_window(const plan *p, dash_xml_view xml, int32_t timeline, int64_t bound, int32_t budget,
     bool clocked, const mpd_dash_live_timing *timing, dash_timeline_window *window, mpd_dash_live_range *available)
 {
@@ -3627,8 +3644,7 @@ static int32_t plan_timeline_window(const plan *p, dash_xml_view xml, int32_t ti
     const bool projected = (flags & dash_stream_snapshot_tag) != 0;
     // A small projection may contain many certified repeat rows. Skip copies
     // after an explicit window fills without changing complete-window routing.
-    const bool certified_sparse = (flags & (sparse_snapshot_tag | timeline_snapshot_tag | buffered_sparse_tag)) != 0 ||
-        (projected && p->options->last != 0);
+    const bool certified_sparse = sparse_timeline(p, projected);
     int32_t status = clocked
         ? mpd_plan_dash_live_timeline_window(xml, timeline, bound, p->first - 1, budget,
             p->options->max_declarations, p->work->runs, p->work->run_capacity,
@@ -3643,9 +3659,134 @@ static int32_t plan_timeline_window(const plan *p, dash_xml_view xml, int32_t ti
     return status;
 }
 
+static int32_t prepare_media_template(plan *p, const mpd_xml_token *media, slice id, int64_t bandwidth,
+    mpd_url_base *base, bool *base_ready, mpd_dash_render_request *request, int32_t *timing_part, bool *uses_time)
+{
+    slice value;
+    int32_t status = decode(p, media, buffer(p, 2), &value);
+    return status < 0 ? status : prepare_template(p, media, value, id, bandwidth, true, base,
+        base_ready, request, timing_part, uses_time);
+}
+
+typedef struct {
+    plan *owner;
+    const mpd_xml_token *media;
+    slice id;
+    int64_t first_number, bandwidth;
+    mpd_url_base *base;
+    mpd_dash_render_request request;
+    dash_bound_template bound;
+    mpd_dash_location constant;
+    bool base_ready, prepared, variable, bound_ready;
+} timeline_template_visit;
+
+static int32_t visit_template_run(void *data, const mpd_dash_timeline_run *run, int32_t position, int32_t leading)
+{
+    timeline_template_visit *visit = data;
+    plan *p = visit->owner;
+    template_track_visit *output = p->template_visit;
+    if (!visit->prepared) {
+        int32_t timing_part;
+        bool uses_time;
+        int32_t status = prepare_media_template(p, visit->media, visit->id, visit->bandwidth, visit->base,
+            &visit->base_ready, &visit->request, &timing_part, &uses_time);
+        if (status < 0)
+            return status;
+        visit->variable = timing_part != DASH_TEMPLATE_NO_TIMING;
+        if (!visit->variable) {
+            status = render_url(p, &visit->request, &visit->constant);
+            if (status < 0)
+                return status;
+            p->result.media = visit->constant;
+        } else if (timing_part >= 0) {
+            visit->bound_ready = dash_bind_compiled_template(&visit->request, timing_part,
+                buffer(p, 2), p->size, &visit->bound);
+        }
+        visit->prepared = true;
+    }
+
+    const int64_t limit = INT64_MAX - run->duration;
+    _BitInt(128) time = run->time + (_BitInt(128))leading * run->duration;
+    for (int32_t i = leading; i < run->count; ++i, time += run->duration) {
+        if (output->emitted == p->options->max_references)
+            return 0;
+        int64_t number;
+        if (time < INT64_MIN || time > limit ||
+            ckd_add(&number, visit->first_number, (int64_t)(position - 1) + i - leading))
+            return MPD_DASH_ITEM_LIMIT;
+        const uint8_t *url = visit->constant.length ? p->work->urls + visit->constant.offset : NULL;
+        int32_t length = visit->constant.length;
+        if (visit->variable) {
+            length = visit->bound_ready
+                ? dash_render_bound_template(&visit->bound, number, (int64_t)time, output->url, output->capacity)
+                : dash_render_template(&visit->request, number, (int64_t)time, output->url, output->capacity);
+            if (length < 0)
+                return length;
+            if (length > output->capacity)
+                return MPD_DASH_CAPACITY;
+            url = output->url;
+        }
+        const mpd_dash_plan_segment segment = {.resource.length = length, .number = number,
+            .time = (int64_t)time, .duration = run->duration};
+        if (!output->callback(output->context, output->emitted++, &segment, url, length))
+            return 0;
+    }
+    return 1;
+}
+
+static int32_t visit_template_timeline(plan *p, dash_xml_view xml, int32_t timeline, int64_t bound, int32_t budget,
+    const mpd_dash_live_timing *timing, bool apply_clock, bool live_timeline, timeline_template_visit *visit)
+{
+    const mpd_dash_live_metadata *metadata = &p->snapshot->live;
+    mpd_dash_live_range live;
+    if (apply_clock && !live_timeline) {
+        const int32_t status = mpd_dash_live_window(metadata, timing, NULL, 0, &live);
+        if (status < 0)
+            return status;
+    }
+    const bool projected = (metadata->reserved & dash_stream_snapshot_tag) != 0;
+    const mpd_dash_stream_snapshot *source_snapshot = p->template_visit->source_snapshot;
+    dash_source_timing_reader reader, *source = NULL;
+    if (source_snapshot) {
+        const int32_t offset = xml.tokens[timeline].offset;
+        for (int32_t i = 0; i < source_snapshot->run_count; ++i) {
+            const mpd_dash_stream_list_run *span = source_snapshot->runs + i;
+            if (span->xml_offset != offset || span->long_prefixes != dash_source_timeline_span)
+                continue;
+            const mpd_dash_stream_workspace *stream = p->template_visit->stream;
+            reader = (dash_source_timing_reader){.source = &source_snapshot->source, .input = stream->input,
+                .capacity = stream->input_capacity, .end = span->source_last, .rows = span->rows,
+                .cursor.position = span->source_first};
+            source = &reader;
+            break;
+        }
+    }
+    dash_timeline_window selection;
+    const int32_t status = dash_visit_timeline_runs(xml, timeline, bound, p->first - 1, budget,
+        p->options->max_declarations, &selection, sparse_timeline(p, projected), projected,
+        live_timeline ? metadata : NULL, timing, &live, source, visit_template_run, visit);
+    if (status < 0)
+        return status;
+    if (selection.declarations == 0)
+        return MPD_DASH_COMPACT_UNSUPPORTED;
+    int64_t first = p->first, last = selection.segments;
+    if (live_timeline) {
+        if (first < live.first)
+            first = live.first;
+        if (last > live.last)
+            last = live.last;
+    }
+    const int64_t count = last < first ? 0 : last - first + 1;
+    if (count > p->options->max_references)
+        return MPD_DASH_ITEM_LIMIT;
+    p->result.segment_count = (int32_t)count;
+    return 0;
+}
+
 static int32_t template_plan(plan *p, const mpd_dash_addressing *address)
 {
     const bool clocked = p->options->now_utc_ticks > 0;
+    const bool visit = p->template_visit != NULL;
     prepared_template_scope *cache = p->prepared ? &p->prepared->template_scope : NULL;
     const prepared_template_scope *matched =
         cache && cache->element == address->element && cache->related == address->related &&
@@ -3661,6 +3802,8 @@ static int32_t template_plan(plan *p, const mpd_dash_addressing *address)
             media = attributes.media;
         }
         if (!media || media->length == 0) {
+            if (visit)
+                return MPD_DASH_COMPACT_UNSUPPORTED;
             p->result.kind = MPD_DASH_ADDRESS_SINGLE;
             p->result.media = p->result.base_url;
             return 0;
@@ -3711,7 +3854,9 @@ static int32_t template_plan(plan *p, const mpd_dash_addressing *address)
     const uint32_t live_flags = MPD_DASH_LIVE_DYNAMIC | MPD_DASH_LIVE_AVAILABILITY_START;
     const bool clocked_live = clocked && (metadata->flags & live_flags) == live_flags;
     const bool stream = timeline > 0 && !p->work->source_runs;
-    const bool raw_capacity = stream && clocked && !clocked_live;
+    if (visit && !stream)
+        return MPD_DASH_COMPACT_UNSUPPORTED;
+    const bool raw_capacity = stream && clocked && !clocked_live && !visit;
     int32_t run_count = 0;
     if (timeline > 0 && !stream) {
         run_count = read_explicit_timeline(p, timeline);
@@ -3791,65 +3936,68 @@ static int32_t template_plan(plan *p, const mpd_dash_addressing *address)
         .availability_time_offset_ticks = p->availability_offset,
         .flags = p->explicit_offset ? MPD_DASH_LIVE_EFFECTIVE_OFFSET : 0
     };
-    mpd_dash_live_range live;
-    bool filtered = false;
-    bool untimed_segments = false;
+    const bool live_timeline = stream && apply_clock && clocked_live;
     int32_t leading_skip = 0;
     dash_duration_cycle cycle = {0};
-    if (stream && !clocked && p->recipe && !p->recipe->sequence && !p->recipe->previous_run_count &&
-        !p->work->run_capacity && !p->recipe->work->run_capacity &&
-        (p->snapshot->live.reserved & dash_stream_snapshot_tag) &&
-        dash_read_projected_duration_cycle(xml, timeline, &cycle)) {
-        if (cycle.count > p->options->max_declarations)
-            return MPD_DASH_ITEM_LIMIT;
-        total = cycle.count < timeline_budget ? cycle.count : timeline_budget;
-    } else if (stream) {
-        dash_timeline_window selected;
-        const bool live_timeline = apply_clock && clocked_live;
-        status = plan_timeline_window(p, xml, timeline, period_bound, timeline_budget, live_timeline,
-            &timing, &selected, &live);
-        if (status < 0)
-            return status;
-        if (raw_capacity && selected.declarations > p->work->run_capacity)
-            return MPD_DASH_CAPACITY;
-        if (selected.declarations > 0) {
-            total = selected.segments;
-            run_count = selected.run_count;
-            leading_skip = selected.leading_skip;
-            filtered = live_timeline && total > 0;
-            untimed_segments = raw_capacity && total > 0;
+    int64_t count = 0;
+    if (!visit) {
+        mpd_dash_live_range live;
+        bool filtered = false;
+        bool untimed_segments = false;
+        if (stream && !clocked && p->recipe && !p->recipe->sequence && !p->recipe->previous_run_count &&
+            !p->work->run_capacity && !p->recipe->work->run_capacity &&
+            (p->snapshot->live.reserved & dash_stream_snapshot_tag) &&
+            dash_read_projected_duration_cycle(xml, timeline, &cycle)) {
+            if (cycle.count > p->options->max_declarations)
+                return MPD_DASH_ITEM_LIMIT;
+            total = cycle.count < timeline_budget ? cycle.count : timeline_budget;
+        } else if (stream) {
+            dash_timeline_window selected;
+            status = plan_timeline_window(p, xml, timeline, period_bound, timeline_budget, live_timeline,
+                &timing, &selected, &live);
+            if (status < 0)
+                return status;
+            if (raw_capacity && selected.declarations > p->work->run_capacity)
+                return MPD_DASH_CAPACITY;
+            if (selected.declarations > 0) {
+                total = selected.segments;
+                run_count = selected.run_count;
+                leading_skip = selected.leading_skip;
+                filtered = live_timeline && total > 0;
+                untimed_segments = raw_capacity && total > 0;
+            }
+        } else if (run_count > 0) {
+            total = mpd_plan_dash_timeline_dense(timeline_source(p), &run_count, period_bound, timeline_budget, p->work->runs);
         }
-    } else if (run_count > 0) {
-        total = mpd_plan_dash_timeline_dense(timeline_source(p), &run_count, period_bound, timeline_budget, p->work->runs);
-    }
 
-    if (total < 0)
-        total = mpd_count_dash_duration_segments(period_ticks, scale, duration);
-    if (apply_clock && !filtered && (run_count > 0 || duration > 0 || untimed_segments)) {
-        timing.numbered_count = !bounded_period && number_limit <= 0 ? INT64_MAX : total;
-        status = mpd_dash_live_window(metadata, &timing, p->work->runs, run_count, &live);
-        if (status < 0)
-            return status;
-        filtered = status == 0;
-        if (filtered && run_count == 0 && !bounded_period && number_limit <= 0)
-            total = live.last;
-    }
-    if (filtered) {
-        if (live.first > live_first)
-            live_first = live.first;
-        if (live.last < live_last)
-            live_last = live.last;
-    }
+        if (total < 0)
+            total = mpd_count_dash_duration_segments(period_ticks, scale, duration);
+        if (apply_clock && !filtered && (run_count > 0 || duration > 0 || untimed_segments)) {
+            timing.numbered_count = !bounded_period && number_limit <= 0 ? INT64_MAX : total;
+            status = mpd_dash_live_window(metadata, &timing, p->work->runs, run_count, &live);
+            if (status < 0)
+                return status;
+            filtered = status == 0;
+            if (filtered && run_count == 0 && !bounded_period && number_limit <= 0)
+                total = live.last;
+        }
+        if (filtered) {
+            if (live.first > live_first)
+                live_first = live.first;
+            if (live.last < live_last)
+                live_last = live.last;
+        }
 
-    if (total < live_last)
-        live_last = total;
-    int64_t count = live_last >= live_first ? live_last - live_first + 1 : 0;
-    if (count > p->options->max_references)
-        return MPD_DASH_ITEM_LIMIT;
-    if (stream && run_count > p->work->run_capacity)
-        return MPD_DASH_CAPACITY;
-    if (!p->compact && count > p->work->segment_capacity)
-        return MPD_DASH_CAPACITY;
+        if (total < live_last)
+            live_last = total;
+        count = live_last >= live_first ? live_last - live_first + 1 : 0;
+        if (count > p->options->max_references)
+            return MPD_DASH_ITEM_LIMIT;
+        if (stream && run_count > p->work->run_capacity)
+            return MPD_DASH_CAPACITY;
+        if (!p->compact && count > p->work->segment_capacity)
+            return MPD_DASH_CAPACITY;
+    }
 
     slice id;
     status = decode(p, attribute(p, p->track.representation, "id", 2),
@@ -3873,12 +4021,13 @@ static int32_t template_plan(plan *p, const mpd_dash_addressing *address)
     bool uses_time;
     mpd_url_base template_base;
     bool base_ready = false;
+    mpd_url_base *const url_base = count > 0 || visit ? &template_base : NULL;
     slice value;
     status = decode(p, init, buffer(p, 2), &value);
     if (status < 0)
         return status;
     if (value.length > 0) {
-        status = prepare_template(p, init, value, id, bandwidth, false, count > 0 ? &template_base : NULL,
+        status = prepare_template(p, init, value, id, bandwidth, false, url_base,
             &base_ready, &request, &timing_part, &uses_time);
         if (status >= 0)
             status = render_url(p, &request, &p->result.initialization);
@@ -3886,18 +4035,22 @@ static int32_t template_plan(plan *p, const mpd_dash_addressing *address)
             return status;
     }
     if (attributes.index && attributes.index->length > 0) {
-        status = render_index_template(p, attributes.index, id, bandwidth, count > 0 ? &template_base : NULL, &base_ready);
+        status = render_index_template(p, attributes.index, id, bandwidth, url_base, &base_ready);
         if (status < 0)
             return status;
     }
 
+    if (visit) {
+        timeline_template_visit visitor = {.owner = p, .media = media, .id = id,
+            .first_number = first_number, .bandwidth = bandwidth, .base = &template_base, .base_ready = base_ready};
+        return visit_template_timeline(p, xml, timeline, period_bound, timeline_budget,
+            &timing, apply_clock, live_timeline, &visitor);
+    }
     if (count == 0)
         return 0;
 
-    status = decode(p, media, buffer(p, 2), &value);
-    if (status >= 0)
-        status = prepare_template(p, media, value, id, bandwidth, true, &template_base,
-            &base_ready, &request, &timing_part, &uses_time);
+    status = prepare_media_template(p, media, id, bandwidth, &template_base, &base_ready, &request,
+        &timing_part, &uses_time);
     if (status < 0)
         return status;
     const bool variable = timing_part != DASH_TEMPLATE_NO_TIMING;
@@ -3941,7 +4094,8 @@ static int32_t plan_snapshot_impl(const mpd_dash_snapshot *snapshot, int32_t ord
     const mpd_dash_plan_options *options, const mpd_dash_plan_workspace *workspace,
     const mpd_dash_list_plan_workspace *list, const mpd_dash_compact_workspace *compact,
     mpd_dash_compact_plan *compact_result, const template_recipe *recipe, const packed_list_output *packed_list,
-    const stream_list_input *stream, prepared_timeline *prepared, bool ordered_list, mpd_dash_track_plan *result)
+    const stream_list_input *stream, prepared_timeline *prepared, template_track_visit *template_visit,
+    bool ordered_list, mpd_dash_track_plan *result)
 {
     if (!snapshot || !result)
         return MPD_DASH_INVALID;
@@ -3972,7 +4126,7 @@ static int32_t plan_snapshot_impl(const mpd_dash_snapshot *snapshot, int32_t ord
     plan p = {
         .doc = document, .snapshot = snapshot, .options = options, .work = workspace, .list = list,
         .compact = compact, .compact_result = compact_result, .recipe = recipe, .packed_list = packed_list,
-        .stream = stream, .prepared = prepared, .track = snapshot->tracks[ordinal],
+        .stream = stream, .prepared = prepared, .template_visit = template_visit, .track = snapshot->tracks[ordinal],
         .size = span_size, .first = options->first ? options->first : 1,
         .reuse_base_scratch = reuse_base_scratch,
         .last = options->last ? options->last : INT32_MAX, .result = {.timescale = 1}
@@ -3991,7 +4145,7 @@ static int32_t plan_snapshot_impl(const mpd_dash_snapshot *snapshot, int32_t ord
         : dash_select_track_addressing(view, p.track, selected, adaptation_flags, &address);
     if (status < 0)
         return status;
-    if ((compact && address.kind != MPD_DASH_ADDRESS_TEMPLATE) ||
+    if (((compact || template_visit) && address.kind != MPD_DASH_ADDRESS_TEMPLATE) ||
         ((packed_list || ordered_list || (stream && stream->visit)) && address.kind != MPD_DASH_ADDRESS_LIST))
         return MPD_DASH_COMPACT_UNSUPPORTED;
 
@@ -4024,13 +4178,65 @@ int32_t mpd_dash_plan_snapshot_track_with_list_utf8(const mpd_dash_snapshot *sna
     const mpd_dash_plan_options *options, const mpd_dash_plan_workspace *workspace,
     const mpd_dash_list_plan_workspace *list, mpd_dash_track_plan *result)
 {
-    return plan_snapshot_impl(snapshot, ordinal, options, workspace, list, NULL, NULL, NULL, NULL, NULL, NULL, false, result);
+    return plan_snapshot_impl(snapshot, ordinal, options, workspace, list, NULL, NULL, NULL, NULL, NULL, NULL, NULL, false, result);
 }
 
 int32_t mpd_dash_plan_ordered_list_snapshot_track_utf8(const mpd_dash_snapshot *snapshot, int32_t ordinal,
     const mpd_dash_plan_options *options, const mpd_dash_plan_workspace *workspace, mpd_dash_track_plan *result)
 {
-    return plan_snapshot_impl(snapshot, ordinal, options, workspace, NULL, NULL, NULL, NULL, NULL, NULL, NULL, true, result);
+    return plan_snapshot_impl(snapshot, ordinal, options, workspace, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, true, result);
+}
+
+static int32_t visit_template_track(const mpd_dash_snapshot *snapshot, int32_t ordinal,
+    const mpd_dash_plan_options *options, const mpd_dash_plan_workspace *workspace,
+    template_track_visit *visit, mpd_dash_track_plan *result)
+{
+    if (!result)
+        return MPD_DASH_INVALID;
+    *result = (mpd_dash_track_plan){0};
+    const uint8_t *output = visit->url;
+    const int32_t capacity = visit->capacity;
+    if (!workspace || !visit->callback || capacity < 0 || (capacity && !output) ||
+        workspace->scratch_capacity < 0 || workspace->url_capacity < 0 || workspace->part_capacity < 0 ||
+        buffers_overlap(output, (size_t)capacity, workspace->scratch, (size_t)workspace->scratch_capacity) ||
+        buffers_overlap(output, (size_t)capacity, workspace->urls, (size_t)workspace->url_capacity) ||
+        buffers_overlap(output, (size_t)capacity, workspace->parts,
+            (size_t)workspace->part_capacity * sizeof(*workspace->parts)))
+        return MPD_DASH_INVALID;
+
+    mpd_dash_plan_workspace work = *workspace;
+    work.segments = NULL;
+    work.segment_capacity = 0;
+    work.source_runs = work.runs = NULL;
+    work.run_capacity = 0;
+    const int32_t status = plan_snapshot_impl(snapshot, ordinal, options, &work, NULL, NULL, NULL, NULL,
+        NULL, NULL, NULL, visit, false, result);
+    return status < 0 ? status : visit->emitted;
+}
+
+int32_t mpd_dash_visit_template_snapshot_track_utf8(const mpd_dash_snapshot *snapshot, int32_t ordinal,
+    const mpd_dash_plan_options *options, const mpd_dash_plan_workspace *workspace,
+    uint8_t *output, int32_t capacity, mpd_dash_segment_visitor visitor, void *context, mpd_dash_track_plan *result)
+{
+    template_track_visit visit = {.url = output, .capacity = capacity, .callback = visitor, .context = context};
+    return visit_template_track(snapshot, ordinal, options, workspace, &visit, result);
+}
+
+int32_t mpd_dash_visit_source_template_track_utf8(const mpd_dash_source *source, int32_t max_items,
+    const mpd_dash_stream_workspace *stream, const mpd_dash_workspace *parse, int32_t ordinal,
+    const mpd_dash_plan_options *options, const mpd_dash_plan_workspace *workspace,
+    uint8_t *output, int32_t capacity, mpd_dash_segment_visitor visitor, void *context, mpd_dash_track_plan *result)
+{
+    if (!result)
+        return MPD_DASH_INVALID;
+    *result = (mpd_dash_track_plan){0};
+    mpd_dash_stream_snapshot snapshot;
+    const int32_t status = dash_read_template_source_snapshot(source, max_items, stream, parse, &snapshot);
+    if (status < 0)
+        return status;
+    template_track_visit visit = {.url = output, .capacity = capacity, .callback = visitor, .context = context,
+        .source_snapshot = &snapshot, .stream = stream};
+    return visit_template_track(&snapshot.snapshot, ordinal, options, workspace, &visit, result);
 }
 
 static int32_t resolve_template_auxiliary(plan *p, dash_xml_view xml, const mpd_dash_addressing *address,
@@ -4179,7 +4385,7 @@ static int32_t plan_affine_list_snapshot_track(const mpd_dash_snapshot *snapshot
     mpd_dash_affine_list_plan value = {0};
     const packed_list_output packed = {.affine = &value};
     int32_t status = plan_snapshot_impl(snapshot, ordinal, options, workspace, NULL, NULL, NULL, NULL, &packed,
-        stream, NULL, false, &value.track);
+        stream, NULL, NULL, false, &value.track);
     if (status >= 0)
         *result = value;
     return status;
@@ -4212,7 +4418,7 @@ int32_t mpd_dash_visit_stream_list_track_utf8(const mpd_dash_stream_snapshot *sn
     const stream_list_visit visit = {.slots = slots, .slot_count = slot_count, .callback = visitor, .context = context};
     const stream_list_input stream = {snapshot, input, input_capacity, &visit};
     const int32_t status = plan_snapshot_impl(&snapshot->snapshot, ordinal, options, workspace, NULL, NULL, NULL,
-        NULL, NULL, &stream, NULL, false, result);
+        NULL, NULL, &stream, NULL, NULL, false, result);
     return status < 0 ? status : result->segment_count;
 }
 
@@ -4227,7 +4433,7 @@ int32_t mpd_dash_visit_stream_list_fragments_utf8(const mpd_dash_stream_snapshot
     const stream_list_visit visit = {.slots = slots, .slot_count = slot_count, .context = context, .fragment = visitor};
     const stream_list_input stream = {snapshot, input, input_capacity, &visit};
     const int32_t status = plan_snapshot_impl(&snapshot->snapshot, ordinal, options, workspace, NULL, NULL, NULL,
-        NULL, NULL, &stream, NULL, false, result);
+        NULL, NULL, &stream, NULL, NULL, false, result);
     return status < 0 ? status : result->segment_count;
 }
 
@@ -4243,7 +4449,7 @@ int32_t mpd_dash_plan_source_track_utf8(const mpd_dash_stream_snapshot *snapshot
         return MPD_DASH_INVALID;
     const stream_list_input stream = {.snapshot = snapshot, .input = input, .input_capacity = input_capacity};
     return plan_snapshot_impl(&snapshot->snapshot, ordinal, options, workspace, list, NULL, NULL, NULL, NULL,
-        &stream, NULL, false, result);
+        &stream, NULL, NULL, false, result);
 }
 
 int32_t mpd_dash_plan_stream_affine_list_track_utf8(const mpd_dash_stream_snapshot *snapshot, int32_t ordinal,
@@ -4465,7 +4671,7 @@ int32_t mpd_dash_plan_packed_list_snapshot_track_utf8(const mpd_dash_snapshot *s
     const mpd_dash_list_plan_workspace list = {.hash = hash, .hash_capacity = hash_capacity};
     const packed_list_output packed = {.result = &value};
     int32_t status = plan_snapshot_impl(snapshot, ordinal, options, workspace, &list, NULL, NULL, NULL, &packed,
-        NULL, NULL, false, &value.track);
+        NULL, NULL, NULL, false, &value.track);
     if (status >= 0)
         *result = value;
     return status;
@@ -4498,7 +4704,7 @@ static int32_t plan_compact_list_snapshot_track(const mpd_dash_snapshot *snapsho
         .dictionary = dictionary, .dictionary_slots = dictionary_slots, .dictionary_count = dictionary_count
     };
     int32_t status = plan_snapshot_impl(snapshot, ordinal, options, workspace, &list, NULL, NULL, NULL, &packed,
-        stream, NULL, false, &value.packed.track);
+        stream, NULL, NULL, false, &value.packed.track);
     if (status >= 0) {
         value.first_number = options->first ? options->first : 1;
         value.packed.prefix.reserved |= (share_suffix ? affix_list_encoding : 0u) | dash_range_plan_flag(range_stride);
@@ -4884,7 +5090,7 @@ static int32_t plan_compact_snapshot_track(const mpd_dash_snapshot *snapshot, in
 
     mpd_dash_compact_plan value = {0};
     int32_t status = plan_snapshot_impl(snapshot, ordinal, options, workspace, NULL, compact, &value,
-        NULL, NULL, NULL, prepared, false, &value.track);
+        NULL, NULL, NULL, prepared, NULL, false, &value.track);
     if (status >= 0)
         *result = value;
     return status;
@@ -5083,7 +5289,7 @@ static int32_t plan_recipe_snapshot_track(const mpd_dash_snapshot *snapshot, int
     bool reused = false;
     const template_recipe storage = {recipe, &value, previous_runs, previous_run_count, &reused, sequence};
     int32_t status = plan_snapshot_impl(snapshot, ordinal, options, workspace, NULL, &runs, &timing, &storage,
-        NULL, NULL, prepared, false, &value.track);
+        NULL, NULL, prepared, NULL, false, &value.track);
     if (status >= 0) {
         value.constant_url = timing.constant_url;
         value.first_number = timing.first_number;
@@ -5128,7 +5334,7 @@ static inline bool valid_batch(const mpd_dash_snapshot *snapshot, const mpd_dash
     switch (request->mode) {
     case MPD_DASH_PLAN_EXPANDED:
         return plan_snapshot_impl(snapshot, request->ordinal, request->options, workspace,
-            request->list, NULL, NULL, NULL, NULL, NULL, prepared, false, request->expanded_result);
+            request->list, NULL, NULL, NULL, NULL, NULL, prepared, NULL, false, request->expanded_result);
     case MPD_DASH_PLAN_COMPACT:
         return plan_compact_snapshot_track(snapshot, request->ordinal, request->options, workspace,
             request->compact, prepared, request->compact_result);

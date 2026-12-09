@@ -131,3 +131,5 @@ EXPORTS
     mpd_hls_visit_delta_source_with_context_utf8 @165
     mpd_hls_visit_media_source_with_declarations_utf8 @166
     mpd_dash_visit_stream_list_fragments_utf8 @167
+    mpd_dash_visit_template_snapshot_track_utf8 @168
+    mpd_dash_visit_source_template_track_utf8 @169
