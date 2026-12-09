@@ -210,14 +210,17 @@ static inline bool hls_packed_token_field(const uint8_t *url, int32_t size,
 
 static inline void hls_packed_learn_split_shape(hls_packed_probe *probe, int32_t row, uint32_t shape)
 {
-    __builtin_memcpy(probe->first + mpd_url_numeric_bytes + (size_t)row * sizeof shape, &shape, sizeof shape);
+    const size_t slot = mpd_url_numeric_bytes + (size_t)row * sizeof shape;
+    probe->first[slot] = (uint8_t)shape;
+    probe->first[slot + 1] = (uint8_t)(shape >> 8);
+    probe->first[slot + 2] = (uint8_t)(shape >> 16);
+    probe->first[slot + 3] = (uint8_t)(shape >> 24);
 }
 
 static inline uint32_t hls_packed_split_shape(const hls_packed_probe *probe, int32_t row)
 {
-    uint32_t shape;
-    __builtin_memcpy(&shape, probe->first + mpd_url_numeric_bytes + (size_t)row * sizeof shape, sizeof shape);
-    return shape;
+    const uint8_t *slot = probe->first + mpd_url_numeric_bytes + (size_t)row * sizeof(uint32_t);
+    return (uint32_t)slot[0] | (uint32_t)slot[1] << 8 | (uint32_t)slot[2] << 16 | (uint32_t)slot[3] << 24;
 }
 
 static inline uint32_t hls_packed_make_split_shape(int32_t size, int32_t start)
