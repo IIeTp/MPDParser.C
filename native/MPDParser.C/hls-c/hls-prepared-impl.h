@@ -5,6 +5,19 @@ static_assert(sizeof(mpd_hls_prepared_media_source) == 152 &&
 enum { source_direct_declarations = 1, source_context_supplied = 2, source_retry_declarations = 1 };
 
 typedef struct {
+    int64_t first, skipped;
+    int32_t segments;
+    bool header_only;
+} source_history_window;
+
+typedef struct {
+    live_media_visit media;
+    const mpd_hls_stream_history *history;
+    const source_history_window *window;
+    mpd_hls_live_segment retained_part;
+} source_media_visit;
+
+typedef struct {
     const mpd_hls_seekable_source *source;
     hls_source_expansion *expansion;
     const uint8_t *block;
@@ -345,16 +358,17 @@ static inline int32_t next_source_group(hls_media_event *events, int32_t count, 
     return end;
 }
 
-static int32_t retain_source_prefix(live_state *state);
+static int32_t retain_source_prefix(live_state *state, source_media_visit *visit);
 static bool source_workspaces_overlap(const mpd_hls_seekable_source *first, const mpd_hls_seekable_source *second);
 
 static int32_t read_seekable_media_events(live_state *state, const mpd_hls_seekable_source *source,
     hls_source_expansion *expansion, const uint8_t *effective_url, int32_t url_length)
 {
     hls_source_reader reader = {.source = source, .expansion = expansion};
-    const bool delta = state->visit && state->visit->history;
+    source_media_visit *visit = (source_media_visit *)state->visit;
+    const bool delta = visit && visit->history;
     // History playback can overwrite a shared input window before we replay the update.
-    const bool rewind = delta && source_workspaces_overlap(source, &state->visit->history->prepared->source);
+    const bool rewind = delta && source_workspaces_overlap(source, &visit->history->prepared->source);
     hls_media_event events[media_event_batch_capacity];
     const uint8_t *cursor, *end;
     int32_t status = 0, header = 0, index = 0;
@@ -378,8 +392,8 @@ static int32_t read_seekable_media_events(live_state *state, const mpd_hls_seeka
         return header;
     if (delta && state->skip_event < 0)
         return MPD_HLS_MEDIA_UNSUPPORTED;
-    if (state->visit && state->visit->window) {
-        const source_history_window *window = state->visit->window;
+    if (visit && visit->window) {
+        const source_history_window *window = visit->window;
         if (window->first < state->output.media_sequence)
             return MPD_HLS_LIVE_STALE;
         const int64_t first = window->first - state->output.media_sequence;
@@ -392,7 +406,7 @@ static int32_t read_seekable_media_events(live_state *state, const mpd_hls_seeka
     if (status < 0)
         return status;
     if (delta) {
-        status = retain_source_prefix(state);
+        status = retain_source_prefix(state, visit);
         if (status < 0)
             return status;
     }
@@ -649,14 +663,16 @@ static int32_t visit_prepared_media_source(const mpd_hls_prepared_media_source *
         rows->part_capacity < 0 || (rows->part_capacity && (!rows->parts || !rows->part_urls)))
         return MPD_HLS_INVALID;
 
-    live_media_visit visit = {.callback = callback, .context = context, .rows = rows,
-        .metadata = metadata, .history = history, .window = window, .segment_first = segment_first};
+    source_media_visit visit = {.media = {.callback = callback, .context = context, .rows = rows,
+        .metadata = metadata, .segment_first = segment_first, .delta = history != NULL},
+        .history = history, .window = window};
     const mpd_hls_compact_workspace work = {
         .media = *workspace, .segments = {.capacity = INT32_MAX}, .parts = {.capacity = INT32_MAX}};
     mpd_hls_compact_snapshot view = {0};
     mpd_hls_live_text prefix = {0};
     const int32_t status = read_media(NULL, 0, prepared->effective_url, prepared->url_length, &prepared->source,
-        expansion, prepared->private_flags == source_direct_declarations, &work, NULL, &visit, &view, &prefix, NULL, 0, NULL);
+        expansion, prepared->private_flags == source_direct_declarations, &work, NULL, &visit.media, &view, &prefix,
+        NULL, 0, NULL);
     if (status == 0)
         *result = view.media;
     return status;
@@ -665,6 +681,7 @@ static int32_t visit_prepared_media_source(const mpd_hls_prepared_media_source *
 typedef struct {
     live_state *state;
     const mpd_hls_live_snapshot *previous;
+    mpd_hls_live_segment *retained_part;
     int32_t status, resume_part;
     bool segments, parts, defer_parts;
 } source_history_replay;
@@ -722,9 +739,9 @@ static void visit_history_row(void *context, bool part, int32_t ordinal, const m
     if (part) {
         // The last retained part supplies report coordinates. Implicit part
         // ranges start with the first part in the update.
-        visit->retained_part.sequence = row->sequence;
-        visit->retained_part.part_index = row->part_index;
-        visit->previous_part = &visit->retained_part;
+        replay->retained_part->sequence = row->sequence;
+        replay->retained_part->part_index = row->part_index;
+        visit->previous_part = replay->retained_part;
     } else {
         state->output.duration += row->duration;
         if (!(state->output.duration <= DBL_MAX)) {
@@ -748,9 +765,9 @@ static void visit_history_row(void *context, bool part, int32_t ordinal, const m
     visit->callback(visit->context, part, (*count)++, row);
 }
 
-static int32_t retain_source_prefix(live_state *state)
+static int32_t retain_source_prefix(live_state *state, source_media_visit *visit)
 {
-    const mpd_hls_stream_history *history = state->visit->history;
+    const mpd_hls_stream_history *history = visit->history;
     const mpd_hls_media_capacity counts = history->prepared->storage.rows;
     if (!valid_work(history->workspace) || counts.maps < 0 || counts.keys < 0 || counts.segments < 0)
         return MPD_HLS_INVALID;
@@ -764,7 +781,8 @@ static int32_t retain_source_prefix(live_state *state)
         if (status < 0)
             return status;
     }
-    source_history_replay replay = {.state = state, .previous = &metadata, .resume_part = -1,
+    source_history_replay replay = {.state = state, .previous = &metadata, .retained_part = &visit->retained_part,
+        .resume_part = -1,
         .segments = true, .parts = true, .defer_parts = defer_parts};
     const source_history_window window = {.first = state->output.media_sequence, .skipped = state->output.skipped_segments,
         .segments = counts.segments, .header_only = !state->output.skipped_segments &&
