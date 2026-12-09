@@ -18,6 +18,8 @@ For a seekable input, call `mpd_dash_read_source_snapshot_utf8` with a read-at c
 
 Use `mpd_dash_read_stream_snapshot_utf8` and `mpd_dash_visit_stream_list_track_utf8` to consume a projected `SegmentList` without retaining the media URLs. The visitor delivers the same deduplicated order and byte ranges as the ordinary list planner. Allocate a power-of-two table of eight-byte slots for distinct URL and range pairs through the selected endpoint. The URL workspace holds the base, initialization, and up to two media URLs for exact comparison. A visit can report workspace exhaustion or a source error after delivering rows.
 
+Pass null slots and a zero count to try visiting without an index. The visitor checks for strictly increasing numbers at the start of relative filenames before calling the visitor. A list that fails the check can be retried with slots. A long canonical URL can borrow the input block for its callback, with URL workspace still available for exact comparison when needed.
+
 For larger documents with a simple `SegmentTimeline`, the file reader can keep consecutive timeline declarations as a span instead of separate XML tokens. A span still counts each declaration against the planning limit. Keep the snapshot and its bytes alive until the timeline reader or planner finishes.
 
 For successive metadata requests from one snapshot, initialize `mpd_dash_metadata_cache` to zero and call `mpd_dash_track_metadata_cached_utf8`. Keep the previously stored role prefix available. The next output can use the same role buffer or a disjoint slice. Use a separate cache for concurrent calls.

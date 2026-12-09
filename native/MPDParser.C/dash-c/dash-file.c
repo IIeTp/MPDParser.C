@@ -152,7 +152,7 @@ static inline int32_t try_row(dash_stream_cursor *cursor, const mpd_dash_source 
         offset = 0;
         after = scan_file_row(input, available, offset, prefix_bytes, media, range, prefix, &scanned);
     }
-    if (literal && after > offset && scanned.literal >= 0 && scanned.literal < MPD_DASH_STREAM_INITIAL_INPUT)
+    if (literal && after > offset && scanned.literal >= 0)
         *literal = scanned.literal;
     return after > offset ? after - offset : after == dash_projected_row_incomplete ? after : 0;
 }

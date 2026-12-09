@@ -103,6 +103,34 @@ static bool consume_collision(void *context, int32_t position, const mpd_dash_pl
     return state->matches;
 }
 
+static bool consume_wide(void *context, int32_t position, const mpd_dash_plan_segment *segment,
+    const uint8_t *url, int32_t length)
+{
+    enum { wide_value = 65536 };
+    static const char prefix[] = "https://example.test/clip.m4s?auth=";
+    static const char tail[] = "&tail=1";
+    visit_state *state = context;
+    state->matches = position == state->seen && position < 2 && segment->number == (int64_t)position + 1 &&
+        length == wide_value + sizeof prefix + sizeof tail - 2 && memcmp(url, prefix, sizeof prefix - 1) == 0 &&
+        memcmp(url + length - (sizeof tail - 1), tail, sizeof tail - 1) == 0;
+    for (int32_t i = 0; state->matches && i < wide_value; ++i)
+        state->matches = url[sizeof prefix - 1 + (size_t)i] == 'a' + position;
+    ++state->seen;
+    return state->matches;
+}
+
+static bool consume_numeric(void *context, int32_t position, const mpd_dash_plan_segment *segment,
+    const uint8_t *url, int32_t length)
+{
+    static const char *const urls[] = {
+        "https://example.test/part/0.m4s", "https://example.test/part/007.m4s", "https://example.test/part/8.m4s"};
+    visit_state *state = context;
+    state->matches = position == state->seen && position < 3 && segment->number == (int64_t)position + 1 &&
+        (size_t)length == strlen(urls[position]) && memcmp(url, urls[position], (size_t)length) == 0;
+    ++state->seen;
+    return state->matches;
+}
+
 int main(void)
 {
     source_data file = {build_document(), read_bytes, INT32_MAX};
@@ -174,6 +202,51 @@ int main(void)
     CHECK(mpd_dash_visit_stream_list_track_utf8(&snapshot, 0, &options, &work, input, sizeof input,
         slots, 2, consume_collision, &state, &track) == 2);
     CHECK(state.matches && state.seen == 2);
+
+    static const char numbered[] = "<MPD><Period><AdaptationSet><SegmentList>"
+        "<SegmentURL media='../part/0.m4s'/><SegmentURL media='../part/007.m4s'/>"
+        "<SegmentURL media='../part/8.m4s'/></SegmentList><Representation id='v'/>"
+        "</AdaptationSet></Period></MPD>";
+    memcpy(document, numbered, sizeof numbered);
+    file.length = small.length = sizeof numbered - 1;
+    CHECK(mpd_dash_read_stream_snapshot_utf8(&small, options.max_declarations, &storage, &parse, &snapshot) == 0);
+    state = (visit_state){.matches = true};
+    CHECK(mpd_dash_visit_stream_list_track_utf8(&snapshot, 0, &options, &work, input, sizeof input,
+        NULL, 0, consume_numeric, &state, &track) == 3 && state.matches && state.seen == 3);
+    char *third = strstr((char *)document, "8.m4s");
+    CHECK(third);
+    *third = '7';
+    CHECK(mpd_dash_read_stream_snapshot_utf8(&small, options.max_declarations, &storage, &parse, &snapshot) == 0);
+    state = (visit_state){.matches = true};
+    CHECK(mpd_dash_visit_stream_list_track_utf8(&snapshot, 0, &options, &work, input, sizeof input,
+        NULL, 0, consume_numeric, &state, &track) == MPD_DASH_COMPACT_UNSUPPORTED && state.seen == 0);
+
+    static uint8_t wide_input[67584], wide_urls[67584];
+    mpd_dash_stream_workspace wide_storage = storage;
+    wide_storage.input = wide_input;
+    wide_storage.input_capacity = sizeof wide_input;
+    char *bytes = (char *)document;
+    int32_t position = sprintf(bytes, "<MPD><Period><AdaptationSet><SegmentList>");
+    for (int32_t row = 0; row < 3; ++row) {
+        position += sprintf(bytes + position, "<SegmentURL media='https://example.test/clip.m4s?auth=");
+        memset(bytes + position, 'a' + (row & 1), 65536);
+        position += 65536;
+        position += sprintf(bytes + position, "&amp;tail=1'/>");
+    }
+    position += sprintf(bytes + position, "</SegmentList><Representation id='v'/></AdaptationSet></Period></MPD>");
+    file.length = small.length = position;
+    file.max_read = 531;
+    CHECK(mpd_dash_read_stream_snapshot_utf8(&small, options.max_declarations, &wide_storage, &parse, &snapshot) == 0);
+    state = (visit_state){.matches = true};
+    CHECK(mpd_dash_visit_stream_list_track_utf8(&snapshot, 0, &options, &work, wide_input, sizeof wide_input,
+        slots, slot_count, consume_wide, &state, &track) == MPD_DASH_CAPACITY);
+    CHECK(state.matches && state.seen == 2);
+    mpd_dash_plan_workspace wide_work = work;
+    wide_work.urls = wide_urls;
+    wide_work.url_capacity = sizeof wide_urls;
+    state = (visit_state){.matches = true};
+    CHECK(mpd_dash_visit_stream_list_track_utf8(&snapshot, 0, &options, &wide_work, wide_input, sizeof wide_input,
+        slots, slot_count, consume_wide, &state, &track) == 2 && state.matches && state.seen == 2);
     puts("DASH source list preserves long decoded URLs, exact deduplication, ranges, and callback windows.");
     return 0;
 }

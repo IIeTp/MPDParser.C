@@ -26,7 +26,7 @@ void dash_list_selector_begin(dash_list_selector *selector, const uint8_t *text,
 bool dash_list_selector_keep(dash_list_selector *selector, const mpd_dash_list_row *row, uint32_t prefix,
     const uint32_t *packet_hash);
 
-uint32_t dash_list_location_hash(const uint8_t *urls, const mpd_dash_location *location);
+uint32_t dash_list_location_hash(const uint8_t *bytes, const mpd_dash_location *location);
 
 int32_t mpd_select_dash_list_segments(const uint8_t *text, const mpd_dash_list_row *rows, int32_t count,
     int32_t first, int32_t last, uint32_t *table, int32_t table_capacity,
