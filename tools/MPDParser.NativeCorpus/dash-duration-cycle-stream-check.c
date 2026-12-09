@@ -1,9 +1,12 @@
+#include "mpd-dash-compact.h"
 #include "mpd-dash-stream.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 enum { row_count = 2600, duration_row_bytes = 13 };
+#define EFFECTIVE_URL "https://example.test/a/manifest.mpd"
 
 typedef struct {
     const uint8_t *input;
@@ -22,6 +25,77 @@ static int32_t read_cycle_fixture(void *context, int32_t offset, uint8_t *output
 static int32_t row_duration(int32_t position)
 {
     return position == 1210 ? 4678 : 4000 + position % 3;
+}
+
+typedef struct {
+    int32_t first, position;
+    int64_t time;
+    bool matches;
+} compact_visit;
+
+static bool check_compact_row(void *context, int32_t position, const mpd_dash_plan_segment *segment,
+    const uint8_t *url, int32_t length)
+{
+    compact_visit *visit = context;
+    const int32_t row = visit->first + visit->position;
+    const int32_t duration = row_duration(row);
+    char expected[64];
+    const int32_t bytes = snprintf(expected, sizeof expected, "https://example.test/a/seg-%lld.m4s",
+        (long long)visit->time);
+    visit->matches = position == visit->position && segment->number == row + 1 &&
+        segment->time == visit->time && segment->duration == duration &&
+        bytes > 0 && (size_t)bytes < sizeof expected && url && bytes == length &&
+        memcmp(url, expected, (size_t)bytes) == 0;
+    ++visit->position;
+    visit->time += duration;
+    return visit->matches;
+}
+
+static bool check_shared_compact_runs(const mpd_dash_snapshot *snapshot)
+{
+    void *runs = malloc(row_count * sizeof(mpd_dash_timeline_run));
+    if (!runs)
+        return false;
+    static int32_t ends[row_count];
+    static uint8_t urls[row_count * 48], scratch[5 * 256];
+    mpd_dash_template_part parts[16];
+    mpd_dash_plan_workspace work = {
+        .urls = urls, .url_capacity = sizeof urls, .scratch = scratch, .scratch_capacity = sizeof scratch,
+        .parts = parts, .part_capacity = 16, .runs = runs, .run_capacity = row_count
+    };
+    mpd_dash_compact_workspace compact = {
+        .url_ends = ends, .url_end_capacity = row_count, .runs = runs, .run_capacity = row_count
+    };
+    mpd_dash_plan_options options = {
+        .effective_url = (const uint8_t *)EFFECTIVE_URL, .effective_url_length = sizeof EFFECTIVE_URL - 1,
+        .max_references = row_count, .max_declarations = row_count
+    };
+    const int32_t windows[][2] = {{1, row_count}, {1208, 1214}, {row_count - 1, row_count}};
+    bool ok = true;
+    for (size_t i = 0; ok && i < sizeof windows / sizeof *windows; ++i) {
+        options.first = windows[i][0];
+        options.last = windows[i][1];
+        const int32_t count = options.last - options.first + 1;
+        work.run_capacity = compact.run_capacity = count;
+        mpd_dash_compact_plan plan;
+        ok = mpd_dash_plan_compact_snapshot_track_utf8(snapshot, 0, &options, &work, &compact, &plan) == 0 &&
+            plan.track.segment_count == count && plan.run_count == count;
+        compact_visit visit = {.first = options.first - 1, .matches = true};
+        for (int32_t j = 0; j < visit.first; ++j)
+            visit.time += row_duration(j);
+        ok = ok && mpd_dash_visit_compact_segments_utf8(
+            &plan, &compact, urls, 0, count, check_compact_row, &visit) == count && visit.matches;
+        mpd_dash_plan_segment last;
+        ok = ok && mpd_dash_compact_segment(&plan, &compact, count - 1, &last) == 0 &&
+            last.number == options.last && last.duration == row_duration(options.last - 1) &&
+            last.time == visit.time - last.duration;
+        --work.run_capacity;
+        --compact.run_capacity;
+        ok = ok && mpd_dash_plan_compact_snapshot_track_utf8(snapshot, 0, &options, &work, &compact, &plan) ==
+            MPD_DASH_CAPACITY && plan.track.segment_count == 0;
+    }
+    free(runs);
+    return ok;
 }
 
 int main(void)
@@ -83,6 +157,10 @@ int main(void)
             fprintf(stderr, "Duration cycle differs at row %d\n", i);
             return 1;
         }
+    }
+    if (!check_shared_compact_runs(&snapshot.snapshot)) {
+        fputs("DASH compact planning failed when timing scratch shares the saved run buffer.\n", stderr);
+        return 1;
     }
     puts("DASH duration cycle preserves declaration order across input blocks.");
     return 0;

@@ -30,6 +30,11 @@ typedef struct {
 // window as the expanded plan. No workspace->segments entries are needed.
 // Caller-owned URL ends and timing runs must stay unchanged while reading
 // the result. Non-template tracks return MPD_DASH_COMPACT_UNSUPPORTED.
+// For a direct call with now_utc_ticks zero and source_runs null, both run
+// pointers may use the same allocation with no declared type (such as
+// malloc storage) and the same slot capacity. Keep it separate from other
+// inputs and outputs. The saved compact runs replace the timeline scratch.
+// Batched calls need separate run buffers.
 int32_t mpd_dash_plan_compact_snapshot_track_utf8(const mpd_dash_snapshot *snapshot, int32_t ordinal,
     const mpd_dash_plan_options *options, const mpd_dash_plan_workspace *workspace,
     const mpd_dash_compact_workspace *compact, mpd_dash_compact_plan *result);

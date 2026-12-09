@@ -486,9 +486,11 @@ static bool check_compact_template(const mpd_dash_snapshot *snapshot, int32_t tr
     corpus_heap.phase = "dash-compact-comparison";
     const bool media_template = expected->kind == MPD_DASH_ADDRESS_TEMPLATE;
     const int32_t run_limit = media_template ? (work->run_capacity > 0 ? work->run_capacity : 1) : 0;
+    // The single-slot workspace can point at final_run on the stack.
+    const bool shared_runs = media_template && options->now_utc_ticks == 0 && work->run_capacity > 1;
     mpd_dash_compact_workspace packed = {
         .url_end_capacity = media_template ? expected->segment_count : 0,
-        .run_capacity = run_limit < 16 ? run_limit : 16
+        .run_capacity = shared_runs || run_limit < 16 ? run_limit : 16
     };
     packed.url_ends = array_malloc((size_t)packed.url_end_capacity, sizeof(*packed.url_ends));
 
@@ -506,7 +508,7 @@ static bool check_compact_template(const mpd_dash_snapshot *snapshot, int32_t tr
     mpd_dash_compact_plan plan;
     int32_t status;
     for (;;) {
-        packed.runs = array_malloc((size_t)packed.run_capacity, sizeof(*packed.runs));
+        packed.runs = shared_runs ? (void *)work->runs : array_malloc((size_t)packed.run_capacity, sizeof(*packed.runs));
         status = api.dash_plan_compact(snapshot, track, options, &target, &packed, &plan);
         if (status != MPD_DASH_CAPACITY || packed.run_capacity == run_limit)
             break;
@@ -529,7 +531,8 @@ static bool check_compact_template(const mpd_dash_snapshot *snapshot, int32_t tr
     }
 
     release_corpus_heap(allocated_urls);
-    release_corpus_heap(packed.runs);
+    if (!shared_runs)
+        release_corpus_heap(packed.runs);
     release_corpus_heap(packed.url_ends);
     return same;
 }

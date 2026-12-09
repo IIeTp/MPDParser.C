@@ -28,7 +28,7 @@ enum { affix_list_encoding = 1u, entropy_list_encoding = 8u };
 
 static_assert(sizeof(mpd_dash_compact_run) == 24, "Compact DASH run ABI");
 static_assert(sizeof(mpd_dash_compact_run) == sizeof(mpd_dash_timeline_run) &&
-    alignof(mpd_dash_compact_run) == alignof(mpd_dash_timeline_run), "Shared DASH recipe run storage");
+    alignof(mpd_dash_compact_run) == alignof(mpd_dash_timeline_run), "Shared DASH compact run storage");
 
 typedef struct {
     const uint8_t *text;
@@ -2712,7 +2712,7 @@ static int32_t write_compact_template(plan *p, const template_window *window, mp
             (window->run_count > 0 && last_time > INT64_MAX - span.duration))
             return MPD_DASH_ITEM_LIMIT;
 
-        // Direct recipes may share the scratch allocation. Output stores
+        // Direct compact and recipe planning may share scratch. Output stores
         // replace only slots already consumed by the forward input cursor.
         const int32_t runs = result->run_count;
         int64_t next_time;
