@@ -4,6 +4,7 @@
 import argparse
 import csv
 import re
+from collections import Counter
 from itertools import zip_longest
 from math import isfinite
 from pathlib import Path
@@ -29,7 +30,7 @@ RUNNER_FIELDS = ["runtime", "runner_os", "runner_arch", "image_os", "image_versi
 TIMING_SAMPLES = 7
 WORKLOADS = {
     "DASH": {"dash_snapshot"},
-    "HLS": {"hls_streamed_master", "hls_compact_media"},
+    "HLS": {"hls_streamed_master", "hls_compact_media", "hls_packed_delta"},
 }
 
 
@@ -44,7 +45,8 @@ def read_results(path):
             raise ValueError(f"{path}: corpus check did not pass: {row}")
         if row[0] != "document":
             continue
-        if len(row) != len(RESULT_FIELDS) or row[1] in fixtures or not re.fullmatch(r"[0-9a-f]{16}", row[-2]):
+        if (len(row) != len(RESULT_FIELDS) or row[1] in fixtures or row[2] not in WORKLOADS
+                or not re.fullmatch(r"[0-9a-f]{16}", row[-2])):
             raise ValueError(f"{path}: malformed or duplicate document row: {row}")
         fixtures[row[1]] = (row[2], row[3])
     if not fixtures:
@@ -61,6 +63,11 @@ def read_csv(path, fields):
     if any(None in row or None in row.values() for row in rows):
         raise ValueError(f"{path}: malformed CSV row")
     return rows
+
+
+def manifest_counts(fixtures):
+    counts = Counter(kind for kind, _ in fixtures.values())
+    return f"{len(fixtures)} manifests ({counts['DASH']} DASH, {counts['HLS']} HLS)"
 
 
 def check_manifest_content(rows, historical=False):
@@ -177,9 +184,10 @@ def write_release_reports(inputs, output, fixtures, memory_reports):
         "",
         f"GitHub-hosted runner. {environment}.",
         "",
-        "Timing starts with manifest bytes in memory and measures the native DASH snapshot, HLS streamed master, "
-        "or HLS compact media reader with pre-sized, reused buffers. File I/O, sizing, allocation, output validation, "
-        "and lazy row and URL reconstruction are outside the measured interval.",
+        "Timing starts with manifest bytes in memory and measures the native DASH snapshot or the HLS streamed "
+        "master, compact media or packed delta reader with pre-sized, reused buffers. The previous snapshot for a "
+        "delta is already parsed. File I/O, sizing, allocation, output validation, and lazy row and URL reconstruction "
+        "are outside the measured interval.",
         f"Median and range are per-parse values from {TIMING_SAMPLES} warm batches targeting 10 ms each on the same runner.",
         "Parser workspace counts the reusable caller buffers for the measured reader. Add the input column for total "
         "retained heap in the timed pass. Verification peak includes the source and all live verification workspaces, "
@@ -207,7 +215,7 @@ def summarize(inputs, output, release=False, historical=False):
     summary = [
         "## Native manifest corpus",
         "",
-        f"All {len(fixtures)} manifests match the expected content fingerprints. "
+        f"All {manifest_counts(fixtures)} match the expected content fingerprints. "
         f"Manifest results and {len(baseline) - len(fixtures) - 1} extra checks agree across all runtimes.",
         "",
         "| Runtime | Peak tracked heap (bytes) | Fixture | Phase | Peak process resident bytes |",
@@ -259,7 +267,7 @@ if __name__ == "__main__":
                 parser.error("--check-content takes only a corpus CSV")
             rows, fixtures = read_results(args.check_content)
             check_manifest_content(rows, args.historical)
-            print(f"{len(fixtures)} manifest content fingerprints match.")
+            print(f"Content fingerprints match for {manifest_counts(fixtures)}.")
         else:
             if not args.inputs or not args.output:
                 parser.error("supply inputs and output, or use --check-content")

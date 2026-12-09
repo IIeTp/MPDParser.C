@@ -18,6 +18,11 @@ tests/fixtures/BenchmarkManifests/mpd/urls_only.mpd,1f603697f2dc1986
 tests/fixtures/BenchmarkManifests/mpd/xml_clean.mpd,c572d6687b333caf
 tests/fixtures/BenchmarkManifests/mpd/xml_dirty.mpd,c572d6687b333caf
 tests/fixtures/BenchmarkManifests/segment_template.mpd,c572d6687b333caf
+tests/fixtures/Hls/historical/bipbop_16x9.m3u8,02d77b12b9595ba4
+tests/fixtures/Hls/historical/crlf_line_endings_lf.m3u8,ca82afac637560f6
+tests/fixtures/Hls/historical/hls_inline_playready.m3u8,1a8ea3ea894d209f
+tests/fixtures/Hls/historical/master_playlist.m3u8,b22d1d0780862a45
+tests/fixtures/Hls/historical/media_playlist.m3u8,fa79d287d7aeade5
 tests/fixtures/Manifests/m3u8/bipbop_16x9.m3u8,26352b4490d5c1b2
 tests/fixtures/Manifests/m3u8/crlf_line_endings.m3u8,ca82afac637560f6
 tests/fixtures/Manifests/m3u8/img_bipbop_adv_example_fmp4.m3u8,f9d60f54c82cbdc1

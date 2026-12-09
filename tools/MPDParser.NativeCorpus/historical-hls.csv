@@ -1,22 +1,85 @@
-fixture,archive_name,bytes,sha256,source,provenance
-archive/hls/official/apple-advanced.m3u8,official/apple-advanced.m3u8,41377,3288c3b8cf19658d24d5b85910c8901c17a4d1502171184d7458d4a1243c0292,apple,https://devstreaming-cdn.apple.com/videos/streaming/examples/adv_dv_atmos/main.m3u8
-archive/hls/official/apple-av1.m3u8,official/apple-av1.m3u8,29585,2b2f7def97e5fc07f074e359696788865da7f59920c6c0d589bc500822107391,apple,https://devstreaming-cdn.apple.com/videos/streaming/examples/av1-sample/av1-sample.m3u8
-archive/hls/official/apple-bipbop-ranged-video.m3u8,official/apple-bipbop-ranged-video.m3u8,4836,e35033429fcf9dc24609ea009e8acfcc635eba6cef5a8911f634d7cc69e6cb0b,apple,https://devstreaming-cdn.apple.com/videos/streaming/examples/bipbop_adv_example_hevc/v5/prog_index.m3u8
-archive/hls/official/apple-bipbop.m3u8,official/apple-bipbop.m3u8,12818,c63bf1eaeb795f4dff660f50ddd9118f7e6a8b613b6b37845d82b658d36f10b4,apple,https://devstreaming-cdn.apple.com/videos/streaming/examples/bipbop_adv_example_hevc/master.m3u8
-archive/hls/official/apple-interstitial.m3u8,official/apple-interstitial.m3u8,2362,9cdc859b4db8b395f1129f3d84f724c94a7f0e17bdb1848ab528497f402d061f,apple,https://devstreaming-cdn.apple.com/videos/streaming/examples/interstitial-sample/Job2dae5735-d6ca-48ca-91be-0ec0bead535c-107702578-hls_bundle_hls240/prog_index.m3u8
-archive/hls/official/apple-ll-hls.m3u8,official/apple-ll-hls.m3u8,2467,278483b750f2837d02f8c19513edf6eacb0e53eabc13f34448f7df47b74af492,hls-document,https://developer.apple.com/documentation/http-live-streaming/enabling-low-latency-http-live-streaming-hls
-archive/hls/official/rfc8216-8-1.m3u8,official/rfc8216-8-1.m3u8,213,fee02693fbfb92eb3b6b7f460b52d31124bb2d084f7fb3cccdcf8f3b024e4481,hls-document,https://www.rfc-editor.org/rfc/rfc8216.txt
-archive/hls/official/rfc8216-8-2.m3u8,official/rfc8216-8-2.m3u8,256,3c797135ffa29271c1c3cffb3af3aab281ac772077351471a2f6435437a841ed,hls-document,https://www.rfc-editor.org/rfc/rfc8216.txt
-archive/hls/official/rfc8216-8-3.m3u8,official/rfc8216-8-3.m3u8,456,1add1cbf1d80aeaee89245a70f6aace7ef085b53bd6e336057b16fdb82e81587,hls-document,https://www.rfc-editor.org/rfc/rfc8216.txt
-archive/hls/official/rfc8216-8-4.m3u8,official/rfc8216-8-4.m3u8,365,181fb13af3a383aac09e7dd568d9a18c12467cc838caf091e175602eccd36dea,hls-document,https://www.rfc-editor.org/rfc/rfc8216.txt
-archive/hls/official/rfc8216-8-5.m3u8,official/rfc8216-8-5.m3u8,440,4233797a1507c20e2f400957dc214a3c2770a713e77f4b4efb011769761cbbe5,hls-document,https://www.rfc-editor.org/rfc/rfc8216.txt
-archive/hls/official/rfc8216-8-6.m3u8,official/rfc8216-8-6.m3u8,716,d43244a6e0b6fada589e5bb096c63efd6ac546e124473cd65292f731a38586c1,hls-document,https://www.rfc-editor.org/rfc/rfc8216.txt
-archive/hls/official/rfc8216-8-7.m3u8,official/rfc8216-8-7.m3u8,1164,e80c64a96b18323140e91ceba102e3f34f6176b423863fe93c9ff2143eb725de,hls-document,https://www.rfc-editor.org/rfc/rfc8216.txt
-archive/hls/master-small.m3u8,master-small.m3u8,2665,ebacc94e5f6c2a3cf25cbec4ed33245fc92f6614af99f5ecb73678f8fc6f1350,generate,historical HLS optimization corpus
-archive/hls/master-large.m3u8,master-large.m3u8,338469,db200de8e2e2ac40594f8dc8dff4b82f2341c4ff957328c87804d5665d4ff857,generate,historical HLS optimization corpus
-archive/hls/master-aux-large.m3u8,master-aux-large.m3u8,439168,6c572f822d3bd1560c7503f6982f3931b36ecf2687845d70e198dd33f36414e3,generate,historical HLS optimization corpus
-archive/hls/interleaved.m3u8,interleaved.m3u8,30726,7e840b2f4925d38aa44147c4124c0a5887bce94e1ec66a320475cd2cc774ebee,generate,historical HLS optimization corpus
-archive/hls/wide-unique-relative-4k.m3u8,wide-unique-relative-4k.m3u8,4652036,bc502a6235e3ab5d52fe96ae0893ec9c84d9b16eb5b27d50fb055d0620948c40,generate,historical HLS optimization corpus
-archive/hls/wide-repeated-absolute-4k.m3u8,wide-repeated-absolute-4k.m3u8,4763738,7ace5d99fe13f54bdcf505feb382610b1b61175c52126a1d538a65ae2b39c1c3,generate,historical HLS optimization corpus
-archive/hls/wide-ll-hls-4k.m3u8,wide-ll-hls-4k.m3u8,14072866,936edd143ad4c53bb9871ce03bd8b7763a45098118ee14d27a26f549d6e27437,generate,historical HLS optimization corpus
-archive/hls/late-wide.m3u8,late-wide.m3u8,10219,89289685992658b0e92ee62d3e76deb262c7c4a8e9ffbd3ed8e079b50105d750,generate,historical HLS optimization corpus
+fixture,archive_name,bytes,sha256,source,provenance,previous
+archive/hls/official/apple-advanced.m3u8,official/apple-advanced.m3u8,41377,3288c3b8cf19658d24d5b85910c8901c17a4d1502171184d7458d4a1243c0292,apple,https://devstreaming-cdn.apple.com/videos/streaming/examples/adv_dv_atmos/main.m3u8,
+archive/hls/official/apple-av1.m3u8,official/apple-av1.m3u8,29585,2b2f7def97e5fc07f074e359696788865da7f59920c6c0d589bc500822107391,apple,https://devstreaming-cdn.apple.com/videos/streaming/examples/av1-sample/av1-sample.m3u8,
+archive/hls/official/apple-bipbop-ranged-video.m3u8,official/apple-bipbop-ranged-video.m3u8,4836,e35033429fcf9dc24609ea009e8acfcc635eba6cef5a8911f634d7cc69e6cb0b,apple,https://devstreaming-cdn.apple.com/videos/streaming/examples/bipbop_adv_example_hevc/v5/prog_index.m3u8,
+archive/hls/official/apple-bipbop.m3u8,official/apple-bipbop.m3u8,12818,c63bf1eaeb795f4dff660f50ddd9118f7e6a8b613b6b37845d82b658d36f10b4,apple,https://devstreaming-cdn.apple.com/videos/streaming/examples/bipbop_adv_example_hevc/master.m3u8,
+archive/hls/official/apple-interstitial.m3u8,official/apple-interstitial.m3u8,2362,9cdc859b4db8b395f1129f3d84f724c94a7f0e17bdb1848ab528497f402d061f,apple,https://devstreaming-cdn.apple.com/videos/streaming/examples/interstitial-sample/Job2dae5735-d6ca-48ca-91be-0ec0bead535c-107702578-hls_bundle_hls240/prog_index.m3u8,
+archive/hls/official/apple-ll-hls.m3u8,official/apple-ll-hls.m3u8,2467,278483b750f2837d02f8c19513edf6eacb0e53eabc13f34448f7df47b74af492,hls-document,https://developer.apple.com/documentation/http-live-streaming/enabling-low-latency-http-live-streaming-hls,
+archive/hls/official/rfc8216-8-1.m3u8,official/rfc8216-8-1.m3u8,213,fee02693fbfb92eb3b6b7f460b52d31124bb2d084f7fb3cccdcf8f3b024e4481,hls-document,https://www.rfc-editor.org/rfc/rfc8216.txt,
+archive/hls/official/rfc8216-8-2.m3u8,official/rfc8216-8-2.m3u8,256,3c797135ffa29271c1c3cffb3af3aab281ac772077351471a2f6435437a841ed,hls-document,https://www.rfc-editor.org/rfc/rfc8216.txt,
+archive/hls/official/rfc8216-8-3.m3u8,official/rfc8216-8-3.m3u8,456,1add1cbf1d80aeaee89245a70f6aace7ef085b53bd6e336057b16fdb82e81587,hls-document,https://www.rfc-editor.org/rfc/rfc8216.txt,
+archive/hls/official/rfc8216-8-4.m3u8,official/rfc8216-8-4.m3u8,365,181fb13af3a383aac09e7dd568d9a18c12467cc838caf091e175602eccd36dea,hls-document,https://www.rfc-editor.org/rfc/rfc8216.txt,
+archive/hls/official/rfc8216-8-5.m3u8,official/rfc8216-8-5.m3u8,440,4233797a1507c20e2f400957dc214a3c2770a713e77f4b4efb011769761cbbe5,hls-document,https://www.rfc-editor.org/rfc/rfc8216.txt,
+archive/hls/official/rfc8216-8-6.m3u8,official/rfc8216-8-6.m3u8,716,d43244a6e0b6fada589e5bb096c63efd6ac546e124473cd65292f731a38586c1,hls-document,https://www.rfc-editor.org/rfc/rfc8216.txt,
+archive/hls/official/rfc8216-8-7.m3u8,official/rfc8216-8-7.m3u8,1164,e80c64a96b18323140e91ceba102e3f34f6176b423863fe93c9ff2143eb725de,hls-document,https://www.rfc-editor.org/rfc/rfc8216.txt,
+archive/hls/master-small.m3u8,master-small.m3u8,2665,ebacc94e5f6c2a3cf25cbec4ed33245fc92f6614af99f5ecb73678f8fc6f1350,generate,historical HLS optimization corpus,
+archive/hls/master-large.m3u8,master-large.m3u8,338469,db200de8e2e2ac40594f8dc8dff4b82f2341c4ff957328c87804d5665d4ff857,generate,historical HLS optimization corpus,
+archive/hls/master-aux-large.m3u8,master-aux-large.m3u8,439168,6c572f822d3bd1560c7503f6982f3931b36ecf2687845d70e198dd33f36414e3,generate,historical HLS optimization corpus,
+archive/hls/interleaved.m3u8,interleaved.m3u8,30726,7e840b2f4925d38aa44147c4124c0a5887bce94e1ec66a320475cd2cc774ebee,generate,historical HLS optimization corpus,
+archive/hls/wide-unique-relative-4k.m3u8,wide-unique-relative-4k.m3u8,4652036,bc502a6235e3ab5d52fe96ae0893ec9c84d9b16eb5b27d50fb055d0620948c40,generate,historical HLS optimization corpus,
+archive/hls/wide-repeated-absolute-4k.m3u8,wide-repeated-absolute-4k.m3u8,4763738,7ace5d99fe13f54bdcf505feb382610b1b61175c52126a1d538a65ae2b39c1c3,generate,historical HLS optimization corpus,
+archive/hls/wide-ll-hls-4k.m3u8,wide-ll-hls-4k.m3u8,14072866,936edd143ad4c53bb9871ce03bd8b7763a45098118ee14d27a26f549d6e27437,generate,historical HLS optimization corpus,
+archive/hls/late-wide.m3u8,late-wide.m3u8,10219,89289685992658b0e92ee62d3e76deb262c7c4a8e9ffbd3ed8e079b50105d750,generate,historical HLS optimization corpus,
+archive/hls/csharp/hls-master-metadata.m3u8,csharp/hls-master-metadata.m3u8,417,90a6fdc61e80b9362ee53c38de5d468f45ee924072e0fd324f591894da9a20be,hls-payload,MPDParser C# historical benchmark archive,
+archive/hls/csharp/hls-ranged.m3u8,csharp/hls-ranged.m3u8,190,43feb16bfb9f05535042b51f4f150dfb9493aa176d0c4f6df72102bb5ea1454d,hls-payload,MPDParser C# historical benchmark archive,
+archive/hls/csharp/hls-unranged-map.m3u8,csharp/hls-unranged-map.m3u8,175,89cd85259710b64b6f644941e73c7988fe041aef1a06afdbcc0cb01f2124c1a7,hls-payload,MPDParser C# historical benchmark archive,
+archive/hls/csharp/hls_absolute_escaped_128.m3u8,csharp/hls_absolute_escaped_128.m3u8,11734,5c83bbd22dcc8d0ac9cbc41eb588b927b603cd4dd6793fc2e5c6d6e898f81222,hls-payload,MPDParser C# historical benchmark archive,
+archive/hls/csharp/hls_absolute_master.m3u8,csharp/hls_absolute_master.m3u8,2021,043689659f783955439218240ed589147a2065c0a7f68ae473fe1b94f208a9fb,hls-payload,MPDParser C# historical benchmark archive,
+archive/hls/csharp/hls_absolute_signed_128.m3u8,csharp/hls_absolute_signed_128.m3u8,10710,8c4cc1e50ba1ac7841ae53ec706fdc236c04b51b2746895756d75863abdd6a28,hls-payload,MPDParser C# historical benchmark archive,
+archive/hls/csharp/hls_adversarial_200.m3u8,csharp/hls_adversarial_200.m3u8,38379,49b9611f8a297faf8a7f953004c8e722774009e84909a6af537e155aa53e9bf4,hls-payload,MPDParser C# historical benchmark archive,
+archive/hls/csharp/hls_adversarial_lf_200.m3u8,csharp/hls_adversarial_lf_200.m3u8,37692,7fd94f3fd3f1cab65cfb1b01d8e062f798faf8b5a75c6f1bb358b43642718025,hls-payload,MPDParser C# historical benchmark archive,
+archive/hls/csharp/hls_bipbop_adv_fmp4_unique.m3u8,csharp/hls_bipbop_adv_fmp4_unique.m3u8,3191,f2eb9ba97c3c78b026128e20d263336edfdf0c5516a5ce505a9e54f5f4bbd81b,hls-payload,MPDParser C# historical benchmark archive,
+archive/hls/csharp/hls_fallback_128.m3u8,csharp/hls_fallback_128.m3u8,11060,aa2e48b053f2661f3ddfd3f336df123661caed86cd52d62a0fd14d8bf3efb9f2,hls-payload,MPDParser C# historical benchmark archive,
+archive/hls/csharp/hls_generated_signed_128.m3u8,csharp/hls_generated_signed_128.m3u8,7959,4a5f507b37ee93aef68454c70f64ae3106e7674913bd54c575762843c73641f3,hls-payload,MPDParser C# historical benchmark archive,
+archive/hls/csharp/hls_keyed_512.m3u8,csharp/hls_keyed_512.m3u8,13377,8fdb02a6645c593b8069b87f1774895542611b294f26a23003ede0824596df3d,hls-payload,MPDParser C# historical benchmark archive,
+archive/hls/csharp/hls_large_2048.m3u8,csharp/hls_large_2048.m3u8,54266,f94132d7712b77ac5ff7bd246efcc0fe21a7d7c850557b257f7090b4bbd04832,hls-payload,MPDParser C# historical benchmark archive,
+archive/hls/csharp/hls_map.m3u8,csharp/hls_map.m3u8,378,d6ec459dc2171c469289ce180b3536694b5d6e1d39736872a6f1d93e58d85f80,hls-payload,MPDParser C# historical benchmark archive,
+archive/hls/csharp/hls_map_heavy.m3u8,csharp/hls_map_heavy.m3u8,2302,337d2d95d8250b74f1fde2e17ee8e438372e6599f6a487c527e3dfbcbbd86632,hls-payload,MPDParser C# historical benchmark archive,
+archive/hls/csharp/hls_master_key.m3u8,csharp/hls_master_key.m3u8,956,5dbb97d50290faed09a37afd6357d8f19e57e8779c6cbe148f58f03db5dc89c7,hls-payload,MPDParser C# historical benchmark archive,
+archive/hls/csharp/hls_media_128_comparison.m3u8,csharp/hls_media_128_comparison.m3u8,3697,c61f5ff4357866fd78770ad85f2054c1e70ea8767a9d3de36c2ce1e50191b73e,hls-payload,MPDParser C# historical benchmark archive,
+archive/hls/csharp/hls_media_128_original.m3u8,csharp/hls_media_128_original.m3u8,3297,76b3257a20b399ec12bc66fd9637a8a9ea5c1bfaef66da7e2c0f90cdf029b66f,hls-payload,MPDParser C# historical benchmark archive,
+archive/hls/csharp/hls_unique_master.m3u8,csharp/hls_unique_master.m3u8,995,b9fc4d3b654d28beec8db9e600f4b979c56a294f5f83c69def62c5ed1bebb862,hls-payload,MPDParser C# historical benchmark archive,
+archive/hls/csharp/ingest_variants.m3u8,csharp/ingest_variants.m3u8,206,537b97add0880c3a43d7f80e4f8b11e0a4a54149cd5421afb104e4799aa5b362,hls-payload,MPDParser C# historical benchmark archive,
+archive/hls/prepared-source/unique-parts-4096.m3u8,unique-parts-4096.m3u8,275544,60dc9c120ab25e2ea5f5a65a5d6976e950ac2cd5cdcb6ef4950a30b837fa7ee1,generate,historical HLS prepared-source verification,
+archive/hls/prepared-source/unique-parts-8192.m3u8,unique-parts-8192.m3u8,551000,e70e167ae24a2a9fe2f7ff568ff88b6219bc98648ed506c4bc5cce424ec6d76a,generate,historical HLS prepared-source verification,
+archive/hls/prepared-source/changing-key-map-64.m3u8,changing-key-map-64.m3u8,9162,fb7764ff4bbfff9129f69231e5421d6f1380b732757749580521e3c74fae33a4,generate,historical HLS prepared-source verification,
+archive/hls/prepared-source/changing-key-map-4096.m3u8,changing-key-map-4096.m3u8,592004,a492edb1d6c52cae3352e2ad53988ec572378e15c33dba5b27a9878e77dfd43f,generate,historical HLS prepared-source verification,
+archive/hls/prepared-source/key-map-part-overlap.m3u8,key-map-part-overlap.m3u8,16210,5001a6ccfb1430caa8863dd8ebf95552857a3ae7b6ae654cc89be7ff13c09b05,generate,historical HLS prepared-source verification,
+archive/hls/prepared-source/date-ranges-512-and-updates.m3u8,date-ranges-512-and-updates.m3u8,46912,72c9a7a0eb903f04c98108ae0bffd8c5062a032e13453208a3d104393f73d1ce,generate,historical HLS prepared-source verification,
+archive/hls/prepared-source/zero-retained.m3u8,zero-retained.m3u8,368,ff0709312f5e5e479a35569c0f12841079265b1e3f30d89da7c740bc4a78abd4,generate,historical HLS prepared-source verification,
+archive/hls/metadata-profile/metadata-dense.m3u8,metadata-dense.m3u8,688813,535374a98d4a2aabe8c090d70de45b3cc6c7da7ffa42420834c1e1e1e1bd09d0,generate,historical HLS metadata-profile verification,
+archive/hls/metadata-profile/metadata-eviction.m3u8,metadata-eviction.m3u8,671085,8b0d5b52a51e17838d84442db3b9461e976e7b81482e22b317ea17c08fb3b1a5,generate,historical HLS metadata-profile verification,
+archive/hls/metadata-profile/metadata-tiny.m3u8,metadata-tiny.m3u8,1387,e8104901d9e54a0563499761306144c37546c0d308782890bd85666eab3d3c0b,generate,historical HLS metadata-profile verification,
+archive/hls/metadata-profile/metadata-wide.m3u8,metadata-wide.m3u8,656079,95184be89224d7398f26d34c7c71b70f90f45cf7d645769af68b61b1ff0217aa,generate,historical HLS metadata-profile verification,
+archive/hls/metadata-profile/range-transitions.m3u8,range-transitions.m3u8,774,a4034453e1bd1bbc6fb31e19cb8c92f01553d4be942aa1aab575474d94384c44,generate,historical HLS metadata-profile verification,
+archive/hls/media-profile/media-4096-ordinary.m3u8,media-4096-ordinary.m3u8,118859,45a3ffc069639010567984704ce637d87f433304a5a8a68899e7e611c150be78,generate,historical native HLS media benchmark,
+archive/hls/media-profile/media-32k-ordinary.m3u8,media-32k-ordinary.m3u8,950347,f7598df9622f4a15fc017c20c66a771988341dc98b1427590c957e6ba524eb41,generate,historical native HLS media benchmark,
+archive/hls/media-profile/simple-32k.m3u8,simple-32k.m3u8,950347,f7598df9622f4a15fc017c20c66a771988341dc98b1427590c957e6ba524eb41,generate,historical native HLS media benchmark,
+archive/hls/media-profile/typed-32k.m3u8,typed-32k.m3u8,950374,85ffce28a3b66df8b3cc6efdaf5c9f2bb935922ac41c60e5b8c001e1cb868144,generate,historical native HLS media benchmark,
+archive/hls/media-profile/ranges-32k.m3u8,ranges-32k.m3u8,1571025,0f7fc65dd191a2e79c8d54fdee5eb4f24061c1a36e6685362732e78454f36c53,generate,historical native HLS media benchmark,
+archive/hls/media-profile/relative-signed-long-4k.m3u8,relative-signed-long-4k.m3u8,857503,ea9dd324708b1a10510726e6024d2427abe43e9e7c155034461b052ee7bff820,generate,historical native HLS media benchmark,
+archive/hls/media-profile/absolute-signed-4k.m3u8,absolute-signed-4k.m3u8,1015883,0122c929336099da3d6523be3b5e637badcadb0c9777c927dfa89b588a312f5a,generate,historical native HLS media benchmark,
+archive/hls/media-profile/signed-32k.m3u8,signed-32k.m3u8,2162763,7c77ccc3b76fa9a6372bdf0a2ef67e9703da7f422149817019e70126f983579a,generate,historical native HLS media benchmark,
+archive/hls/media-profile/relative-signed-long-32k.m3u8,relative-signed-long-32k.m3u8,6859509,c19f6510d13e86364870720d3a1f741f94af58bc70297969b1eeec02e94c75c0,generate,historical native HLS media benchmark,
+archive/hls/media-profile/absolute-signed-32k.m3u8,absolute-signed-32k.m3u8,8126539,bc0cf2394cb42523834102c27c26b7b35c67be07889b2217fc0cc1e3701276c5,generate,historical native HLS media benchmark,
+archive/hls/media-profile/opaque-b64url-fixed-32k.m3u8,opaque-b64url-fixed-32k.m3u8,6378913,783ab2b9f8c1b4ee7809b53b3f8b475ae8e5a0fadbde61152349c38e81cb7ab5,generate,historical native HLS media benchmark,
+archive/hls/media-profile/opaque-b64url-variable-32k.m3u8,opaque-b64url-variable-32k.m3u8,5657953,5ebc10396172d36f809af59776aa554e163858e7cb3c57d94a011b51c081eb8b,generate,historical native HLS media benchmark,
+archive/hls/media-profile/mixed-signed-numeric-32k.m3u8,mixed-signed-numeric-32k.m3u8,3754711,ce7f190dbbf2e29354e6c27c8f4a26867dbe725a2aca156e3d9f25daa55efc60,generate,historical native HLS media benchmark,
+archive/hls/media-profile/complex-32k.m3u8,complex-32k.m3u8,2392464,1bc69414759cece39fc6b49cce372a9760964aa1b522747de1f02ee838e7fcee,generate,historical native HLS media benchmark,
+archive/hls/media-profile/ll-signed-parts-32k.m3u8,ll-signed-parts-32k.m3u8,12719960,9bacab804b5089b878714a84b3c3c7ede480ded91ce9b39d89c9c346e082f2e5,generate,historical native HLS media benchmark,
+archive/hls/media-profile/define-opaque-32k.m3u8,define-opaque-32k.m3u8,5527000,f26bb91049a10829e71f5fa17f6b87bf76479a0fcf5b2226176e15476b276ac4,generate,historical native HLS media benchmark,
+archive/hls/media-profile/slide-signed-32k.m3u8,slide-signed-32k.m3u8,176,ec321fd091036c5284558b2e4bd43c7de3002e4bc7f7b2932e309df3c504d3c8,generate,historical native HLS media benchmark,archive/hls/media-profile/signed-32k.m3u8
+archive/hls/media-profile/slide-relative-signed-long-32k.m3u8,slide-relative-signed-long-32k.m3u8,319,f85bfe9b0860bf9cbe2401af4c31a1243817f4d9c7c1da6bf61f2bef12338570,generate,historical native HLS media benchmark,archive/hls/media-profile/relative-signed-long-32k.m3u8
+archive/hls/media-profile/slide-absolute-signed-32k.m3u8,slide-absolute-signed-32k.m3u8,359,d3157813847883b407f86a525194723f784eef62c7f7820f066de689aad0b9ca,generate,historical native HLS media benchmark,archive/hls/media-profile/absolute-signed-32k.m3u8
+archive/hls/media-profile/slide-complex-32k.m3u8,slide-complex-32k.m3u8,287,4b66c55003c21e0b6a39144f1523c537443f7b803294770db12ba77d6d84aaa0,generate,historical native HLS media benchmark,archive/hls/media-profile/complex-32k.m3u8
+archive/hls/media-profile/slide-ll-signed-parts-32k.m3u8,slide-ll-signed-parts-32k.m3u8,399287,ceb1414567ab17f20044c981092233532d49d35ecda4a57d5f537e46ac3885d7,generate,historical native HLS media benchmark,archive/hls/media-profile/ll-signed-parts-32k.m3u8
+archive/hls/media-profile/slide-define-opaque-32k.m3u8,slide-define-opaque-32k.m3u8,173008,dfb774d83a780afcf21ad87bcc82215c95752ff41becbba086a4b0588a968a5c,generate,historical native HLS media benchmark,archive/hls/media-profile/define-opaque-32k.m3u8
+archive/hls/media-profile/exact-fractions-32k.m3u8,exact-fractions-32k.m3u8,1298507,e089c8e1cead8abcbca7266975f29ef01953f1f7834e7e050ed73d885a635ea9,generate,historical native HLS media benchmark,
+archive/hls/media-profile/shuffled-palette-32k.m3u8,shuffled-palette-32k.m3u8,2843016,151b8c04e13d3fa71f91b8d73537aad7c34235583aaa04aa590be156966be497,generate,historical native HLS media benchmark,
+archive/hls/media-profile/distinct-durations-32k.m3u8,distinct-durations-32k.m3u8,1146955,d376d7f85d9240f18485c64c551714cc851c301c68b48e78c7c42aea0b732099,generate,historical native HLS media benchmark,
+archive/hls/media-profile/descending-durations-32k.m3u8,descending-durations-32k.m3u8,1146955,4a6c466fd6369ab97d8b8f18060394996cdcb792f82bd3e30e8faba789ecfbec,generate,historical native HLS media benchmark,
+archive/hls/media-profile/shuffled-distinct-32k.m3u8,shuffled-distinct-32k.m3u8,1146955,fc90b0675b9c545570cc92b7a22b2544e037fe2581573f0c54fbd45b6f286f2d,generate,historical native HLS media benchmark,
+archive/hls/media-profile/shuffled-affine-prefix-32k.m3u8,shuffled-affine-prefix-32k.m3u8,1146955,1a2b3577d7380a2b0b65eec38c3b01ffa6d87ffa4e243a5af128d93963d1f0cd,generate,historical native HLS media benchmark,
+archive/hls/media-profile/dates-sorted-4096.m3u8,dates-sorted-4096.m3u8,397462,2693910f01fab100bb263525d0803a6aa0b581063da4df7a4759daeaa1500ec0,generate,historical native HLS media benchmark,
+archive/hls/media-profile/dates-sorted-update-4096.m3u8,dates-sorted-update-4096.m3u8,397527,1ac711b9e395cb9c38c1629d83122243002fcdadeeea66216764128e898007ac,generate,historical native HLS media benchmark,
+archive/hls/media-profile/dates-shuffled-update-4096.m3u8,dates-shuffled-update-4096.m3u8,397527,6cfa4eb3f2ebff3eea0cafd26635bea992347e944aa3cb9b92697eee7bf52ab3,generate,historical native HLS media benchmark,

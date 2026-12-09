@@ -1623,12 +1623,15 @@ static mpd_hls_compact_workspace media_test_workspace(const mpd_hls_media_storag
             .capacity = count.parts, .url_capacity = storage->part_urls,
             .run_capacity = storage->part_runs
         },
+        .history = array_malloc((size_t)storage->history_spans, sizeof(mpd_hls_compact_span)),
+        .history_capacity = storage->history_spans,
         .storage = storage
     };
 }
 
 static void free_media_workspace(mpd_hls_compact_workspace workspace)
 {
+    release_corpus_heap(workspace.history);
     release_corpus_heap(workspace.media.maps);
     release_corpus_heap(workspace.media.keys);
     release_corpus_heap(workspace.media.declarations);
@@ -1637,6 +1640,71 @@ static void free_media_workspace(mpd_hls_compact_workspace workspace)
     release_corpus_heap(workspace.segments.runs);
     release_corpus_heap(workspace.parts.urls);
     release_corpus_heap(workspace.parts.runs);
+}
+
+typedef struct {
+    mpd_hls_compact_workspace seed, update;
+    mpd_hls_compact_snapshot previous;
+    mpd_hls_packed_media_storage updated_storage;
+    mpd_hls_variable variables[4];
+    mpd_hls_variable_workspace expansion;
+    uint8_t expanded_line[512];
+} hls_delta_case;
+
+static mpd_hls_compact_workspace delta_media_workspace(const mpd_hls_media_storage *storage,
+    const mpd_hls_compact_workspace *expansion)
+{
+    mpd_hls_compact_workspace workspace = media_test_workspace(storage);
+    workspace.expansion = expansion->expansion;
+    workspace.line = expansion->line;
+    workspace.line_capacity = expansion->line_capacity;
+    return workspace;
+}
+
+static int32_t prepare_hls_delta(const char *previous_path, const uint8_t *input, int32_t length,
+    hls_delta_case *work)
+{
+    work->expansion = (mpd_hls_variable_workspace){
+        .variables = work->variables, .variable_capacity = sizeof work->variables / sizeof *work->variables
+    };
+    const mpd_hls_compact_workspace expansion = {
+        .expansion = &work->expansion, .line = work->expanded_line, .line_capacity = sizeof work->expanded_line
+    };
+    corpus_heap.phase = "hls-delta-seed";
+    int32_t previous_length;
+    const uint8_t *previous = read_file(previous_path, &previous_length);
+    mpd_hls_packed_media_storage seed_storage;
+    int32_t status = api.hls_measure_packed(previous, previous_length, hls_base, hls_base_length,
+        NULL, &expansion, &seed_storage);
+    if (status == 0) {
+        work->seed = delta_media_workspace(&seed_storage.media, &expansion);
+        status = api.hls_packed_media(previous, previous_length, hls_base, hls_base_length,
+            NULL, &work->seed, &seed_storage, &work->previous);
+        work->seed.storage = NULL;
+    }
+    release_corpus_heap((void *)previous);
+    if (status != 0)
+        return status;
+
+    corpus_heap.phase = "hls-delta-update";
+    status = api.hls_measure_packed(input, length, hls_base, hls_base_length,
+        &work->previous, &expansion, &work->updated_storage);
+    if (status == 0)
+        work->update = delta_media_workspace(&work->updated_storage.media, &expansion);
+    return status;
+}
+
+static int32_t read_hls_delta(const uint8_t *input, int32_t length, const hls_delta_case *work,
+    mpd_hls_compact_snapshot *view)
+{
+    return api.hls_packed_media(input, length, hls_base, hls_base_length, &work->previous,
+        &work->update, &work->updated_storage, view);
+}
+
+static void free_hls_delta(const hls_delta_case *work)
+{
+    free_media_workspace(work->update);
+    free_media_workspace(work->seed);
 }
 
 static bool check_native_media(const char *path, const uint8_t *bytes, int32_t length,
@@ -1712,6 +1780,32 @@ static bool run_native_case(const char *path, const uint8_t *bytes, int32_t leng
     bool ok = dash ? check_native_dash(path, bytes, length, &projected, &segments, &url_bytes) :
         check_native_hls(path, bytes, length, &projected, &segments, &url_bytes);
     return report_native_case(path, dash, length, projected, segments, url_bytes, ok);
+}
+
+static bool run_native_hls_delta(const char *path, const uint8_t *bytes, int32_t length, const char *previous_path)
+{
+    hls_delta_case work = {0};
+    mpd_hls_compact_snapshot view;
+    int32_t status = prepare_hls_delta(previous_path, bytes, length, &work);
+    if (status == 0)
+        status = read_hls_delta(bytes, length, &work, &view);
+
+    int32_t projected = 0;
+    uint64_t url_bytes = 0;
+    bool ok = status == 0 && view.history_segments > 0 && view.history_segments == view.media.skipped_segments;
+    if (ok) {
+        corpus_heap.phase = "hls-url-comparison";
+        hls_test_url_buffers buffers = {0};
+        const mpd_hls_media_storage *storage = &work.updated_storage.media;
+        projected = view.media.segment_count + view.media.map_count;
+        url_bytes = (uint64_t)(view.media.bytes_used - storage->segment_durations.bytes - storage->part_durations.bytes);
+        ok = check_compact_snapshot(&view, &view, &buffers);
+        free_hls_test_urls(&buffers);
+    }
+    if (!ok)
+        fprintf(stderr, "%s delta media verification failed (%d).\n", path, status);
+    free_hls_delta(&work);
+    return report_native_case(path, false, length, projected, (uint64_t)projected, url_bytes, ok);
 }
 
 static bool run_native_dash_file(const char *path, const char *name)
@@ -1898,8 +1992,16 @@ int test_main(int argc, test_path_char **argv)
         if (!separator || separator == path || separator[1] == '\0')
             fail("Expected fixture name and path separated by a tab.");
         *separator++ = '\0';
+        char *previous_path = strchr(separator, '\t');
+        if (previous_path) {
+            *previous_path++ = '\0';
+            if (!*separator || !*previous_path || strchr(previous_path, '\t'))
+                fail("Expected one previous path after the fixture path.");
+        }
         const size_t name_length = strlen(path);
         const bool dash = name_length > 4 && strcmp(path + name_length - 4, ".mpd") == 0;
+        if (dash && previous_path)
+            fail("A previous playlist path is only supported for HLS.");
         begin_fixture_memory();
         content_fingerprint = content_seed;
         if (dash && api.dash_source_snapshot && !speed_csv) {
@@ -1908,8 +2010,12 @@ int test_main(int argc, test_path_char **argv)
             int32_t bytes = 0;
             const uint8_t *value = read_file(separator, &bytes);
             if (speed_csv) {
-                const corpus_speed_fixture fixture = {.name = path, .input = value, .length = bytes, .dash = dash};
+                const corpus_speed_fixture fixture = {
+                    .name = path, .input = value, .length = bytes, .dash = dash, .previous_path = previous_path
+                };
                 measure_fixture_speed(speed_csv, &fixture);
+            } else if (previous_path) {
+                equal = run_native_hls_delta(path, value, bytes, previous_path) && equal;
             } else {
                 equal = run_native_case(path, value, bytes, dash) && equal;
             }

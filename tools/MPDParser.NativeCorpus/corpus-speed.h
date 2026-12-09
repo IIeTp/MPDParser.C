@@ -6,6 +6,7 @@ typedef struct {
     const uint8_t *input;
     int32_t length;
     bool dash;
+    const char *previous_path;
 } corpus_speed_fixture;
 
 typedef int32_t (*corpus_speed_parse)(const corpus_speed_fixture *fixture, const void *workspace);
@@ -171,10 +172,27 @@ static void measure_media_speed(FILE *csv, const corpus_speed_fixture *fixture)
     free_media_workspace(workspace);
 }
 
+static int32_t speed_hls_delta(const corpus_speed_fixture *fixture, const void *workspace)
+{
+    mpd_hls_compact_snapshot snapshot;
+    return read_hls_delta(fixture->input, fixture->length, workspace, &snapshot);
+}
+
+static void measure_delta_speed(FILE *csv, const corpus_speed_fixture *fixture)
+{
+    hls_delta_case work = {0};
+    const int32_t status = prepare_hls_delta(fixture->previous_path, fixture->input, fixture->length, &work);
+    require_speed_status(fixture, "hls_packed_delta sizing", status);
+    measure_speed(csv, fixture, "hls_packed_delta", speed_hls_delta, &work);
+    free_hls_delta(&work);
+}
+
 static void measure_fixture_speed(FILE *csv, const corpus_speed_fixture *fixture)
 {
     if (fixture->dash) {
         measure_dash_speed(csv, fixture);
+    } else if (fixture->previous_path) {
+        measure_delta_speed(csv, fixture);
     } else {
         const int32_t kind = api.hls_classify(fixture->input, fixture->length,
             MPD_HLS_CLASSIFY_HEADER | MPD_HLS_CLASSIFY_MASTER);
