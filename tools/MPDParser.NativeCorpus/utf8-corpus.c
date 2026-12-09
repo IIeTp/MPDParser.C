@@ -1252,16 +1252,24 @@ static bool check_native_dash_file(const char *path, FILE *file, int32_t length,
         mpd_dash_stream_snapshot snapshot = {0};
         status = api.dash_source_snapshot(&source, INT32_MAX, &storage, &parse, grow_dash_input, NULL, &snapshot);
         if (status == 0) {
+            const mpd_dash_document *document = &snapshot.snapshot.document;
+            const bool no_replay = snapshot.source.read_at && snapshot.run_count == 0;
+            const bool valid_source = document->source == storage.stream.xml ||
+                (!no_replay && document->source == storage.stream.input);
+            if (no_replay && valid_source) {
+                release_corpus_heap(storage.stream.input);
+                storage.stream.input = NULL;
+                storage.stream.input_capacity = 0;
+            }
             const bool compare_stream = strstr(path, "/timeline-32768.mpd") != NULL;
             if (!compare_stream) {
                 release_corpus_heap(parse.scope);
                 parse.scope = NULL;
                 parse.scope_capacity = 0;
             }
-            const mpd_dash_document *document = &snapshot.snapshot.document;
             const dash_source_plan ready = {.snapshot = &snapshot, .workspace = &storage};
             *projected = document->track_count;
-            ok = (document->source == storage.stream.input || document->source == storage.stream.xml) &&
+            ok = valid_source &&
                 document->root >= 0 && document->root < document->token_count &&
                 document->token_count <= capacity && document->track_count <= capacity &&
                 check_dash_ready(path, &snapshot.snapshot, &ready, segments, urls);

@@ -3521,12 +3521,13 @@ int32_t mpd_dash_plan_affine_list_snapshot_track_utf8(const mpd_dash_snapshot *s
 }
 
 static bool valid_stream_list_input(const mpd_dash_stream_snapshot *snapshot, const uint8_t *input,
-    int32_t input_capacity)
+    int32_t input_capacity, bool optional_without_runs)
 {
     return snapshot && snapshot->source.read_at && snapshot->source.length > 0 &&
         snapshot->run_count >= 0 && (snapshot->run_count == 0 || snapshot->runs) &&
         (snapshot->snapshot.live.reserved & dash_stream_snapshot_tag) &&
-        input && input_capacity >= MPD_DASH_STREAM_MIN_INPUT;
+        ((input && input_capacity >= MPD_DASH_STREAM_MIN_INPUT) ||
+            (optional_without_runs && snapshot->run_count == 0 && !input && input_capacity == 0));
 }
 
 int32_t mpd_dash_plan_source_track_utf8(const mpd_dash_stream_snapshot *snapshot, int32_t ordinal,
@@ -3537,7 +3538,7 @@ int32_t mpd_dash_plan_source_track_utf8(const mpd_dash_stream_snapshot *snapshot
         return MPD_DASH_INVALID;
     if (!(snapshot->snapshot.live.reserved & dash_stream_snapshot_tag))
         return mpd_dash_plan_snapshot_track_with_list_utf8(&snapshot->snapshot, ordinal, options, workspace, list, result);
-    if (!valid_stream_list_input(snapshot, input, input_capacity))
+    if (!valid_stream_list_input(snapshot, input, input_capacity, true))
         return MPD_DASH_INVALID;
     const stream_list_input stream = {snapshot, input, input_capacity};
     return plan_snapshot_impl(&snapshot->snapshot, ordinal, options, workspace, list, NULL, NULL, NULL, NULL,
@@ -3548,7 +3549,7 @@ int32_t mpd_dash_plan_stream_affine_list_track_utf8(const mpd_dash_stream_snapsh
     const mpd_dash_plan_options *options, const mpd_dash_plan_workspace *workspace,
     uint8_t *input, int32_t input_capacity, mpd_dash_affine_list_plan *result)
 {
-    if (!valid_stream_list_input(snapshot, input, input_capacity))
+    if (!valid_stream_list_input(snapshot, input, input_capacity, false))
         return MPD_DASH_INVALID;
     const stream_list_input stream = {snapshot, input, input_capacity};
     return plan_affine_list_snapshot_track(&snapshot->snapshot, ordinal, options, workspace, &stream, result);
@@ -3826,7 +3827,7 @@ int32_t mpd_dash_plan_stream_compact_list_track_utf8(const mpd_dash_stream_snaps
     const mpd_dash_compact_list_workspace *rows, uint32_t *hash, int32_t hash_capacity, bool share_suffix,
     uint8_t *input, int32_t input_capacity, mpd_dash_compact_list_plan *result)
 {
-    if (!valid_stream_list_input(snapshot, input, input_capacity))
+    if (!valid_stream_list_input(snapshot, input, input_capacity, false))
         return MPD_DASH_INVALID;
     const stream_list_input stream = {snapshot, input, input_capacity};
     return plan_compact_list_snapshot_track(&snapshot->snapshot, ordinal, options, workspace, rows, hash,
@@ -3847,7 +3848,7 @@ int32_t mpd_dash_plan_stream_compact_ranges_track_utf8(const mpd_dash_stream_sna
     const mpd_dash_compact_list_workspace *rows, uint32_t *hash, int32_t hash_capacity, int32_t range_stride,
     bool share_suffix, uint8_t *input, int32_t input_capacity, mpd_dash_compact_list_plan *result)
 {
-    if (!valid_stream_list_input(snapshot, input, input_capacity))
+    if (!valid_stream_list_input(snapshot, input, input_capacity, false))
         return MPD_DASH_INVALID;
     const stream_list_input stream = {snapshot, input, input_capacity};
     return plan_compact_list_snapshot_track(&snapshot->snapshot, ordinal, options, workspace, rows, hash,

@@ -154,6 +154,10 @@ static int compare_expanded_source_plans(const mpd_dash_stream_snapshot *snapsho
     buffered.segments = reference_segments;
     buffered.segment_capacity = segment_count;
     mpd_dash_track_plan left, right;
+    if (snapshot->run_count > 0) {
+        CHECK(mpd_dash_plan_source_track_utf8(snapshot, 0, options, &streamed, &list, NULL, 0, &left) ==
+            MPD_DASH_INVALID);
+    }
     CHECK(mpd_dash_plan_source_track_utf8(snapshot, 0, options, &streamed, &list, input, input_capacity, &left) == 0);
     CHECK(mpd_dash_plan_snapshot_track_with_list_utf8(reference, 0, options, &buffered, &list, &right) == 0);
     CHECK(left.kind == right.kind && left.timescale == right.timescale &&

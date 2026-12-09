@@ -121,6 +121,8 @@ int32_t mpd_dash_read_source_snapshot_utf8(const mpd_dash_source *source, int32_
 
 // Produce an ordinary expanded track plan from either result of the source
 // reader. Pass the current input and capacity for replay of streamed rows.
+// For a projected result with snapshot->run_count zero, the replay input can
+// be released and passed as NULL with zero capacity. Keep XML and parse arrays alive.
 // Other compact or recipe planners can use the embedded snapshot for tracks
 // without streamed rows, or the streamed list planners for list replay.
 int32_t mpd_dash_plan_source_track_utf8(const mpd_dash_stream_snapshot *snapshot, int32_t ordinal,
