@@ -1304,16 +1304,19 @@ static bool can_borrow_list_url(const plan *p)
         !buffers_overlap(work->scratch, (size_t)work->scratch_capacity, work->urls, (size_t)work->url_capacity);
 }
 
-static int32_t pack_canonical_query(plan *p, slice media, slice range_token, int32_t literal,
+[[gnu::noinline]] static int32_t save_canonical_list_query(plan *p, slice media, slice range_token, int32_t literal,
     int32_t media_run, int32_t *anchor_media_run, mpd_dash_location *location)
 {
-    if (!canonical_query_head(media) || !can_borrow_list_url(p))
+    // The projected run certifies the path bytes shared with its first
+    // canonical write. That write also checked the same workspace spans.
+    const bool shared_head = media_run > 0 && media_run == *anchor_media_run;
+    if (!shared_head && (!canonical_query_head(media) || !can_borrow_list_url(p)))
         return 0;
-    mpd_dash_packed_list_plan *packed = p->packed_list->result;
-    const int32_t anchor_length = packed->prefix.length;
+    mpd_dash_packed_list_plan *packed = p->packed_list ? p->packed_list->result : NULL;
+    const int32_t anchor_length = packed ? packed->prefix.length : 0;
     const uint8_t *anchor = anchor_length ? p->work->urls + packed->prefix.offset : NULL;
     int32_t checked_head = 0;
-    if (p->packed_list->anchors && anchor_length) {
+    if (anchor_length && p->packed_list->anchors && !shared_head) {
         // The literal head is at least MPD_DASH_STREAM_INITIAL_INPUT bytes.
         if (anchor_length < dash_list_anchor_key_bytes || !dash_list_anchor_key_equal(anchor, media.text))
             return 0;
@@ -1339,6 +1342,15 @@ static int32_t pack_canonical_query(plan *p, slice media, slice range_token, int
     int32_t status = decode_list_range(p, range_token, &range);
     if (status < 0)
         return status;
+    if (!packed) {
+        status = save_query_spans(p, head, tail, 0, length, location);
+        if (status < 0)
+            return status;
+        read_range(range, location);
+        *anchor_media_run = media_run;
+        return 1;
+    }
+
     int32_t shared, suffix = 0;
     if (!anchor_length) {
         status = save_query_spans(p, head, tail, 0, length, &packed->prefix);
@@ -1351,7 +1363,7 @@ static int32_t pack_canonical_query(plan *p, slice media, slice range_token, int
         const int32_t maximum = anchor_length < length ? anchor_length : length;
         const int32_t head_prefix = maximum < head.length ? maximum : head.length;
         shared = checked_head;
-        if (media_run > 0 && media_run == *anchor_media_run)
+        if (shared_head)
             shared = head_prefix < dash_replay_common_prefix_bytes ? head_prefix : dash_replay_common_prefix_bytes;
 #if defined(__SSE2__)
         while (head_prefix - shared >= dash_list_anchor_key_bytes &&
@@ -1387,7 +1399,7 @@ static int32_t packed_list_location(plan *p, const mpd_url_base *base, slice med
     mpd_dash_location *location)
 {
     if (literal >= MPD_DASH_STREAM_INITIAL_INPUT && literal < media.length && !pack) {
-        const int32_t status = pack_canonical_query(p, media, range_token, literal, media_run, anchor_media_run, location);
+        const int32_t status = save_canonical_list_query(p, media, range_token, literal, media_run, anchor_media_run, location);
         if (status != 0)
             return status < 0 ? status : 0;
     }
@@ -1880,7 +1892,13 @@ static int32_t list_plan(plan *p, const mpd_dash_addressing *address)
             status = packed_list_location(p, &base, raw, range_token, cursor.literal, media_run, &anchor_media_run,
                 pack, &resource);
         } else {
-            status = location_from_values(p, raw, range_token, true, &base, &resource);
+            status = 0;
+            // Distinct replay rows do not need space for the prior raw URL.
+            if (distinct_media && cursor.literal >= MPD_DASH_STREAM_INITIAL_INPUT && cursor.literal < raw.length)
+                status = save_canonical_list_query(p, raw, range_token, cursor.literal, media_run, &anchor_media_run,
+                    &resource);
+            if (status == 0)
+                status = location_from_values(p, raw, range_token, true, &base, &resource);
         }
         if (status < 0)
             return status;

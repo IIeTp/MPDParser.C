@@ -252,6 +252,30 @@ static int check_canonical_query_scratch(void)
         canonical_block, sizeof canonical_block, &plan) == 0);
     CHECK(plan.packed.track.url_bytes == work.url_capacity && plan.packed.track.segment_count == 1);
 
+    mpd_dash_plan_segment expanded_rows[2];
+    mpd_dash_plan_workspace expanded = work;
+    expanded.segments = expanded_rows;
+    expanded.segment_capacity = 2;
+    expanded.urls = reference_plan.urls;
+    const mpd_dash_list_plan_workspace list = {.hash = hash, .hash_capacity = 4};
+    mpd_dash_track_plan direct;
+    --expanded.scratch_capacity;
+    CHECK(mpd_dash_plan_source_track_utf8(&snapshot, 0, &options, &expanded, &list, canonical_block,
+        sizeof canonical_block, &direct) == MPD_DASH_CAPACITY);
+    ++expanded.scratch_capacity;
+    --expanded.url_capacity;
+    CHECK(mpd_dash_plan_source_track_utf8(&snapshot, 0, &options, &expanded, &list, canonical_block,
+        sizeof canonical_block, &direct) == MPD_DASH_CAPACITY);
+    ++expanded.url_capacity;
+    CHECK(mpd_dash_plan_source_track_utf8(&snapshot, 0, &options, &expanded, &list, canonical_block,
+        sizeof canonical_block, &direct) == 0);
+    CHECK(direct.url_bytes == expanded.url_capacity && direct.segment_count == 1);
+    CHECK(expanded_rows[0].number == 1 && expanded_rows[0].resource.first_byte == 10 &&
+        expanded_rows[0].resource.last_byte == 20 && expanded_rows[0].resource.flags == MPD_DASH_LOCATION_RANGE &&
+        expanded_rows[0].resource.length == url_bytes &&
+        memcmp(expanded.urls + expanded_rows[0].resource.offset, query, sizeof query - 1) == 0 &&
+        memcmp(expanded.urls + expanded_rows[0].resource.offset + head_bytes, tail, sizeof tail - 1) == 0);
+
     memset(document, 0x5c, sizeof document);
     memset(canonical_block, 0x5c, sizeof canonical_block);
     mpd_dash_plan_segment segment;
