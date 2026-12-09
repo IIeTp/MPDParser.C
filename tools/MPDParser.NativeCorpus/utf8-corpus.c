@@ -26,6 +26,7 @@
 #endif
 #include "mpdparser.h"
 #include "mpd_hls.h"
+#include "dash-template-internal.h"
 #include "dash-live-cases.h"
 #include "hls-live-regression.h"
 #include "hls-define-regression.h"
@@ -660,6 +661,18 @@ static bool size_expanded_from_recipe(const mpd_dash_recipe_plan *plan, mpd_dash
     return true;
 }
 
+static int32_t dash_test_scratch_span(int32_t attribute, int32_t base_text, int32_t effective_url, int32_t previous)
+{
+    enum { scope_count = 4, extra_url_bytes = 8, minimum_span = 512, shortest_fixed_part = sizeof "$Bandwidth$" - 1 };
+    const int64_t resolved = (int64_t)effective_url + attribute + (int64_t)scope_count * base_text +
+        (scope_count + 1) * extra_url_bytes;
+    // Binding a template can materialize repeated representation IDs and padded bandwidths.
+    const int32_t numeric_bytes = DASH_TEMPLATE_MAX_WIDTH + 1;
+    const int32_t substitution = attribute > numeric_bytes ? attribute : numeric_bytes;
+    const int64_t bound = resolved + (resolved / shortest_fixed_part) * substitution;
+    return bound >= previous ? previous : bound < minimum_span ? minimum_span : (int32_t)bound;
+}
+
 static bool check_dash_ready(const char *path, const mpd_dash_snapshot *snapshot, const dash_source_plan *source,
     uint64_t *segments_out, uint64_t *urls_out)
 {
@@ -681,26 +694,46 @@ static bool check_dash_ready(const char *path, const mpd_dash_snapshot *snapshot
         return true;
 
     const int32_t tokens = document->token_count;
-    int32_t run_capacity = 0, references = 0;
+    const bool resident = !source || source->workspace->buffered;
+    bool bounded_scratch = resident && (!source || source->snapshot->run_count == 0);
+    int32_t run_capacity = 0, references = 0, longest_attribute = 0, longest_base_text = 0;
     for (int32_t i = 0; i < tokens; ++i) {
         const mpd_xml_token *token = snapshot->tokens + i;
-        if (token->kind != MPD_XML_OPEN)
+        if (token->kind != MPD_XML_OPEN) {
+            if (resident && token->kind == MPD_XML_ATTRIBUTE && token->length > longest_attribute)
+                longest_attribute = token->length;
             continue;
+        }
         const uint32_t flags = (uint32_t)token->flags;
+        const int32_t kind = snapshot->names[i].kind;
         int32_t *capacity;
         uint32_t rows = 1;
-        if (snapshot->names[i].kind == MPD_DASH_TIMELINEENTRY) {
+        if (kind == MPD_DASH_TIMELINEENTRY) {
             if (flags & MPD_XML_DASH_TIMELINE_RUN)
                 rows = flags >> MPD_XML_DASH_TIMELINE_RUN_SHIFT;
             else if (flags & MPD_XML_DASH_TIMELINE_REPEAT)
                 rows = flags >> MPD_XML_DASH_TIMELINE_REPEAT_SHIFT;
             capacity = &run_capacity;
-        } else if (snapshot->names[i].kind == MPD_DASH_SEGMENTURL) {
-            if (flags & MPD_XML_DASH_LIST_RUN)
+        } else if (kind == MPD_DASH_SEGMENTURL) {
+            if (flags & MPD_XML_DASH_LIST_RUN) {
                 rows = flags >> MPD_XML_DASH_LIST_RUN_SHIFT;
+                bounded_scratch = false;
+            }
             capacity = &references;
-        } else
+        } else {
+            if (kind == MPD_DASH_BASEURL && bounded_scratch && !(flags & MPD_XML_EMPTY)) {
+                const int32_t after = snapshot->names[i].after_token;
+                if (after > i + 1 && after <= tokens && snapshot->tokens[after - 1].kind == MPD_XML_CLOSE &&
+                    token->offset >= 0 && snapshot->tokens[after - 1].offset >= token->offset) {
+                    const int32_t text = snapshot->tokens[after - 1].offset - token->offset;
+                    if (text > longest_base_text)
+                        longest_base_text = text;
+                } else {
+                    bounded_scratch = false;
+                }
+            }
             continue;
+        }
 
         if (rows == 0 || rows > (uint32_t)(INT32_MAX - *capacity))
             return false;
@@ -709,7 +742,8 @@ static bool check_dash_ready(const char *path, const mpd_dash_snapshot *snapshot
     // Duration-only templates need at most one run. List scratch is only needed for media rows.
     if (run_capacity == 0)
         run_capacity = 1;
-    int32_t max_attribute = 0, hash = references ? 2 : 0;
+    int32_t max_attribute = resident && snapshot->input_length > 32768 ? longest_attribute : 0;
+    int32_t hash = references ? 2 : 0;
     if (source) {
         for (int32_t i = 0; i < source->snapshot->run_count; ++i) {
             const mpd_dash_stream_list_run *run = source->snapshot->runs + i;
@@ -719,19 +753,14 @@ static bool check_dash_ready(const char *path, const mpd_dash_snapshot *snapshot
                 max_attribute = bytes;
         }
     }
-    if (snapshot->input_length > 32768 && (!source || source->workspace->buffered)) {
-        for (int32_t i = 0; i < tokens; ++i) {
-            const mpd_xml_token *token = snapshot->tokens + i;
-            if (token->kind == MPD_XML_ATTRIBUTE && token->length > max_attribute)
-                max_attribute = token->length;
-        }
-    }
     while (hash / 2 < references && hash <= INT32_MAX / 2)
         hash *= 2;
     if (hash / 2 < references || max_attribute > INT32_MAX / 5 - (int32_t)sizeof base)
         return false;
     const int32_t source_span = max_attribute + (int32_t)sizeof base;
-    const int32_t scratch_span = source_span > 32768 ? source_span : 32768;
+    const int32_t previous_span = source_span > 32768 ? source_span : 32768;
+    const int32_t scratch_span = bounded_scratch ? dash_test_scratch_span(longest_attribute, longest_base_text,
+        defaults.effective_url_length, previous_span) : previous_span;
 
     mpd_dash_plan_workspace work = {
         .segment_capacity = 256, .url_capacity = source_span > 16384 ? source_span : 16384,
@@ -1005,9 +1034,15 @@ static bool check_native_dash(const char *path, const uint8_t *bytes, int32_t le
             doc.root >= doc.token_count || doc.token_count > work.token_capacity || doc.track_count > work.track_capacity)) {
             status = MPD_DASH_INVALID;
         }
+        const bool compare_stream = strstr(path, "/timeline-32768.mpd") != NULL;
+        if (status == 0 && !compare_stream) {
+            release_corpus_heap(work.scope);
+            work.scope = NULL;
+            work.scope_capacity = 0;
+        }
         if (status == 0 && !check_dash_ready(path, &snapshot, NULL, segments, urls))
             status = MPD_DASH_INVALID;
-        if (status == 0 && strstr(path, "/timeline-32768.mpd") &&
+        if (status == 0 && compare_stream &&
             !check_stream_timeline(path, bytes, length, &work, doc.track_count, *segments, *urls))
             status = MPD_DASH_INVALID;
     }
@@ -1046,6 +1081,12 @@ static bool check_native_dash_file(const char *path, FILE *file, int32_t length,
         mpd_dash_stream_snapshot snapshot = {0};
         status = api.dash_source_snapshot(&source, INT32_MAX, &storage, &parse, grow_dash_input, NULL, &snapshot);
         if (status == 0) {
+            const bool compare_stream = strstr(path, "/timeline-32768.mpd") != NULL;
+            if (!compare_stream) {
+                release_corpus_heap(parse.scope);
+                parse.scope = NULL;
+                parse.scope_capacity = 0;
+            }
             const mpd_dash_document *document = &snapshot.snapshot.document;
             const dash_source_plan ready = {.snapshot = &snapshot, .workspace = &storage};
             *projected = document->track_count;
@@ -1053,7 +1094,7 @@ static bool check_native_dash_file(const char *path, FILE *file, int32_t length,
                 document->root >= 0 && document->root < document->token_count &&
                 document->token_count <= capacity && document->track_count <= capacity &&
                 check_dash_ready(path, &snapshot.snapshot, &ready, segments, urls);
-            if (ok && strstr(path, "/timeline-32768.mpd")) {
+            if (ok && compare_stream) {
                 corpus_heap.phase = "dash-stream-comparison";
                 uint8_t *original = array_malloc((size_t)length, 1);
                 ok = read_dash_at(&input, 0, original, length) == length &&
