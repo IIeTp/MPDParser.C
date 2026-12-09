@@ -123,3 +123,4 @@ EXPORTS
     mpd_dash_dictionary_list_segment @157
     mpd_dash_visit_dictionary_list_segments_utf8 @158
     mpd_dash_visit_stream_list_track_utf8 @159
+    mpd_hls_visit_prepared_media_source_utf8 @160

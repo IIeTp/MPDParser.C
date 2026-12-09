@@ -1,0 +1,171 @@
+#include "mpdparser.h"
+
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+
+enum { row_capacity = 12, url_capacity = 128, part_capacity = 3 };
+
+typedef struct {
+    const uint8_t *text;
+    int32_t length;
+} fixture_source;
+
+typedef struct {
+    const mpd_hls_compact_snapshot *reference;
+    int32_t segments, parts;
+} visit_state;
+
+static int32_t read_at(void *context, int32_t offset, uint8_t *output, int32_t capacity)
+{
+    const fixture_source *source = context;
+    if (offset >= source->length)
+        return 0;
+    const int32_t left = source->length - offset;
+    const int32_t limit = capacity < 17 ? capacity : 17;
+    const int32_t count = left < limit ? left : limit;
+    memcpy(output, source->text + offset, (size_t)count);
+    return count;
+}
+
+static void check_row(void *context, bool part, int32_t ordinal, const mpd_hls_live_segment *row)
+{
+    visit_state *state = context;
+    int32_t *count = part ? &state->parts : &state->segments;
+    assert(ordinal == *count);
+    ++*count;
+    uint8_t url[url_capacity];
+    mpd_hls_live_segment expected;
+    const int32_t length = mpd_hls_write_compact_media_row_utf8(state->reference, part, ordinal, &expected, url, sizeof url);
+    assert(length > 0 && length == row->url.length && memcmp(url, row->url.bytes, (size_t)length) == 0);
+    assert(expected.duration == row->duration && expected.sequence == row->sequence &&
+        expected.program_date_time == row->program_date_time &&
+        expected.range.start == row->range.start && expected.range.end == row->range.end &&
+        expected.discontinuity == row->discontinuity && expected.part_index == row->part_index &&
+        expected.map == row->map && expected.key == row->key && expected.flags == row->flags);
+}
+
+static void compare_url(mpd_hls_live_text prefix, mpd_hls_live_text expected, mpd_hls_live_text actual)
+{
+    uint8_t bytes[url_capacity];
+    const int32_t length = mpd_hls_write_prefixed_url_utf8(prefix, expected, bytes, sizeof bytes);
+    assert(length > 0 && length == actual.length && memcmp(bytes, actual.bytes, (size_t)length) == 0);
+}
+
+static void check_repeated_row(void *context, bool part, int32_t ordinal, const mpd_hls_live_segment *row)
+{
+    int32_t *seen = context;
+    assert(!part && ordinal == *seen && row->map == 0 && row->key == 0);
+    ++*seen;
+}
+
+static void check_repeated_metadata(void)
+{
+    enum { repeated_rows = 256 };
+    static const char header[] = "#EXTM3U\n#EXT-X-TARGETDURATION:4\n";
+    static const char group[] =
+        "#EXT-X-KEY:METHOD=AES-128,URI=\"current.key\",IV=0x1\n"
+        "#EXT-X-MAP:URI=\"init.mp4\"\n"
+        "#EXTINF:4,\nclip.mp4\n";
+    static const uint8_t base[] = "https://example.test/a/media.m3u8";
+    uint8_t text[sizeof header - 1 + repeated_rows * (sizeof group - 1)];
+    memcpy(text, header, sizeof header - 1);
+    for (size_t i = 0; i < repeated_rows; ++i)
+        memcpy(text + sizeof header - 1 + i * (sizeof group - 1), group, sizeof group - 1);
+
+    fixture_source fixture = {text, sizeof text};
+    uint8_t window[128], retained[256], pending[64], metadata[256], segment_urls[2][url_capacity];
+    const mpd_hls_seekable_source input = {.read_at = read_at, .context = &fixture, .length = sizeof text,
+        .window = window, .retained = retained, .pending = pending, .window_capacity = sizeof window,
+        .retained_capacity = sizeof retained, .pending_capacity = sizeof pending};
+    mpd_hls_prepared_media_source prepared;
+    assert(mpd_hls_prepare_media_source_utf8(&input, base, sizeof base - 1, &prepared) == 0);
+    mpd_hls_live_map map;
+    mpd_hls_live_key key;
+    const mpd_hls_live_workspace work = {.maps = &map, .map_capacity = 1, .keys = &key, .key_capacity = 1,
+        .bytes = metadata, .byte_capacity = sizeof metadata};
+    const mpd_hls_stream_row_workspace rows = {.segment_urls = {segment_urls[0], segment_urls[1]},
+        .url_capacity = url_capacity};
+    int32_t seen = 0;
+    mpd_hls_live_snapshot result;
+    assert(mpd_hls_visit_prepared_media_source_utf8(&prepared, &work, &rows, check_repeated_row, &seen, &result) == 0);
+    assert(seen == repeated_rows && result.segment_count == repeated_rows &&
+        result.map_count == 1 && result.key_count == 1 && result.bytes_used < 128);
+}
+
+int main(void)
+{
+    static const uint8_t playlist[] =
+        "#EXTM3U\n#EXT-X-VERSION:9\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:7\n"
+        "#EXT-X-KEY:METHOD=AES-128,URI=\"keys/current\",IV=0x1\n"
+        "#EXT-X-MAP:URI=\"init.mp4\",BYTERANGE=\"8@0\"\n"
+        "#EXT-X-PART:DURATION=0.25,URI=\"clip.mp4\",BYTERANGE=\"8@0\",INDEPENDENT=YES\n"
+        "#EXT-X-PART:DURATION=0.25,URI=\"clip.mp4\",BYTERANGE=\"8\"\n"
+        "#EXT-X-MAP:URI=\"init-next.mp4\",BYTERANGE=\"8@8\"\n"
+        "#EXT-X-PART:DURATION=0.25,URI=\"clip.mp4\",BYTERANGE=\"8@16\"\n"
+        "#EXT-X-PROGRAM-DATE-TIME:2023-02-01T10:20:30Z\n"
+        "#EXTINF:4,\n#EXT-X-BYTERANGE:32@0\nclip.mp4\n"
+        "#EXTINF:4,\n#EXT-X-BYTERANGE:32\nclip.mp4\n"
+        "#EXT-X-PART:DURATION=0.25,URI=\"pre-discontinuity.mp4\"\n"
+        "#EXT-X-DISCONTINUITY\n"
+        "#EXT-X-PART:DURATION=0.25,URI=\"part-tail.mp4\"\n"
+        "#EXT-X-RENDITION-REPORT:URI=\"other.m3u8\"\n";
+    static const uint8_t base[] = "https://example.test/a/media.m3u8";
+    fixture_source fixture = {playlist, sizeof playlist - 1};
+    uint8_t window[128], retained[1024], pending[256];
+    const mpd_hls_seekable_source input = {.read_at = read_at, .context = &fixture, .length = fixture.length,
+        .window = window, .retained = retained, .pending = pending, .window_capacity = sizeof window,
+        .retained_capacity = sizeof retained, .pending_capacity = sizeof pending};
+    mpd_hls_prepared_media_source prepared;
+    assert(mpd_hls_prepare_media_source_utf8(&input, base, sizeof base - 1, &prepared) == 0);
+
+    uint8_t reference_text[4096], metadata[2048], segment_urls[2][url_capacity], part_urls[part_capacity * url_capacity];
+    mpd_hls_live_map reference_maps[4], maps[4];
+    mpd_hls_live_key reference_keys[4], keys[4];
+    mpd_hls_live_declaration reference_declarations[8], declarations[8];
+    mpd_hls_live_segment parts[part_capacity];
+    mpd_hls_line reference_urls[2][row_capacity];
+    mpd_hls_compact_run reference_runs[2][row_capacity];
+    const mpd_hls_compact_workspace reference_work = {
+        .media = {.maps = reference_maps, .map_capacity = 4, .keys = reference_keys, .key_capacity = 4,
+            .declarations = reference_declarations, .declaration_capacity = 8,
+            .bytes = reference_text, .byte_capacity = sizeof reference_text},
+        .segments = {.urls = reference_urls[0], .runs = reference_runs[0], .capacity = row_capacity,
+            .url_capacity = row_capacity, .run_capacity = row_capacity},
+        .parts = {.urls = reference_urls[1], .runs = reference_runs[1], .capacity = row_capacity,
+            .url_capacity = row_capacity, .run_capacity = row_capacity}
+    };
+    const mpd_hls_live_workspace work = {.maps = maps, .map_capacity = 4, .keys = keys, .key_capacity = 4,
+        .declarations = declarations, .declaration_capacity = 8, .bytes = metadata, .byte_capacity = sizeof metadata};
+    mpd_hls_stream_row_workspace rows = {.segment_urls = {segment_urls[0], segment_urls[1]},
+        .parts = parts, .part_urls = part_urls, .url_capacity = url_capacity, .part_capacity = part_capacity};
+    mpd_hls_compact_snapshot reference;
+    assert(mpd_hls_read_prepared_compact_media_source_utf8(&prepared, &reference_work, &reference) == 0);
+    visit_state state = {.reference = &reference};
+    mpd_hls_live_snapshot result;
+    assert(mpd_hls_visit_prepared_media_source_utf8(&prepared, &work, &rows, check_row, &state, &result) == 0);
+    assert(state.segments == 2 && state.parts == 5 && result.segment_count == 2 && result.part_count == 5);
+    assert(result.duration == reference.media.duration && result.map_count == 2 && result.key_count == 1 &&
+        result.declaration_count == reference.media.declaration_count);
+    for (int32_t i = 0; i < result.map_count; ++i) {
+        compare_url(reference.segments.prefix, reference.media.maps[i].url, result.maps[i].url);
+        assert(result.maps[i].range.start == reference.media.maps[i].range.start &&
+            result.maps[i].range.end == reference.media.maps[i].range.end && result.maps[i].key == reference.media.maps[i].key);
+    }
+    compare_url(reference.segments.prefix, reference.media.keys[0].fields[MPD_HLS_LIVE_KEY_URI],
+        result.keys[0].fields[MPD_HLS_LIVE_KEY_URI]);
+    assert(result.keys[0].has_iv == 1 && memcmp(result.keys[0].iv, reference.media.keys[0].iv, sizeof result.keys[0].iv) == 0);
+    for (int32_t i = 0; i < result.declaration_count; ++i) {
+        if (reference.media.declarations[i].url.length)
+            compare_url(reference.segments.prefix, reference.media.declarations[i].url, result.declarations[i].url);
+        assert(result.declarations[i].last_msn == reference.media.declarations[i].last_msn &&
+            result.declarations[i].last_part == reference.media.declarations[i].last_part);
+    }
+
+    rows.part_capacity = 1;
+    state = (visit_state){.reference = &reference};
+    assert(mpd_hls_visit_prepared_media_source_utf8(&prepared, &work, &rows, check_row, &state, &result) == MPD_HLS_CAPACITY);
+    assert(result.segment_count == 0 && result.part_count == 0);
+    check_repeated_metadata();
+    puts("HLS source visitor preserves segments, finalized parts, ranges, keys, maps, and reports.");
+}

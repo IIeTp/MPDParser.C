@@ -588,6 +588,31 @@ int32_t mpd_hls_read_prepared_compact_media_source_utf8(const mpd_hls_prepared_m
         NULL, &work, NULL, NULL, result);
 }
 
+int32_t mpd_hls_visit_prepared_media_source_utf8(const mpd_hls_prepared_media_source *prepared,
+    const mpd_hls_live_workspace *workspace, const mpd_hls_stream_row_workspace *rows,
+    mpd_hls_stream_row_fn callback, void *context, mpd_hls_live_snapshot *result)
+{
+    if (!result)
+        return MPD_HLS_INVALID;
+    *result = (mpd_hls_live_snapshot){0};
+    if (!prepared || !valid_seekable_source(&prepared->source) || !workspace ||
+        !valid_buffer(prepared->effective_url, prepared->url_length) ||
+        !rows || !rows->segment_urls[0] || !rows->segment_urls[1] || !callback || rows->url_capacity <= 0 ||
+        rows->part_capacity < 0 || (rows->part_capacity && (!rows->parts || !rows->part_urls)))
+        return MPD_HLS_INVALID;
+
+    live_media_visit visit = {.callback = callback, .context = context, .rows = rows};
+    const mpd_hls_compact_workspace work = {
+        .media = *workspace, .segments = {.capacity = INT32_MAX}, .parts = {.capacity = INT32_MAX}};
+    mpd_hls_compact_snapshot view = {0};
+    mpd_hls_live_text prefix = {0};
+    const int32_t status = read_media(NULL, 0, prepared->effective_url, prepared->url_length, &prepared->source,
+        NULL, prepared->private_flags == source_direct_declarations, &work, NULL, &visit, &view, &prefix, NULL, 0, NULL);
+    if (status == 0)
+        *result = view.media;
+    return status;
+}
+
 [[gnu::noinline]] static int32_t finish_seekable_packed_storage(const mpd_hls_seekable_source *source,
     hls_source_expansion *expansion, const uint8_t *effective_url, int32_t url_length, packed_media_measure *packed,
     mpd_hls_packed_media_storage *storage, uint32_t *flags)

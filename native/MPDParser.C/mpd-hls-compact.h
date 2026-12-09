@@ -134,6 +134,28 @@ int32_t mpd_hls_read_prepared_compact_media_source_utf8(const mpd_hls_prepared_m
     const mpd_hls_compact_workspace *workspace,
     mpd_hls_compact_snapshot *result);
 
+typedef void (*mpd_hls_stream_row_fn)(void *context, bool part, int32_t ordinal, const mpd_hls_live_segment *row);
+
+typedef struct {
+    uint8_t *segment_urls[2];
+    mpd_hls_live_segment *parts;
+    uint8_t *part_urls;
+    int32_t part_capacity, url_capacity;
+} mpd_hls_stream_row_workspace;
+
+// Visit finalized media rows from a complete prepared source. Segments and
+// parts have independent zero-based ordinals. Parts are delivered in order
+// once their superseded state is known. Supply two segment URL buffers and
+// space for pending parts and their URL buffers. Each URL buffer has
+// url_capacity bytes. part_urls contains part_capacity consecutive buffers.
+// The workspace holds playlist metadata with complete URLs. Row data lasts
+// one callback.
+// Keep the source, prepared data, and disjoint workspace spans unchanged during
+// callbacks. A read or capacity error can follow rows already delivered.
+int32_t mpd_hls_visit_prepared_media_source_utf8(const mpd_hls_prepared_media_source *prepared,
+    const mpd_hls_live_workspace *workspace, const mpd_hls_stream_row_workspace *rows,
+    mpd_hls_stream_row_fn callback, void *context, mpd_hls_live_snapshot *result);
+
 enum { MPD_HLS_PACKED_URL_HEADER_BYTES = 1376 };
 
 typedef struct {

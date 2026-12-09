@@ -50,6 +50,15 @@ typedef struct {
 } hls_url_reference_cache;
 
 typedef struct {
+    mpd_hls_stream_row_fn callback;
+    void *context;
+    const mpd_hls_stream_row_workspace *rows;
+    int32_t pending;
+    mpd_hls_live_segment previous_segment;
+    const mpd_hls_live_segment *previous_part;
+} live_media_visit;
+
+typedef struct {
     const mpd_hls_live_workspace *work;
     hls_url_reference_cache references;
     mpd_hls_live_text cached_urls[compact_url_cache];
@@ -59,6 +68,7 @@ typedef struct {
     hls_row_writer *row_storage;
     hls_packed_view *row_writers;
     uint8_t *row_url;
+    live_media_visit *visit;
     const mpd_hls_compact_snapshot *compact_previous;
     mpd_hls_compact_snapshot *compact;
     int32_t date_update_count, max_date_index, date_linear_lookups, text_limit, segment_url_mode, part_url_mode;
@@ -276,7 +286,10 @@ static int32_t resolve(live_state *state, mpd_hls_live_text reference, mpd_hls_l
         return MPD_HLS_INVALID;
 
     int32_t status = 1;
-    if (state->adaptive_prefix) {
+    if (state->visit) {
+        status = hls_store_url(&state->base, (mpd_url_span){0}, NULL, state->work->bytes,
+            state->text_limit, &state->output.bytes_used, reference, url);
+    } else if (state->adaptive_prefix) {
         status = store_adaptive_url(state, reference, url);
         if (status == 1) {
             mpd_hls_live_text full;
@@ -307,6 +320,17 @@ static int32_t resolve(live_state *state, mpd_hls_live_text reference, mpd_hls_l
         state->transient_url = *url;
     }
     return 0;
+}
+
+static void discard_repeated_stream_url(live_state *state, int32_t before, mpd_hls_live_text prior)
+{
+    if (!state->visit || state->output.bytes_used == before)
+        return;
+    state->output.bytes_used = before;
+    if (state->transient_line)
+        state->transient_url = prior;
+    else
+        state->cached_urls[(state->references.next - 1) % compact_url_cache] = prior;
 }
 
 static bool read_sequence(mpd_hls_live_text text, int64_t max, int64_t *result)
@@ -1034,6 +1058,11 @@ static mpd_hls_live_text current_prefix(const live_state *state)
 static const mpd_hls_live_segment *media_row(const live_state *state, bool part, int32_t index,
     mpd_hls_live_segment *scratch, mpd_hls_live_text *prefix)
 {
+    if (state->visit) {
+        *prefix = (mpd_hls_live_text){0};
+        const int32_t count = part ? state->output.part_count : state->output.segment_count;
+        return index == count - 1 ? (part ? state->visit->previous_part : &state->visit->previous_segment) : NULL;
+    }
     const mpd_hls_compact_span *span;
     const mpd_hls_compact_rows *rows = hls_compact_find_rows(state->compact, part, &index, &span);
     if (!rows || !hls_compact_at(rows, index, span, scratch))
@@ -1142,13 +1171,44 @@ __attribute__((always_inline))
 static inline int32_t resolve_row(live_state *state, bool part, bool comparison, mpd_hls_live_text reference,
     mpd_hls_live_text *url)
 {
+    if (state->visit) {
+        const live_media_visit *visit = state->visit;
+        const mpd_hls_stream_row_workspace *rows = visit->rows;
+        uint8_t *bytes = part ? rows->part_urls + (size_t)visit->pending * (size_t)rows->url_capacity :
+            rows->segment_urls[state->output.segment_count & 1];
+        const int32_t size = resolve_row_full(&state->base, state->shared, reference, !part, bytes, rows->url_capacity, NULL);
+        if (size <= 0 || size > rows->url_capacity)
+            return size < 0 ? size : size ? MPD_HLS_CAPACITY : MPD_HLS_INVALID;
+        *url = (mpd_hls_live_text){bytes, size};
+        return 0;
+    }
     const int32_t mode = part ? state->part_url_mode : state->segment_url_mode;
     return mode ? resolve_packed_row(state, part, mode, comparison, reference, url) : resolve(state, reference, url);
+}
+
+static void flush_live_parts(const live_state *state)
+{
+    live_media_visit *visit = state->visit;
+    const int32_t first = state->output.part_count - visit->pending;
+    for (int32_t i = 0; i < visit->pending; ++i)
+        visit->callback(visit->context, true, first + i, visit->rows->parts + i);
+    visit->pending = 0;
 }
 
 static int32_t append_compact_row(const live_state *state, bool part, mpd_hls_live_segment *row,
     const hls_decimal *decimal, bool literal)
 {
+    if (state->visit) {
+        live_media_visit *visit = state->visit;
+        if (part) {
+            visit->previous_part = row;
+            ++visit->pending;
+        } else {
+            visit->callback(visit->context, false, state->output.segment_count, row);
+            visit->previous_segment = *row;
+        }
+        return 0;
+    }
     mpd_hls_compact_rows *rows = part ? &state->compact->parts : &state->compact->segments;
     const mpd_hls_compact_rows_buffer *buffer = part ? &state->compact_work->parts : &state->compact_work->segments;
     const int32_t mode = part ? state->part_url_mode : state->segment_url_mode;
@@ -1215,7 +1275,13 @@ static void finish_implicit_range(const live_state *state, mpd_hls_live_segment 
     const mpd_hls_compact_rows *rows = part ? &state->compact->parts : &state->compact->segments;
     mpd_hls_live_segment previous;
     mpd_hls_live_text prefix;
-    if (rows->count != 0) {
+    if (state->visit) {
+        const mpd_hls_live_segment *previous_row = part ? state->visit->previous_part : &state->visit->previous_segment;
+        if (!previous_row)
+            return;
+        previous = *previous_row;
+        prefix = (mpd_hls_live_text){0};
+    } else if (rows->count != 0) {
         // The current read has already appended the immediately preceding row.
         ordinal = rows->count - 1;
         if (!hls_compact_last(rows, &previous))
@@ -1246,6 +1312,7 @@ static void finish_implicit_range(const live_state *state, mpd_hls_live_segment 
     if (uri.start < 0 || is_space_text(slice(value.bytes, uri)))
         return 0;
 
+    const int32_t before = state->output.bytes_used;
     mpd_hls_live_map row = {.key = state->key};
     int32_t status = resolve(state, slice(value.bytes, uri), &row.url);
     if (status < 0)
@@ -1259,8 +1326,10 @@ static void finish_implicit_range(const live_state *state, mpd_hls_live_segment 
     if (state->map >= 0) {
         const mpd_hls_live_map *prior = state->work->maps + state->map;
         if (prior->key == row.key && prior->flags == row.flags && prior->range.start == row.range.start &&
-            prior->range.end == row.range.end && hls_equal_urls(state->url_prefix, prior->url, row.url))
+            prior->range.end == row.range.end && hls_equal_urls(state->url_prefix, prior->url, row.url)) {
+            discard_repeated_stream_url(state, before, prior->url);
             return 0;
+        }
     }
     return store_map(state, &row, &state->map);
 }
@@ -1287,6 +1356,7 @@ static void finish_implicit_range(const live_state *state, mpd_hls_live_segment 
 
     const mpd_hls_live_text uri = row.fields[MPD_HLS_LIVE_KEY_URI];
     const bool resolved_uri = !is_space_text(uri);
+    const int32_t before = state->output.bytes_used;
     if (resolved_uri) {
         int32_t status = resolve(state, uri, row.fields + MPD_HLS_LIVE_KEY_URI);
         if (status < 0)
@@ -1302,8 +1372,10 @@ static void finish_implicit_range(const live_state *state, mpd_hls_live_segment 
             if (!equal)
                 break;
         }
-        if (field == MPD_HLS_LIVE_KEY_FIELD_COUNT)
+        if (field == MPD_HLS_LIVE_KEY_FIELD_COUNT) {
+            discard_repeated_stream_url(state, before, prior->fields[MPD_HLS_LIVE_KEY_URI]);
             return 0;
+        }
     }
     for (int32_t field = 0; field < MPD_HLS_LIVE_KEY_FIELD_COUNT; ++field) {
         if (row.fields[field].length == 0 || (field == MPD_HLS_LIVE_KEY_URI && resolved_uri))
@@ -1347,21 +1419,29 @@ static int32_t append_part(live_state *state, const uint8_t *attrs, const hls_sn
     if (count == INT32_MAX || state->compact->parts.count >= state->compact_work->parts.capacity)
         return MPD_HLS_CAPACITY;
 
-    mpd_hls_live_segment part = {
+    mpd_hls_live_segment local;
+    mpd_hls_live_segment *part = &local;
+    if (state->visit) {
+        const live_media_visit *visit = state->visit;
+        if (visit->pending == visit->rows->part_capacity)
+            return MPD_HLS_CAPACITY;
+        part = visit->rows->parts + visit->pending;
+    }
+    *part = (mpd_hls_live_segment){
         .sequence = state->sequence, .program_date_time = -1,
         .discontinuity = state->discontinuity, .part_index = count - state->part_start,
         .map = state->map, .key = state->key
     };
     int64_t implicit_size;
-    int32_t status = read_part_fields(attrs, tag, &part, &implicit_size, decimal);
+    int32_t status = read_part_fields(attrs, tag, part, &implicit_size, decimal);
     if (status < 0)
         return status;
-    status = resolve_row(state, true, implicit_size != 0, slice(attrs, tag->uri), &part.url);
+    status = resolve_row(state, true, implicit_size != 0, slice(attrs, tag->uri), &part->url);
     if (status < 0)
         return status;
     if (implicit_size)
-        finish_implicit_range(state, &part, implicit_size, true, count - 1);
-    status = append_compact_row(state, true, &part, decimal, status > 0);
+        finish_implicit_range(state, part, implicit_size, true, count - 1);
+    status = append_compact_row(state, true, part, decimal, status > 0);
     if (status < 0)
         return status;
     state->output.part_count = count + 1;
@@ -1370,6 +1450,13 @@ static int32_t append_part(live_state *state, const uint8_t *attrs, const hls_sn
 
 static int32_t supersede_parts(const live_state *state, int32_t map)
 {
+    if (state->visit) {
+        const live_media_visit *visit = state->visit;
+        for (int32_t i = visit->pending; i > 0 && visit->rows->parts[i - 1].map == map; --i)
+            visit->rows->parts[i - 1].flags |= MPD_HLS_LIVE_SUPERSEDED;
+        flush_live_parts(state);
+        return 0;
+    }
     const mpd_hls_compact_rows *parts = &state->compact->parts;
     const int32_t pending = state->part_start - state->compact->history_parts;
     if ((uint32_t)pending > (uint32_t)parts->count)
@@ -1781,6 +1868,8 @@ static int32_t read_events(live_state *state, const uint8_t *source, const hls_m
         case MPD_HLS_EVENT_DISCONTINUITY:
             if (state->discontinuity == INT32_MAX)
                 return MPD_HLS_INVALID;
+            if (state->visit)
+                flush_live_parts(state);
             ++state->discontinuity;
             state->part_start = state->output.part_count;
             break;
@@ -3280,6 +3369,7 @@ static int32_t read_media(const uint8_t *source, int32_t length, const uint8_t *
 #ifdef MPD_HLS_PREPARED_TU
     const mpd_hls_seekable_source *seekable, hls_source_expansion *expansion, bool own_source_declarations,
     const mpd_hls_compact_workspace *compact_work, const mpd_hls_compact_snapshot *compact_previous,
+    live_media_visit *visit,
 #else
     const mpd_hls_compact_workspace *compact_work, const mpd_hls_compact_snapshot *compact_previous,
 #endif
@@ -3325,6 +3415,9 @@ static int32_t read_media(const uint8_t *source, int32_t length, const uint8_t *
         .previous_prefix = compact_previous ? compact_previous->segments.prefix : (mpd_hls_live_text){0},
         .compact = compact, .compact_previous = compact_previous, .compact_work = compact_work, .row_url = row_url,
         .row_storage = row_storage, .row_writers = row_writers,
+#ifdef MPD_HLS_PREPARED_TU
+        .visit = visit,
+#endif
         .output = {
             .maps = work->maps,
             .keys = work->keys, .declarations = work->declarations, .bytes_used = reserved,
@@ -3352,6 +3445,8 @@ static int32_t read_media(const uint8_t *source, int32_t length, const uint8_t *
 #endif
     if (status < 0)
         return status;
+    if (state.visit)
+        flush_live_parts(&state);
     if (state.output.playlist_type.bytes && !owns_text(&state, state.output.playlist_type)) {
         status = own_text(&state, &state.output.playlist_type);
         if (status < 0)
@@ -3521,7 +3616,7 @@ static int32_t read_compact_media(const uint8_t *source, int32_t length,
     mpd_hls_live_text prefix = {0};
 #ifdef MPD_HLS_PREPARED_TU
     const int32_t status = read_media(source, length, effective_url, url_length, seekable, expansion, own_source_declarations,
-        workspace, previous, &view,
+        workspace, previous, NULL, &view,
 #else
     const int32_t status = read_media(source, length, effective_url, url_length, workspace, previous, &view,
 #endif
