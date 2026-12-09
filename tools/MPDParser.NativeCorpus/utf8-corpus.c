@@ -39,6 +39,7 @@ static struct {
     test_library candidate;
     typeof(&mpd_dash_read_snapshot_utf8) dash_snapshot;
     typeof(&mpd_dash_track_metadata_utf8) dash_metadata;
+    typeof(&mpd_dash_read_timeline_rows_utf8) dash_read_timeline;
     typeof(&mpd_dash_read_source_snapshot_utf8) dash_source_snapshot;
     typeof(&mpd_dash_plan_source_track_utf8) dash_plan_source;
     typeof(&mpd_dash_plan_compact_snapshot_track_utf8) dash_plan_compact;
@@ -105,6 +106,7 @@ static void load_api(const test_path_char *candidate_path)
     api.candidate = candidate;
     api.dash_snapshot = (typeof(api.dash_snapshot))get_export(candidate, "mpd_dash_read_snapshot_utf8");
     api.dash_metadata = (typeof(api.dash_metadata))get_export(candidate, "mpd_dash_track_metadata_utf8");
+    api.dash_read_timeline = (typeof(api.dash_read_timeline))get_export(candidate, "mpd_dash_read_timeline_rows_utf8");
     api.dash_source_snapshot = (typeof(api.dash_source_snapshot))test_library_symbol(candidate, "mpd_dash_read_source_snapshot_utf8");
     api.dash_plan_source = (typeof(api.dash_plan_source))test_library_symbol(candidate, "mpd_dash_plan_source_track_utf8");
     if ((api.dash_source_snapshot == NULL) != (api.dash_plan_source == NULL))
@@ -803,6 +805,7 @@ static bool check_dash_ready(const char *path, const mpd_dash_snapshot *snapshot
     const bool resident = !source || source->workspace->buffered;
     bool bounded_scratch = resident && (!source || source->snapshot->run_count == 0);
     int32_t run_capacity = 0, references = 0, longest_attribute = 0, longest_base_text = 0;
+    int32_t timeline = -1, timeline_end = 0, pattern_capacity = 0;
     int32_t list_end = 0, preceding_references = 0, largest_list = 0;
     bool scoped_references = true;
     for (int32_t i = 0; i < tokens; ++i) {
@@ -829,6 +832,22 @@ static bool check_dash_ready(const char *path, const mpd_dash_snapshot *snapshot
             }
             capacity = &references;
         } else {
+            if (kind == MPD_DASH_SEGMENTTIMELINE) {
+                timeline = i;
+                timeline_end = snapshot->names[i].after_token;
+            } else if (kind == MPD_DASH_OTHER && timeline >= 0 && i < timeline_end) {
+                const mpd_xml_resolved name = snapshot->names[i];
+                if (name.namespace_id == 1 && name.local_length == 7 &&
+                    memcmp(document->source + name.local_offset, "Pattern", 7) == 0) {
+                    // A Pattern can expand one S declaration into several timing runs.
+                    int32_t required = 0;
+                    const int32_t measured = api.dash_read_timeline(document->source, document->source_length,
+                        snapshot->tokens, snapshot->names, tokens, timeline, NULL, 0, &required);
+                    if (measured == MPD_DASH_CAPACITY && required > pattern_capacity)
+                        pattern_capacity = required;
+                    timeline = -1;
+                }
+            }
             if (kind == MPD_DASH_SEGMENTLIST && i >= list_end) {
                 const int32_t previous_list = references - preceding_references;
                 if (previous_list > largest_list)
@@ -856,6 +875,8 @@ static bool check_dash_ready(const char *path, const mpd_dash_snapshot *snapshot
             return false;
         *capacity += (int32_t)rows;
     }
+    if (pattern_capacity > run_capacity)
+        run_capacity = pattern_capacity;
     // A track reads one list. Keep the enclosing list's bound for nested lists
     // and preserve the planner's window/hash selection at its exact thresholds.
     if (scoped_references && references < defaults.max_declarations) {
@@ -986,6 +1007,14 @@ static bool check_dash_ready(const char *path, const mpd_dash_snapshot *snapshot
             ok = plan.segment_count == (int32_t)(sizeof times / sizeof times[0]);
             for (int32_t i = 0; ok && i < plan.segment_count; ++i)
                 ok = work.segments[i].number == i + 2 && work.segments[i].time == times[i];
+        }
+        if (ok && strcmp(path, "synthetic/pattern-timeline.mpd") == 0) {
+            static const int64_t times[] = {7, 10, 13, 15, 18, 21};
+            static const int64_t durations[] = {3, 3, 2, 3, 3, 2};
+            ok = plan.segment_count == (int32_t)(sizeof times / sizeof *times);
+            for (int32_t i = 0; ok && i < plan.segment_count; ++i)
+                ok = work.segments[i].number == i + 1 && work.segments[i].time == times[i] &&
+                    work.segments[i].duration == durations[i];
         }
 
         const bool compare_alternative = ok && track == 0 && strstr(path, "multi_baseurl_template");

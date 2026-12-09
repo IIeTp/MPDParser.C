@@ -45,6 +45,7 @@ synthetic/unicode-master.m3u8,c77eadc9f5a11d6b
 synthetic/unicode-media.m3u8,5f30caee8815257f
 synthetic/segmentlist-small-table.mpd,16ada87f06f8cba7
 synthetic/timeline-single-sliced.mpd,35384e3373b530f3
+synthetic/pattern-timeline.mpd,05f31aef8dd49aba
 synthetic/timeline-32768.mpd,b54cb0c7812dcc7c
 synthetic/ranges-32768.m3u8,125b559a90e40ce7
 synthetic/comment-4mib.mpd,b9b23f3a46fd0825
