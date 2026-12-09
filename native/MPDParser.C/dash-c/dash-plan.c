@@ -1286,10 +1286,28 @@ static int32_t save_query_spans(plan *p, slice head, slice tail, int32_t start, 
     return 0;
 }
 
+static inline bool buffers_overlap(const void *first, size_t first_size, const void *second, size_t second_size)
+{
+    if (!first_size || !second_size)
+        return false;
+    const uintptr_t a = (uintptr_t)first, b = (uintptr_t)second;
+    return a <= b ? b - a < first_size : a - b < second_size;
+}
+
+static bool can_borrow_list_url(const plan *p)
+{
+    const stream_list_input *stream = p->stream;
+    const mpd_dash_plan_workspace *work = p->work;
+    return stream &&
+        !buffers_overlap(stream->input, (size_t)stream->input_capacity, work->scratch, (size_t)work->scratch_capacity) &&
+        !buffers_overlap(stream->input, (size_t)stream->input_capacity, work->urls, (size_t)work->url_capacity) &&
+        !buffers_overlap(work->scratch, (size_t)work->scratch_capacity, work->urls, (size_t)work->url_capacity);
+}
+
 static int32_t pack_canonical_query(plan *p, slice media, slice range_token, int32_t literal,
     int32_t media_run, int32_t *anchor_media_run, mpd_dash_location *location)
 {
-    if (!canonical_query_head(media))
+    if (!canonical_query_head(media) || !can_borrow_list_url(p))
         return 0;
     mpd_dash_packed_list_plan *packed = p->packed_list->result;
     const int32_t anchor_length = packed->prefix.length;
@@ -2556,14 +2574,6 @@ static inline bool retain_template_run(const mpd_dash_compact_workspace *work, c
     }
     work->runs[index] = run;
     return true;
-}
-
-static inline bool buffers_overlap(const void *first, size_t first_size, const void *second, size_t second_size)
-{
-    if (!first_size || !second_size)
-        return false;
-    const uintptr_t a = (uintptr_t)first, b = (uintptr_t)second;
-    return a <= b ? b - a < first_size : a - b < second_size;
 }
 
 static int32_t render_compact_fixed_number_span(const plan *p, const dash_bound_template *bound,

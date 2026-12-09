@@ -233,10 +233,14 @@ static int check_canonical_query_scratch(void)
     const int32_t url_bytes = head_bytes + sizeof tail - 1;
     uint8_t query_scratch[scratch_bytes];
     mpd_dash_plan_workspace work = plan_space(&stream_plan);
+    work.url_capacity = options.effective_url_length + url_bytes;
+    work.scratch = canonical_block + sizeof "<SegmentURL media=\"" - 2;
+    work.scratch_capacity = scratch_bytes;
+    mpd_dash_compact_list_plan plan;
+    CHECK(mpd_dash_plan_stream_compact_list_track_utf8(&snapshot, 0, &options, &work, &rows, hash, 4, true,
+        canonical_block, sizeof canonical_block, &plan) == MPD_DASH_CAPACITY);
     work.scratch = query_scratch;
     work.scratch_capacity = scratch_bytes - 1;
-    work.url_capacity = options.effective_url_length + url_bytes;
-    mpd_dash_compact_list_plan plan;
     CHECK(mpd_dash_plan_stream_compact_list_track_utf8(&snapshot, 0, &options, &work, &rows, hash, 4, true,
         canonical_block, sizeof canonical_block, &plan) == MPD_DASH_CAPACITY);
     work.scratch_capacity = scratch_bytes;
