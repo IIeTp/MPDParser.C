@@ -463,44 +463,51 @@ int32_t mpd_hls_visit_compact_media_rows_utf8(const mpd_hls_compact_snapshot *sn
         }
 #endif
 
-        for (; ordinal < end; ++ordinal) {
-            while (run < rows->run_count - 1 && rows->runs[run + 1].first <= ordinal) {
-                if (rows->runs[run + 1].first <= rows->runs[run].first)
-                    return MPD_HLS_INVALID;
-                ++run;
-            }
-            mpd_hls_live_segment row;
-            const uint32_t range_end = hls_range_cell(&ranges, ordinal);
-            if (!compact_fields_at(rows->runs + run, ordinal, span, &row) ||
-                !hls_range_project(&ranges, range_start, range_end, &row))
+        while (ordinal < end) {
+            const mpd_hls_compact_run *current = rows->runs + run++;
+            const int32_t next = run < rows->run_count ? rows->runs[run].first : rows->count;
+            mpd_hls_live_segment fields;
+            // Range columns contain full segments and own their geometry.
+            if (next <= ordinal || current->parts_per_sequence || current->range_step ||
+                current->superseded_count ||
+                !compact_fields_at(current, ordinal, span, &fields))
                 return MPD_HLS_INVALID;
-            range_start = range_end;
+            const int32_t first_in_run = ordinal;
+            const int32_t limit = next < end ? next : end;
+            for (; ordinal < limit; ++ordinal) {
+                mpd_hls_live_segment row = fields;
+                const uint32_t range_end = hls_range_cell(&ranges, ordinal);
+                if (ckd_add(&row.sequence, fields.sequence, ordinal - first_in_run) ||
+                    !hls_range_project(&ranges, range_start, range_end, &row))
+                    return MPD_HLS_INVALID;
+                range_start = range_end;
 
-            int32_t size;
-            if (fixed) {
-                size = fixed_size;
-                if (output) {
-                    if (size > capacity)
-                        return MPD_HLS_CAPACITY;
+                int32_t size;
+                if (fixed) {
+                    size = fixed_size;
+                    if (output) {
+                        if (size > capacity)
+                            return MPD_HLS_CAPACITY;
 #if defined(__SSE2__)
-                    if (fixed_end_offset != 0) {
-                        _mm_storeu_si128((__m128i_u *)output, first_lo);
-                        _mm_storeu_si128((__m128i_u *)(output + 16), first_hi);
-                        _mm_storeu_si128((__m128i_u *)(output + fixed_end_offset), last_lo);
-                        _mm_storeu_si128((__m128i_u *)(output + fixed_end_offset + 16), last_hi);
-                    } else
+                        if (fixed_end_offset != 0) {
+                            _mm_storeu_si128((__m128i_u *)output, first_lo);
+                            _mm_storeu_si128((__m128i_u *)(output + 16), first_hi);
+                            _mm_storeu_si128((__m128i_u *)(output + fixed_end_offset), last_lo);
+                            _mm_storeu_si128((__m128i_u *)(output + fixed_end_offset + 16), last_hi);
+                        } else
 #endif
-                        __builtin_memcpy(output, fixed, (size_t)size);
+                            __builtin_memcpy(output, fixed, (size_t)size);
+                    }
+                } else {
+                    size = hls_compact_write_row_url(rows, ordinal, output, capacity);
+                    if (size < 0)
+                        return size;
                 }
-            } else {
-                size = hls_compact_write_row_url(rows, ordinal, output, capacity);
-                if (size < 0)
-                    return size;
+                row.url = (mpd_hls_live_text){output, output ? size : 0};
+                const int32_t logical_row = first + visited++;
+                if (!visitor(context, logical_row, &row, output, size))
+                    return visited;
             }
-            row.url = (mpd_hls_live_text){output, output ? size : 0};
-            const int32_t logical_row = first + visited++;
-            if (!visitor(context, logical_row, &row, output, size))
-                return visited;
         }
     }
     return visited;
