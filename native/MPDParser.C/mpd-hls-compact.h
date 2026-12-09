@@ -190,6 +190,15 @@ typedef struct {
     int32_t definition_capacity, block_capacity;
 } mpd_hls_source_variable_workspace;
 
+// Expand variables while visiting a complete seekable media playlist. The
+// expansion buffers follow the same contract as the context-aware source
+// reader. The callback and output lifetimes match the prepared source visitor.
+int32_t mpd_hls_visit_media_source_with_context_utf8(const mpd_hls_seekable_source *source,
+    const uint8_t *effective_url, int32_t url_length, const mpd_hls_variable_options *options,
+    const mpd_hls_source_variable_workspace *expansion_workspace, const mpd_hls_live_workspace *workspace,
+    const mpd_hls_stream_row_workspace *rows, mpd_hls_stream_row_fn callback, void *context,
+    mpd_hls_live_snapshot *result);
+
 // Expands DEFINE during sizing and playback of a full media snapshot. Delta
 // updates use the contiguous APIs with a previous snapshot.
 // From variables, supply only the variable records and query-value workspace.

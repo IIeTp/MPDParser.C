@@ -24,6 +24,20 @@ static int32_t read_short_input(void *context, int32_t offset, uint8_t *output, 
     return bytes;
 }
 
+static void check_stream_row(void *context, bool part, int32_t ordinal, const mpd_hls_live_segment *row)
+{
+    unsigned *seen = context;
+    const unsigned flag = part ? 1u : 2u;
+    const char *expected = part ? "https://edge.example.net/live/audio/part.m4s?ticket=a/b" :
+        "https://edge.example.net/live/audio/seg.m4s?ticket=a/b";
+    assert(!(*seen & flag) && ordinal == 0 && row->sequence == 0 && row->map == 0);
+    assert(row->duration == (part ? 1.0 : 4.0));
+    assert((row->flags & MPD_HLS_LIVE_SUPERSEDED) == (part ? MPD_HLS_LIVE_SUPERSEDED : 0));
+    assert((size_t)row->url.length == strlen(expected) &&
+        memcmp(expected, row->url.bytes, (size_t)row->url.length) == 0);
+    *seen |= flag;
+}
+
 int test_main(int argc, test_path_char **argv)
 {
     assert(argc == 2);
@@ -37,7 +51,9 @@ int test_main(int argc, test_path_char **argv)
         (typeof(read_plain))test_library_symbol(library, "mpd_hls_read_prepared_packed_media_source_utf8");
     typeof(&mpd_hls_write_compact_media_row_utf8) write =
         (typeof(write))test_library_symbol(library, "mpd_hls_write_compact_media_row_utf8");
-    assert(prepare && read && read_plain && write);
+    typeof(&mpd_hls_visit_media_source_with_context_utf8) visit =
+        (typeof(visit))test_library_symbol(library, "mpd_hls_visit_media_source_with_context_utf8");
+    assert(prepare && read && read_plain && write && visit);
 
     static const uint8_t base[] = "https://example.test/p.m3u8?ticket=a%2Fb";
     static const uint8_t bad_base[] = "https://example.test/p.m3u8?other=x";
@@ -124,6 +140,24 @@ int test_main(int argc, test_path_char **argv)
     assert(read(&prepared, &options, &context, &workspace, &view) == MPD_HLS_CAPACITY);
     ++workspace.media.byte_capacity;
     assert(read(&prepared, &options, &context, &workspace, &view) == 0);
+
+    uint8_t metadata[256], segment_bytes[2][128], part_bytes[128];
+    mpd_hls_live_declaration stream_declaration;
+    mpd_hls_live_map stream_map;
+    mpd_hls_live_segment waiting_part;
+    const mpd_hls_live_workspace stream_work = {.maps = &stream_map, .map_capacity = 1,
+        .declarations = &stream_declaration, .declaration_capacity = 1,
+        .bytes = metadata, .byte_capacity = sizeof metadata};
+    const mpd_hls_stream_row_workspace stream_rows = {.segment_urls = {segment_bytes[0], segment_bytes[1]},
+        .parts = &waiting_part, .part_urls = part_bytes, .part_capacity = 1, .url_capacity = sizeof part_bytes};
+    unsigned seen = 0;
+    mpd_hls_live_snapshot streamed;
+    assert(visit(&seekable, bad_base, sizeof bad_base - 1, &options, &context,
+        &stream_work, &stream_rows, check_stream_row, &seen, &streamed) == MPD_HLS_INVALID && seen == 0);
+    assert(visit(&seekable, base, sizeof base - 1, &options, &context,
+        &stream_work, &stream_rows, check_stream_row, &seen, &streamed) == 0 && seen == 3);
+    assert(streamed.segment_count == 1 && streamed.part_count == 1 && streamed.map_count == 1 &&
+        streamed.declaration_count == 1 && streamed.duration == 4.0);
     test_clear_bytes(raw, sizeof raw);
     test_clear_bytes(window, sizeof window);
     test_clear_bytes(retained, sizeof retained);
@@ -132,6 +166,10 @@ int test_main(int argc, test_path_char **argv)
     test_clear_bytes(query, sizeof query);
     test_clear_bytes(block, sizeof block);
     assert(view.media.playlist_type.length == 5 && !memcmp(view.media.playlist_type.bytes, "EVENT", 5));
+    assert(streamed.playlist_type.length == 5 && !memcmp(streamed.playlist_type.bytes, "EVENT", 5));
+    static const char expected_map[] = "https://edge.example.net/live/audio/init.mp4";
+    assert(streamed.maps[0].url.length == sizeof expected_map - 1 &&
+        memcmp(streamed.maps[0].url.bytes, expected_map, sizeof expected_map - 1) == 0);
     for (int32_t part = 0; part < 2; ++part) {
         const char *expected = part ? "https://edge.example.net/live/audio/part.m4s?ticket=a/b" :
             "https://edge.example.net/live/audio/seg.m4s?ticket=a/b";

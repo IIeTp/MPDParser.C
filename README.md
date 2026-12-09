@@ -8,6 +8,8 @@ For a complete seekable HLS media playlist with long media or part URLs, use **m
 
 To consume a complete HLS media playlist row by row, call **mpd_hls_prepare_media_source_utf8** and **mpd_hls_visit_prepared_media_source_utf8**. Callbacks receive complete segment and finalized part URLs. The parser reuses URL buffers and keeps only pending parts and playlist metadata.
 
+Use **mpd_hls_visit_media_source_with_context_utf8** for row-by-row HLS playback with `EXT-X-DEFINE`, including imported and query variables.
+
 For seekable DASH segment lists with up to 256 distinct packed URLs, **mpd_dash_plan_stream_dictionary_list_track_utf8** stores each URL once and uses one byte per selected row to reference it. Use the dictionary point or visitor function to read the result. For lists that exceed the dictionary limit, retry with **mpd_dash_plan_stream_compact_ranges_track_utf8**.
 
 To consume a DASH `SegmentList` with bounded URL storage, call **mpd_dash_read_stream_snapshot_utf8** and **mpd_dash_visit_stream_list_track_utf8**. Each callback receives the resolved URL and byte range in plan order. The visitor uses eight-byte index slots and reuses the same URL buffer across callbacks.
