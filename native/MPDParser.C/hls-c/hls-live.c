@@ -1,6 +1,7 @@
 #include "hls-compact-internal.h"
 #include "hls-compact-runs.h"
 #include "hls-duration-storage.h"
+#include "hls-range-storage.h"
 #include "hls-expansion-lines.h"
 #include "hls-url-packed.h"
 #include "mpd_hls.h"
@@ -36,6 +37,11 @@ typedef struct {
     int32_t buckets[date_index_buckets];
 } date_range_index;
 
+typedef union {
+    hls_duration_writer duration;
+    hls_range_writer range;
+} hls_row_writer;
+
 enum { compact_url_cache = 4 };
 
 typedef struct {
@@ -50,7 +56,7 @@ typedef struct {
     date_update *date_updates;
     date_range_index *date_index;
     const mpd_hls_compact_workspace *compact_work;
-    hls_duration_writer *duration_writers;
+    hls_row_writer *row_storage;
     hls_packed_view *row_writers;
     uint8_t *row_url;
     const mpd_hls_compact_snapshot *compact_previous;
@@ -818,7 +824,7 @@ static int32_t retain_rows(live_state *state, bool part, int32_t first, int32_t 
             return MPD_HLS_INVALID;
         const int32_t end = ordinal + take;
         hls_duration_reader durations;
-        const bool read_durations = !part && state->work && rows->duration_offset_plus_one;
+        const bool read_durations = !part && state->work && rows->duration_offset_plus_one > 0;
         if (read_durations && !hls_duration_open(rows, &durations))
             return MPD_HLS_INVALID;
         mpd_hls_compact_span current = {.rows = *rows};
@@ -1142,11 +1148,16 @@ static int32_t append_compact_row(const live_state *state, bool part, mpd_hls_li
         if (status < 0)
             return status;
     }
-    if (rows->duration_offset_plus_one) {
-        const int32_t status = hls_duration_append(state->duration_writers + part, row->duration, rows->count, decimal);
+    if (rows->duration_offset_plus_one > 0) {
+        const int32_t status = hls_duration_append(&state->row_storage[part].duration, row->duration, rows->count, decimal);
         if (status < 0)
             return status;
         row->duration = 0;
+    } else if (rows->duration_offset_plus_one < 0) {
+        if (!hls_range_append(&state->row_storage[part].range, rows->count, row))
+            return MPD_HLS_INVALID;
+        row->range = (mpd_hls_byte_range){0};
+        row->flags &= ~(uint32_t)MPD_HLS_LIVE_HAS_RANGE;
     }
     return hls_compact_append(rows, buffer, row, current_prefix(state));
 }
@@ -2046,7 +2057,16 @@ typedef struct {
 } media_run_measure;
 
 typedef struct {
+    int64_t base, last, program_date_time;
+    uint64_t duration_bits;
+    int32_t runs, discontinuity;
+    uint32_t flags;
+    bool enabled;
+} media_range_measure;
+
+typedef struct {
     media_run_measure segments, parts;
+    media_range_measure ranges;
     mpd_hls_byte_range segment_range;
     int64_t implicit_size, program_date_time;
     double duration;
@@ -2159,6 +2179,36 @@ static void measure_run(media_run_measure *lane, mpd_hls_live_segment *row, int3
     }
 }
 
+static void measure_range_column(media_range_measure *column, const mpd_hls_live_segment *row, int32_t index)
+{
+    const mpd_hls_byte_range range = row->range;
+    if (!(row->flags & MPD_HLS_LIVE_HAS_RANGE) || range.start < 0 || range.end <= range.start ||
+        (index && range.start != column->last)) {
+        column->enabled = false;
+        return;
+    }
+    if (!index)
+        column->base = range.start;
+    // Keep an affine prefix of equal-length ranges on the established path.
+    if (range.end - column->base > UINT32_MAX ||
+        (index == 1 && range.end - range.start == column->last - column->base)) {
+        column->enabled = false;
+        return;
+    }
+    column->last = range.end;
+    const uint64_t duration = hls_duration_bits(row->duration);
+    // Segment sizing advances the sequence by one. Its epoch covers both MAP
+    // and KEY changes, and this layout keeps range geometry out of the runs.
+    if (!index || column->program_date_time != row->program_date_time || column->duration_bits != duration ||
+        column->discontinuity != row->discontinuity || column->flags != row->flags) {
+        ++column->runs;
+        column->program_date_time = row->program_date_time;
+        column->duration_bits = duration;
+        column->discontinuity = row->discontinuity;
+        column->flags = row->flags;
+    }
+}
+
 static void measure_segment_run(media_timing_measure *timing, const mpd_hls_media_capacity *counts,
     mpd_hls_live_text uri, bool transient)
 {
@@ -2171,6 +2221,12 @@ static void measure_segment_run(media_timing_measure *timing, const mpd_hls_medi
         row.flags |= MPD_HLS_LIVE_DURATION_VALID;
     if (timing->gap)
         row.flags |= MPD_HLS_LIVE_GAP;
+    if (timing->ranges.enabled) {
+        if (timing->implicit_size)
+            timing->ranges.enabled = false;
+        else
+            measure_range_column(&timing->ranges, &row, counts->segments);
+    }
     measure_run(&timing->segments, &row, counts->segments, uri, transient, timing->implicit_size,
         timing->retained_segment);
     timing->part_start = counts->parts;
@@ -2226,6 +2282,18 @@ static void measure_run_capacities(mpd_hls_media_storage *storage, const media_t
         &storage->segment_durations);
     storage->part_runs = measure_row_layout(&timing->parts, storage->rows.parts, &storage->text_bytes,
         &storage->part_durations);
+    if (!timing->ranges.enabled || storage->rows.segments < 2)
+        return;
+    const int32_t runs = timing->ranges.runs;
+    const int64_t size = hls_range_storage_bytes(storage->rows.segments);
+    const int32_t without_sidecar = storage->text_bytes - storage->segment_durations.bytes;
+    const int64_t budget = (int64_t)(storage->segment_runs - runs) * (int64_t)sizeof(mpd_hls_compact_run) +
+        storage->segment_durations.bytes;
+    if (size >= budget || size > INT32_MAX - without_sidecar)
+        return;
+    storage->segment_runs = runs;
+    storage->segment_durations = (mpd_hls_duration_storage){.bytes = (int32_t)size, .values = hls_range_plan_values};
+    storage->text_bytes = without_sidecar + (int32_t)size;
 }
 
 typedef struct {
@@ -2700,6 +2768,7 @@ static inline bool count_media_tag(mpd_hls_live_text *previous, mpd_hls_live_tex
                     return MPD_HLS_MEDIA_UNSUPPORTED;
                 packed->ordinary.available = false;
                 measure->timing.retained_segment = tag.skipped > 0;
+                measure->timing.ranges.enabled = false;
                 status = measure_metadata_text(measure, tag.removed_ranges.length);
                 if (status < 0)
                     return status;
@@ -2948,7 +3017,8 @@ static int32_t measure_packed_segments(const uint8_t *source, int32_t length, me
 __attribute__((noinline))
 static int32_t measure_full_packed_media(const uint8_t *source, int32_t length,
     const uint8_t *effective_url, int32_t url_length, const mpd_hls_compact_snapshot *previous,
-    const mpd_hls_compact_workspace *expansion, wide_media_storage_choice *choice, mpd_hls_packed_media_storage *result)
+    const mpd_hls_compact_workspace *expansion, bool range_columns,
+    wide_media_storage_choice *choice, mpd_hls_packed_media_storage *result)
 {
     mpd_hls_expansion_lines lines = {0};
     int32_t status = prepare_compact_expansion(source, length, effective_url, url_length, expansion, &lines);
@@ -2961,11 +3031,12 @@ static int32_t measure_full_packed_media(const uint8_t *source, int32_t length,
             return status;
     }
 
+    const bool can_use_ordinary = !lines.edit_count && !previous;
     media_storage_measure measure = {.date_conservative = retained.rows.declarations != 0,
-        .timing = {.program_date_time = -1, .range_flags = MPD_HLS_LIVE_RANGE_VALID}};
+        .timing = {.program_date_time = -1, .range_flags = MPD_HLS_LIVE_RANGE_VALID,
+            .ranges.enabled = range_columns && can_use_ordinary}};
     mpd_url_prepare_base(&measure.base, effective_url, (size_t)url_length);
     measure.shared = mpd_url_shared_directory(&measure.base);
-    const bool can_use_ordinary = !lines.edit_count && !previous;
     status = measure_packed_segments(source, length, &measure, expansion, lines, retained.text_bytes != 0,
         can_use_ordinary, choice, result);
     if (choice && choice->ordinary_exact)
@@ -3003,11 +3074,12 @@ static int64_t measured_media_workspace(const mpd_hls_media_storage *size)
 // packed lanes. Compare the total before paying for a new large affix layout.
 __attribute__((noinline))
 static int32_t prefer_smaller_wide_plan(const uint8_t *source, int32_t length,
-    const uint8_t *effective_url, int32_t url_length, int32_t wide_status, mpd_hls_packed_media_storage *result)
+    const uint8_t *effective_url, int32_t url_length, int32_t wide_status, bool range_columns,
+    mpd_hls_packed_media_storage *result)
 {
     mpd_hls_packed_media_storage narrow = {0};
     const int32_t narrow_status = measure_full_packed_media(source, length, effective_url, url_length,
-        NULL, NULL, NULL, &narrow);
+        NULL, NULL, range_columns, NULL, &narrow);
     if (narrow_status < 0)
         return narrow_status == MPD_HLS_CAPACITY ? wide_status : narrow_status;
     if (wide_status < 0 || measured_media_workspace(&narrow.media) <= measured_media_workspace(&result->media))
@@ -3015,9 +3087,9 @@ static int32_t prefer_smaller_wide_plan(const uint8_t *source, int32_t length,
     return 0;
 }
 
-int32_t mpd_hls_measure_packed_media_utf8(const uint8_t *source, int32_t length,
+static int32_t measure_packed_media(const uint8_t *source, int32_t length,
     const uint8_t *effective_url, int32_t url_length, const mpd_hls_compact_snapshot *previous,
-    const mpd_hls_compact_workspace *expansion, mpd_hls_packed_media_storage *result)
+    const mpd_hls_compact_workspace *expansion, bool range_columns, mpd_hls_packed_media_storage *result)
 {
     if (!result)
         return MPD_HLS_INVALID;
@@ -3029,19 +3101,33 @@ int32_t mpd_hls_measure_packed_media_utf8(const uint8_t *source, int32_t length,
         return measure_ordinary_storage(source, length, effective_url, url_length, &result->media, false);
     wide_media_storage_choice choice = {0};
     const int32_t status = measure_full_packed_media(source, length, effective_url, url_length, previous,
-        expansion, previous || expansion ? NULL : &choice, result);
+        expansion, range_columns, previous || expansion ? NULL : &choice, result);
     if (!choice.saw_wide)
         return status;
     if (!choice.ordinary_exact) {
         if (status == 0 && measured_media_workspace(&result->media) <= choice.narrow_floor)
             return 0;
-        return prefer_smaller_wide_plan(source, length, effective_url, url_length, status, result);
+        return prefer_smaller_wide_plan(source, length, effective_url, url_length, status, range_columns, result);
     }
     if (status < 0 || measured_media_workspace(&choice.ordinary) <= measured_media_workspace(&result->media)) {
         result->media = choice.ordinary;
         result->segments.bytes = result->segments.header_bytes = result->parts.bytes = result->parts.header_bytes = 0;
     }
     return 0;
+}
+
+int32_t mpd_hls_measure_packed_media_utf8(const uint8_t *source, int32_t length,
+    const uint8_t *effective_url, int32_t url_length, const mpd_hls_compact_snapshot *previous,
+    const mpd_hls_compact_workspace *expansion, mpd_hls_packed_media_storage *result)
+{
+    return measure_packed_media(source, length, effective_url, url_length, previous, expansion, false, result);
+}
+
+int32_t mpd_hls_measure_packed_media_with_ranges_utf8(const uint8_t *source, int32_t length,
+    const uint8_t *effective_url, int32_t url_length, const mpd_hls_compact_snapshot *previous,
+    const mpd_hls_compact_workspace *expansion, mpd_hls_packed_media_storage *result)
+{
+    return measure_packed_media(source, length, effective_url, url_length, previous, expansion, true, result);
 }
 
 static int32_t prepare_packed_writer(const mpd_hls_compact_rows *rows, hls_packed_view *writer)
@@ -3059,7 +3145,7 @@ static int32_t prepare_packed_writer(const mpd_hls_compact_rows *rows, hls_packe
 static int32_t read_media(const uint8_t *source, int32_t length, const uint8_t *effective_url, int32_t url_length,
     const mpd_hls_compact_workspace *compact_work, const mpd_hls_compact_snapshot *compact_previous,
     mpd_hls_compact_snapshot *compact, mpd_hls_live_text *prefix, uint8_t *row_url, int32_t reserved,
-    hls_duration_writer *duration_writers)
+    hls_row_writer *row_storage)
 {
     const mpd_hls_live_workspace *work = &compact_work->media;
     if (!source || length <= 0 || !valid_buffer(effective_url, url_length) || !valid_work(work) ||
@@ -3084,7 +3170,7 @@ static int32_t read_media(const uint8_t *source, int32_t length, const uint8_t *
         .url_prefix = prefix,
         .previous_prefix = compact_previous ? compact_previous->segments.prefix : (mpd_hls_live_text){0},
         .compact = compact, .compact_previous = compact_previous, .compact_work = compact_work, .row_url = row_url,
-        .duration_writers = duration_writers, .row_writers = row_writers,
+        .row_storage = row_storage, .row_writers = row_writers,
         .output = {
             .maps = work->maps,
             .keys = work->keys, .declarations = work->declarations, .bytes_used = reserved,
@@ -3092,10 +3178,10 @@ static int32_t read_media(const uint8_t *source, int32_t length, const uint8_t *
         },
         .segment_url_mode = prepare_packed_writer(&compact->segments, row_writers),
         .part_url_mode = prepare_packed_writer(&compact->parts, row_writers + 1),
-        .capture_segment_decimal = compact->segments.duration_offset_plus_one &&
-            duration_writers[0].format.values >= hls_duration_decimal_first,
-        .capture_part_decimal = compact->parts.duration_offset_plus_one &&
-            duration_writers[1].format.values >= hls_duration_decimal_first,
+        .capture_segment_decimal = compact->segments.duration_offset_plus_one > 0 &&
+            row_storage[0].duration.format.values >= hls_duration_decimal_first,
+        .capture_part_decimal = compact->parts.duration_offset_plus_one > 0 &&
+            row_storage[1].duration.format.values >= hls_duration_decimal_first,
         .program_date_time = -1, .map = -1, .key = -1, .duration_valid = true,
         .media_sequence_event = -1, .discontinuity_event = -1, .skip_event = -1, .old_key = -1, .old_map = -1
     };
@@ -3230,7 +3316,7 @@ static int32_t read_compact_media(const uint8_t *source, int32_t length,
         .parts = {.runs = workspace->parts.runs, .text = media->bytes, .text_length = media->byte_capacity}
     };
     int32_t reserved = 0;
-    hls_duration_writer durations[2];
+    hls_row_writer rows[2];
     const mpd_hls_media_storage *plan = storage ? &storage->media : workspace->storage;
     if (plan) {
         if (plan->text_bytes < 0)
@@ -3249,13 +3335,16 @@ static int32_t read_compact_media(const uint8_t *source, int32_t length,
             return status;
     }
     if (plan && plan->segment_durations.bytes) {
-        const int32_t status = hls_duration_prepare(durations, &view.segments, &plan->segment_durations,
-            plan->rows.segments, media->bytes, plan->text_bytes, &reserved);
+        const int32_t status = plan->segment_durations.values == hls_range_plan_values
+            ? hls_range_prepare(&rows[0].range, &view.segments, &plan->segment_durations,
+                plan->rows.segments, media->bytes, plan->text_bytes, &reserved)
+            : hls_duration_prepare(&rows[0].duration, &view.segments, &plan->segment_durations,
+                plan->rows.segments, media->bytes, plan->text_bytes, &reserved);
         if (status < 0)
             return status;
     }
     if (plan && plan->part_durations.bytes) {
-        const int32_t status = hls_duration_prepare(durations + 1, &view.parts, &plan->part_durations,
+        const int32_t status = hls_duration_prepare(&rows[1].duration, &view.parts, &plan->part_durations,
             plan->rows.parts, media->bytes, plan->text_bytes, &reserved);
         if (status < 0)
             return status;
@@ -3263,12 +3352,13 @@ static int32_t read_compact_media(const uint8_t *source, int32_t length,
 
     mpd_hls_live_text prefix = {0};
     const int32_t status = read_media(source, length, effective_url, url_length, workspace, previous, &view,
-        &prefix, row_url, reserved, durations);
+        &prefix, row_url, reserved, rows);
     if (status < 0)
         return status;
     if (!packed_rows_complete(&view.segments) || !packed_rows_complete(&view.parts) ||
-        (view.segments.duration_offset_plus_one && !hls_duration_complete(durations, view.segments.count)) ||
-        (view.parts.duration_offset_plus_one && !hls_duration_complete(durations + 1, view.parts.count)))
+        (view.segments.duration_offset_plus_one < 0 && rows[0].range.count != view.segments.count) ||
+        (view.segments.duration_offset_plus_one > 0 && !hls_duration_complete(&rows[0].duration, view.segments.count)) ||
+        (view.parts.duration_offset_plus_one > 0 && !hls_duration_complete(&rows[1].duration, view.parts.count)))
         return MPD_HLS_INVALID;
     view.segments.prefix = view.parts.prefix = prefix;
     view.segments.text_length = view.parts.text_length = view.media.bytes_used;

@@ -263,6 +263,58 @@ static int32_t read_generation(const char *source, bool packed, const mpd_hls_co
         base, sizeof base - 1, previous, work, plan, result);
 }
 
+static bool range_column_history(void)
+{
+    static const char rows[] = M3U_HEADER "#EXT-X-MEDIA-SEQUENCE:20\n"
+        "#EXTINF:4,\n#EXT-X-BYTERANGE:5@100\nclip.m4s?auth=a%2F1#track\n"
+        "#EXTINF:4,\n#EXT-X-BYTERANGE:7@105\nclip.m4s?auth=a%2F1#track\n";
+    static const char delta[] = M3U_HEADER "#EXT-X-MEDIA-SEQUENCE:20\n#EXT-X-SKIP:SKIPPED-SEGMENTS=2\n" SIGNED_RANGE;
+    static const uint8_t base[] = "https://cdn.test/live/media.m3u8";
+    static const char url[] = "https://cdn.test/live/clip.m4s?auth=a%2F1#track";
+    // A long comment reaches packed sizing with only two media rows.
+    char full[4098];
+    memcpy(full, rows, sizeof rows - 1);
+    memset(full + sizeof rows - 1, '#', sizeof full - sizeof rows - 1);
+    full[sizeof full - 2] = '\n';
+    full[sizeof full - 1] = '\0';
+    mpd_hls_packed_media_storage legacy, packed;
+    if (mpd_hls_measure_packed_media_utf8((const uint8_t *)full, sizeof full - 1,
+            base, sizeof base - 1, NULL, NULL, &legacy) != 0 ||
+        mpd_hls_measure_packed_media_with_ranges_utf8((const uint8_t *)full, sizeof full - 1,
+            base, sizeof base - 1, NULL, NULL, &packed) != 0 ||
+        legacy.media.segment_runs != 2 || legacy.media.segment_durations.bytes != 0 ||
+        packed.media.segment_runs != 1 || packed.media.segment_durations.bytes != 20)
+        return false;
+
+    storage seed_block, delta_block;
+    mpd_hls_compact_workspace seed_work = workspace(&seed_block, 2, 0);
+    seed_work.media.byte_capacity = packed.media.text_bytes - 1;
+    seed_work.segments.run_capacity = packed.media.segment_runs;
+    seed_work.segments.url_capacity = packed.media.segment_urls;
+    mpd_hls_compact_snapshot seed, next;
+    if (read_generation(full, true, NULL, &seed_work, &packed, &seed) != MPD_HLS_CAPACITY)
+        return false;
+    ++seed_work.media.byte_capacity;
+    if (read_generation(full, true, NULL, &seed_work, &packed, &seed) != 0 ||
+        seed.segments.run_count != 1 || seed.segments.count != 2 || !visits_match(&seed, false))
+        return false;
+
+    const mpd_hls_compact_workspace delta_work = workspace(&delta_block, 1, 1);
+    if (read(delta, &seed, &delta_work, &next) != 0 || next.history_segments != 2 ||
+        next.history_count != 1 || !shares(next.history, &seed_block, 0, 2))
+        return false;
+    memset(&seed, 0, sizeof seed);
+    static const int64_t ends[] = {100, 105, 112, 117};
+    for (int32_t ordinal = 0; ordinal < 3; ++ordinal) {
+        mpd_hls_live_segment row;
+        if (!get_row(&next, false, ordinal, url, &row) || row.range.start != ends[ordinal] ||
+            row.range.end != ends[ordinal + 1] || row.sequence != 20 + ordinal || row.duration != 4 ||
+            !(row.flags & MPD_HLS_LIVE_HAS_RANGE))
+            return false;
+    }
+    return visits_match(&next, false);
+}
+
 static bool complex_history(bool packed)
 {
     char full[] = M3U_HEADER "#EXT-X-MEDIA-SEQUENCE:20\n#EXT-X-DISCONTINUITY-SEQUENCE:3\n"
@@ -654,6 +706,8 @@ static bool rotating_keys_and_maps(void)
 
 int main(void)
 {
+    if (!range_column_history())
+        return fail("packed range column retains exact rows and implicit offsets");
     if (!wide_metadata())
         return fail("wide retained metadata and date range sizing");
     if (!fractional_duration())

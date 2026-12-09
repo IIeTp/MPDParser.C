@@ -1,6 +1,7 @@
 #include "hls-compact-internal.h"
 #include "hls-compact-runs.h"
 #include "hls-duration-storage.h"
+#include "hls-range-storage.h"
 #include "hls-url-packed.h"
 #include "mpd_hls_utf8.h"
 
@@ -86,11 +87,18 @@ static bool compact_fields_at(const mpd_hls_compact_run *run, int32_t ordinal,
     return true;
 }
 
+[[gnu::noinline]] static bool compact_range_at(const mpd_hls_compact_rows *rows, int32_t ordinal, mpd_hls_live_segment *row)
+{
+    hls_range_reader ranges;
+    return hls_range_open(rows, &ranges) && hls_range_at(&ranges, ordinal, row);
+}
+
 bool hls_compact_at(const mpd_hls_compact_rows *rows, int32_t ordinal, const mpd_hls_compact_span *span,
     mpd_hls_live_segment *row)
 {
     const int32_t index = hls_compact_run_index(rows, ordinal);
     return index >= 0 && compact_fields_at(rows->runs + index, ordinal, span, row) &&
+        (rows->duration_offset_plus_one >= 0 || compact_range_at(rows, ordinal, row)) &&
         (hls_rows_packed(rows) || url_at(rows, ordinal, &row->url));
 }
 
@@ -98,6 +106,7 @@ bool hls_compact_last(const mpd_hls_compact_rows *rows, mpd_hls_live_segment *ro
 {
     const int32_t ordinal = rows->count - 1;
     return compact_fields_at(rows->runs + rows->run_count - 1, ordinal, NULL, row) &&
+        (rows->duration_offset_plus_one >= 0 || compact_range_at(rows, ordinal, row)) &&
         (hls_rows_packed(rows) || url_at(rows, ordinal, &row->url));
 }
 
@@ -165,7 +174,7 @@ int32_t mpd_hls_write_compact_media_row_utf8(const mpd_hls_compact_snapshot *sna
     mpd_hls_live_segment fields;
     if (!hls_compact_at(rows, ordinal, span, &fields))
         return MPD_HLS_INVALID;
-    if (rows->duration_offset_plus_one) {
+    if (rows->duration_offset_plus_one > 0) {
         hls_duration_reader durations;
         if (!hls_duration_open(rows, &durations) || !hls_duration_at(&durations, ordinal, &fields.duration))
             return MPD_HLS_INVALID;
@@ -341,6 +350,22 @@ static int32_t visit_compact_media_range(const mpd_hls_compact_snapshot *snapsho
     return visited;
 }
 
+static int32_t visit_range_column_rows(const mpd_hls_compact_snapshot *snapshot, int32_t first, int32_t count,
+    uint8_t *output, int32_t capacity, mpd_hls_compact_row_visitor visitor, void *context);
+
+static bool visit_has_range_column(const mpd_hls_compact_snapshot *snapshot, int32_t first, int32_t count)
+{
+    if (count > snapshot->history_segments - first && snapshot->segments.duration_offset_plus_one < 0)
+        return true;
+    if (first < snapshot->history_segments && snapshot->history) {
+        for (int32_t i = 0; i < snapshot->history_count; ++i) {
+            if (snapshot->history[i].rows.duration_offset_plus_one < 0)
+                return true;
+        }
+    }
+    return false;
+}
+
 int32_t mpd_hls_visit_compact_media_rows_utf8(const mpd_hls_compact_snapshot *snapshot, bool part,
     int32_t first, int32_t count, uint8_t *output, int32_t capacity, bool include_fields,
     mpd_hls_compact_row_visitor visitor, void *context)
@@ -352,6 +377,9 @@ int32_t mpd_hls_visit_compact_media_rows_utf8(const mpd_hls_compact_snapshot *sn
     int32_t total;
     if (current < 0 || retained < 0 || ckd_add(&total, current, retained) || first > total || count > total - first)
         return MPD_HLS_INVALID;
+
+    if (count > 1 && include_fields && !part && visit_has_range_column(snapshot, first, count))
+        return visit_range_column_rows(snapshot, first, count, output, capacity, visitor, context);
 
     // Keep a single duration table open for a short visit through one run.
     const mpd_hls_compact_rows *rows = part ? &snapshot->parts : &snapshot->segments;
@@ -370,4 +398,110 @@ int32_t mpd_hls_visit_compact_media_rows_utf8(const mpd_hls_compact_snapshot *sn
             return i + 1;
     }
     return count;
+}
+
+[[gnu::noinline]] static int32_t visit_range_column_rows(const mpd_hls_compact_snapshot *snapshot, int32_t first,
+    int32_t count, uint8_t *output, int32_t capacity, mpd_hls_compact_row_visitor visitor, void *context)
+{
+    int32_t visited = 0;
+    while (visited < count) {
+        const int32_t logical = first + visited;
+        int32_t ordinal = logical;
+        const mpd_hls_compact_span *span;
+        const mpd_hls_compact_rows *rows = hls_compact_find_rows(snapshot, false, &ordinal, &span);
+        if (!rows)
+            return MPD_HLS_INVALID;
+        if (rows->duration_offset_plus_one >= 0) {
+            mpd_hls_live_segment row;
+            const int32_t size = mpd_hls_write_compact_media_row_utf8(snapshot, false, logical, &row, output, capacity);
+            if (size < 0)
+                return size;
+            ++visited;
+            if (!visitor(context, logical, &row, output, size))
+                return visited;
+            continue;
+        }
+
+        int32_t run = hls_compact_run_index(rows, ordinal);
+        hls_range_reader ranges;
+        if (run < 0 || !hls_range_open(rows, &ranges))
+            return MPD_HLS_INVALID;
+        uint32_t range_start = ordinal ? hls_range_cell(&ranges, ordinal - 1) : 0;
+        const int32_t available = span ? span->first + span->count - ordinal : rows->count - ordinal;
+        const int32_t batch = available < count - visited ? available : count - visited;
+        const int32_t end = ordinal + batch;
+
+        const uint8_t *fixed = NULL;
+        int32_t fixed_size = 0;
+        if (hls_rows_packed(rows)) {
+            hls_packed_header header;
+            uint8_t *layout, *body;
+            if (!hls_packed_open(rows, &header, &layout, &body) || end > header.count)
+                return MPD_HLS_INVALID;
+            if (header.mode == hls_packed_affixes && header.unit == 0 && !header.affix_token_bytes) {
+                fixed = layout;
+                fixed_size = header.head + header.tail;
+            }
+        } else if (!rows->urls) {
+            mpd_hls_live_text url;
+            if (url_at(rows, ordinal, &url) && url.length > 0) {
+                fixed = url.bytes;
+                fixed_size = url.length;
+            }
+        }
+
+#if defined(__SSE2__)
+        int32_t fixed_end_offset = 0;
+        __m128i first_lo, first_hi, last_lo, last_hi;
+        if (fixed && output && fixed_size <= capacity && fixed_size > 32 && fixed_size <= 64) {
+            // The caller can edit its output buffer between callbacks.
+            fixed_end_offset = fixed_size - 32;
+            first_lo = _mm_loadu_si128((const __m128i_u *)fixed);
+            first_hi = _mm_loadu_si128((const __m128i_u *)(fixed + 16));
+            last_lo = _mm_loadu_si128((const __m128i_u *)(fixed + fixed_end_offset));
+            last_hi = _mm_loadu_si128((const __m128i_u *)(fixed + fixed_end_offset + 16));
+        }
+#endif
+
+        for (; ordinal < end; ++ordinal) {
+            while (run < rows->run_count - 1 && rows->runs[run + 1].first <= ordinal) {
+                if (rows->runs[run + 1].first <= rows->runs[run].first)
+                    return MPD_HLS_INVALID;
+                ++run;
+            }
+            mpd_hls_live_segment row;
+            const uint32_t range_end = hls_range_cell(&ranges, ordinal);
+            if (!compact_fields_at(rows->runs + run, ordinal, span, &row) ||
+                !hls_range_project(&ranges, range_start, range_end, &row))
+                return MPD_HLS_INVALID;
+            range_start = range_end;
+
+            int32_t size;
+            if (fixed) {
+                size = fixed_size;
+                if (output) {
+                    if (size > capacity)
+                        return MPD_HLS_CAPACITY;
+#if defined(__SSE2__)
+                    if (fixed_end_offset != 0) {
+                        _mm_storeu_si128((__m128i_u *)output, first_lo);
+                        _mm_storeu_si128((__m128i_u *)(output + 16), first_hi);
+                        _mm_storeu_si128((__m128i_u *)(output + fixed_end_offset), last_lo);
+                        _mm_storeu_si128((__m128i_u *)(output + fixed_end_offset + 16), last_hi);
+                    } else
+#endif
+                        __builtin_memcpy(output, fixed, (size_t)size);
+                }
+            } else {
+                size = hls_compact_write_row_url(rows, ordinal, output, capacity);
+                if (size < 0)
+                    return size;
+            }
+            row.url = (mpd_hls_live_text){output, output ? size : 0};
+            const int32_t logical_row = first + visited++;
+            if (!visitor(context, logical_row, &row, output, size))
+                return visited;
+        }
+    }
+    return visited;
 }

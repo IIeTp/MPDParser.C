@@ -12,7 +12,7 @@ typedef struct {
     mpd_hls_media_capacity rows;
     int32_t text_bytes, segment_urls, part_urls, history_spans;
     int32_t segment_runs, part_runs; // Safe capacities for the timing run arrays.
-    // Included in text_bytes. A nonzero plan stores exact durations apart from timing runs.
+    // Included in text_bytes. Legacy sizing uses these plans for exact durations.
     mpd_hls_duration_storage segment_durations, part_durations;
 } mpd_hls_media_storage;
 
@@ -48,7 +48,7 @@ typedef struct {
     mpd_hls_live_text prefix;
     mpd_hls_line shared_url;
     int32_t count, run_count, text_length;
-    int32_t duration_offset_plus_one;
+    int32_t duration_offset_plus_one; // Private row data reference.
 } mpd_hls_compact_rows;
 
 typedef struct {
@@ -114,6 +114,13 @@ typedef struct {
 int32_t mpd_hls_measure_packed_media_utf8(const uint8_t *source, int32_t length,
     const uint8_t *effective_url, int32_t url_length, const mpd_hls_compact_snapshot *previous,
     const mpd_hls_compact_workspace *expansion, mpd_hls_packed_media_storage *result);
+// Optionally includes a range column for consecutive explicit segment ranges.
+// Use the returned plan with mpd_hls_read_packed_media_utf8 and read rows through
+// the accessors. The segment duration slot describes this private column when selected.
+int32_t mpd_hls_measure_packed_media_with_ranges_utf8(const uint8_t *source, int32_t length,
+    const uint8_t *effective_url, int32_t url_length, const mpd_hls_compact_snapshot *previous,
+    const mpd_hls_compact_workspace *expansion, mpd_hls_packed_media_storage *result);
+
 int32_t mpd_hls_read_packed_media_utf8(const uint8_t *source, int32_t length,
     const uint8_t *effective_url, int32_t url_length, const mpd_hls_compact_snapshot *previous,
     const mpd_hls_compact_workspace *workspace, const mpd_hls_packed_media_storage *storage,
