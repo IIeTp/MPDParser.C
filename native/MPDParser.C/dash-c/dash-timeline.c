@@ -917,9 +917,9 @@ static int32_t pattern_end_lower_bound(dash_xml_view xml, const dash_pattern_dec
 [[gnu::always_inline]] static inline int32_t plan_pattern_window_for_output(dash_xml_view xml, int32_t begin,
     int32_t end, int64_t period_last_start, int32_t skip, int32_t budget, int32_t max_declarations,
     mpd_dash_timeline_run *runs, int32_t capacity, dash_timeline_window *window, dash_live_filter *filter,
-    int32_t live_status, mpd_dash_live_range *available, ordered_timing_output *ordered, timing_run_visit *visit)
+    int32_t live_status, mpd_dash_live_range *available, ordered_timing_output *ordered, bool visiting)
 {
-    if (visit)
+    if (visiting)
         return MPD_DASH_COMPACT_UNSUPPORTED;
     if (ordered)
         return plan_ordered_pattern_window(xml, begin, end, period_last_start, skip, budget, max_declarations,
@@ -1063,7 +1063,7 @@ static const dash_timeline_checkpoint *starting_checkpoint(const dash_timeline_i
         if (status < 0)
             return status == TIMELINE_PATTERN
                 ? plan_pattern_window_for_output(xml, timeline + 1, end, period_last_start, skip, budget,
-                    max_declarations, runs, capacity, window, filter, live_status, available, ordered, visit)
+                    max_declarations, runs, capacity, window, filter, live_status, available, ordered, visit != NULL)
                 : status;
         ++result.declarations;
         if (remaining > 0 && result.declarations <= max_declarations) {
@@ -1128,7 +1128,7 @@ static const dash_timeline_checkpoint *starting_checkpoint(const dash_timeline_i
     if (status < 0)
         return status == TIMELINE_PATTERN
             ? plan_pattern_window_for_output(xml, timeline + 1, end, period_last_start, skip, budget,
-                max_declarations, runs, capacity, window, filter, live_status, available, ordered, visit)
+                max_declarations, runs, capacity, window, filter, live_status, available, ordered, visit != NULL)
             : status;
     // Validate the unselected tail before reporting declaration or live errors.
     if (result.declarations > max_declarations)

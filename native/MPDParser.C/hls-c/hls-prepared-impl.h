@@ -827,14 +827,17 @@ static void visit_history_row(void *context, bool part, int32_t ordinal, const m
         state->map = map;
         state->key = key;
         if (row->sequence == state->sequence - 1) {
-            if (row->url.length > visit->rows->url_capacity) {
-                replay->status = MPD_HLS_CAPACITY;
-                return;
+            if ((row->flags & MPD_HLS_LIVE_HAS_RANGE) && row->url.length <= visit->rows->url_capacity) {
+                uint8_t *saved = visit->rows->segment_urls[*count & 1];
+                __builtin_memcpy(saved, row->url.bytes, (size_t)row->url.length);
+                visit->previous_segment = *row;
+                visit->previous_segment.url.bytes = saved;
+            } else {
+                // Only report coordinates are needed when the next row
+                // cannot continue this byte range.
+                visit->previous_segment.sequence = row->sequence;
+                visit->previous_segment.flags = 0;
             }
-            uint8_t *saved = visit->rows->segment_urls[*count & 1];
-            __builtin_memcpy(saved, row->url.bytes, (size_t)row->url.length);
-            visit->previous_segment = *row;
-            visit->previous_segment.url.bytes = saved;
         }
     }
     visit->callback(visit->context, part, (*count)++, row);

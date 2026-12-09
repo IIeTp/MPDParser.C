@@ -179,6 +179,44 @@ static void check_variable_replay(void)
         past.read_bytes < past.length);
 }
 
+static void check_narrow_update(void)
+{
+    static const uint8_t previous[] =
+        "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:20\n"
+        "#EXTINF:4,\n#EXT-X-BYTERANGE:32@0\nlong-name-for-the-retained-segment.mp4\n";
+    static const uint8_t delta[] =
+        "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:20\n"
+        "#EXT-X-SKIP:SKIPPED-SEGMENTS=1\n#EXTINF:4,\n#EXT-X-BYTERANGE:8\ns.ts\n";
+    source_memory past = {.text = previous, .length = sizeof previous - 1};
+    source_memory fresh = {.text = delta, .length = sizeof delta - 1};
+    compact_memory ordinary_past, ordinary_fresh;
+    const mpd_hls_compact_workspace previous_work = compact_work(&ordinary_past), update_work = compact_work(&ordinary_fresh);
+    mpd_hls_compact_snapshot old, reference;
+    assert(read_compact(&past, NULL, &previous_work, &old) == 0);
+    assert(read_compact(&fresh, &old, &update_work, &reference) == 0);
+
+    uint8_t window[128], retained[128], pending[16];
+    const mpd_hls_seekable_source first = {.read_at = read_at, .context = &past, .length = past.length,
+        .window = window, .retained = retained, .pending = pending, .window_capacity = sizeof window,
+        .retained_capacity = sizeof retained, .pending_capacity = sizeof pending};
+    mpd_hls_seekable_source update = first;
+    update.context = &fresh;
+    update.length = fresh.length;
+    mpd_hls_prepared_media_source prepared;
+    assert(mpd_hls_prepare_media_source_utf8(&first, base, sizeof base - 1, &prepared) == 0);
+    visit_memory visited_past;
+    const mpd_hls_live_workspace first_media = media_work(&visited_past), update_media = {0};
+    const mpd_hls_stream_row_workspace first_rows = row_work(&visited_past);
+    const mpd_hls_stream_history history = {.prepared = &prepared, .workspace = &first_media, .rows = &first_rows};
+    uint8_t urls[2][sizeof "https://example.test/a/s.ts" - 1];
+    const mpd_hls_stream_row_workspace update_rows = {.segment_urls = {urls[0], urls[1]}, .url_capacity = sizeof urls[0]};
+    visit_check check = {.reference = &reference};
+    mpd_hls_live_snapshot result;
+    assert(mpd_hls_visit_delta_source_utf8(&update, base, sizeof base - 1, &history,
+        &update_media, &update_rows, check_row, &check, &result) == 0);
+    assert(check.count[0] == 2 && check.count[1] == 0 && result.segment_count == 2);
+}
+
 int main(void)
 {
     static const uint8_t previous[] =
@@ -276,5 +314,6 @@ int main(void)
         &update_media, &update_rows, check_row, &check, &result) == 0);
     assert(check.count[0] == 1 && check.count[1] == 0 && past.read_bytes < past.length);
     check_variable_replay();
+    check_narrow_update();
     puts("HLS delta streaming preserves retained rows, ranges, metadata order and DATE-RANGE updates.");
 }
