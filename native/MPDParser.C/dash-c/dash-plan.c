@@ -4239,16 +4239,59 @@ int32_t dash_plan_sequence_recipe(const mpd_dash_snapshot *snapshot, int32_t ord
         NULL, NULL, true, result);
 }
 
+static inline bool valid_batch(const mpd_dash_snapshot *snapshot, const mpd_dash_track_plan_request *requests,
+    int32_t request_count, const mpd_dash_timeline_run *runs, int32_t run_capacity, int32_t *completed)
+{
+    if (!completed)
+        return false;
+    *completed = 0;
+    return snapshot && request_count >= 0 && (request_count == 0 || requests) &&
+        run_capacity >= 0 && (run_capacity == 0 || runs);
+}
+
+[[clang::always_inline]] static inline int32_t plan_batch_request(const mpd_dash_snapshot *snapshot,
+    const mpd_dash_track_plan_request *request, const mpd_dash_plan_workspace *workspace, prepared_timeline *prepared)
+{
+    switch (request->mode) {
+    case MPD_DASH_PLAN_EXPANDED:
+        return plan_snapshot_impl(snapshot, request->ordinal, request->options, workspace,
+            request->list, NULL, NULL, NULL, NULL, NULL, prepared, false, request->expanded_result);
+    case MPD_DASH_PLAN_COMPACT:
+        return plan_compact_snapshot_track(snapshot, request->ordinal, request->options, workspace,
+            request->compact, prepared, request->compact_result);
+    case MPD_DASH_PLAN_RECIPE:
+        return plan_recipe_snapshot_track(snapshot, request->ordinal, request->options, workspace,
+            request->recipe, request->previous_runs, request->previous_run_count,
+            request->reused_runs, prepared, false, request->recipe_result);
+    default:
+        return MPD_DASH_INVALID;
+    }
+}
+
+[[gnu::noinline]] static int32_t plan_snapshot_track_uncached(const mpd_dash_snapshot *snapshot,
+    const mpd_dash_track_plan_request *request, mpd_dash_timeline_run *runs, int32_t run_capacity, int32_t *completed)
+{
+    const mpd_dash_plan_workspace *workspace = request->workspace;
+    mpd_dash_plan_workspace shared;
+    if (workspace && !workspace->source_runs) {
+        shared = *workspace;
+        shared.runs = runs;
+        shared.run_capacity = run_capacity;
+        workspace = &shared;
+    }
+    const int32_t status = plan_batch_request(snapshot, request, workspace, NULL);
+    if (status < 0)
+        return status;
+    ++*completed;
+    return 0;
+}
+
 [[gnu::noinline]] static int32_t plan_snapshot_tracks(const mpd_dash_snapshot *snapshot,
     const mpd_dash_track_plan_request *requests, int32_t request_count,
     mpd_dash_timeline_run *runs, int32_t run_capacity, int32_t *completed, prepared_template *compiled,
     prepared_raw_timeline *raw_timeline)
 {
-    if (!completed)
-        return MPD_DASH_INVALID;
-    *completed = 0;
-    if (!snapshot || request_count < 0 || (request_count > 0 && !requests) ||
-        run_capacity < 0 || (run_capacity > 0 && !runs))
+    if (!valid_batch(snapshot, requests, request_count, runs, run_capacity, completed))
         return MPD_DASH_INVALID;
 
     prepared_timeline cache;
@@ -4274,24 +4317,7 @@ int32_t dash_plan_sequence_recipe(const mpd_dash_snapshot *snapshot, int32_t ord
             raw_timeline->next_ordinal = remaining > 0 ? requests[i + 1].ordinal : -1;
             raw_timeline->following_ordinal = remaining > 1 ? requests[i + 2].ordinal : -1;
         }
-        int32_t status;
-        switch (request->mode) {
-        case MPD_DASH_PLAN_EXPANDED:
-            status = plan_snapshot_impl(snapshot, request->ordinal, request->options, workspace,
-                request->list, NULL, NULL, NULL, NULL, NULL, prepared, false, request->expanded_result);
-            break;
-        case MPD_DASH_PLAN_COMPACT:
-            status = plan_compact_snapshot_track(snapshot, request->ordinal, request->options, workspace,
-                request->compact, prepared, request->compact_result);
-            break;
-        case MPD_DASH_PLAN_RECIPE:
-            status = plan_recipe_snapshot_track(snapshot, request->ordinal, request->options, workspace,
-                request->recipe, request->previous_runs, request->previous_run_count,
-                request->reused_runs, prepared, false, request->recipe_result);
-            break;
-        default:
-            return MPD_DASH_INVALID;
-        }
+        const int32_t status = plan_batch_request(snapshot, request, workspace, prepared);
         if (status < 0)
             return status;
         ++*completed;
@@ -4304,8 +4330,14 @@ int32_t dash_plan_sequence_recipe(const mpd_dash_snapshot *snapshot, int32_t ord
     mpd_dash_timeline_run *runs, int32_t run_capacity, int32_t *completed)
 {
     prepared_raw_timeline raw_timeline;
-    if (request_count < 4)
-        return plan_snapshot_tracks(snapshot, requests, request_count, runs, run_capacity, completed, NULL, &raw_timeline);
+    return plan_snapshot_tracks(snapshot, requests, request_count, runs, run_capacity, completed, NULL, &raw_timeline);
+}
+
+[[gnu::noinline]] static int32_t plan_snapshot_tracks_with_template_storage(const mpd_dash_snapshot *snapshot,
+    const mpd_dash_track_plan_request *requests, int32_t request_count,
+    mpd_dash_timeline_run *runs, int32_t run_capacity, int32_t *completed)
+{
+    prepared_raw_timeline raw_timeline;
     prepared_template compiled[2];
     compiled[0].token = NULL;
     compiled[1].token = NULL;
@@ -4316,9 +4348,13 @@ int32_t mpd_dash_plan_snapshot_tracks_utf8(const mpd_dash_snapshot *snapshot,
     const mpd_dash_track_plan_request *requests, int32_t request_count,
     mpd_dash_timeline_run *runs, int32_t run_capacity, int32_t *completed)
 {
-    if (request_count < 2)
-        return plan_snapshot_tracks(snapshot, requests, request_count, runs, run_capacity, completed, NULL, NULL);
-    return plan_snapshot_tracks_with_raw_storage(snapshot, requests, request_count, runs, run_capacity, completed);
+    if (request_count >= 4)
+        [[clang::musttail]] return plan_snapshot_tracks_with_template_storage(snapshot, requests, request_count, runs, run_capacity, completed);
+    if (request_count >= 2)
+        return plan_snapshot_tracks_with_raw_storage(snapshot, requests, request_count, runs, run_capacity, completed);
+    if (!valid_batch(snapshot, requests, request_count, runs, run_capacity, completed))
+        return MPD_DASH_INVALID;
+    return request_count == 0 ? 0 : plan_snapshot_track_uncached(snapshot, requests, runs, run_capacity, completed);
 }
 
 static inline bool read_recipe_request(const mpd_dash_recipe_plan *plan, const mpd_dash_recipe_workspace *saved,

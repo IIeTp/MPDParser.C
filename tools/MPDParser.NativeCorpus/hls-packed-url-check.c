@@ -366,6 +366,47 @@ static void check_signed_affixes(typeof(&mpd_hls_measure_packed_media_utf8) meas
     free(arena);
 }
 
+static void check_wide_affixes(typeof(&mpd_hls_measure_packed_media_utf8) measure,
+    typeof(&mpd_hls_read_packed_media_utf8) read, typeof(&mpd_hls_write_compact_media_row_utf8) write)
+{
+    enum { count = 64, tail_bytes = 1110, capacity = 1280 };
+    char tail[tail_bytes + 1];
+    memset(tail, 'q', tail_bytes);
+    tail[tail_bytes] = 0;
+    uint8_t *source = malloc((size_t)count * capacity + 64);
+    assert(source);
+    int32_t used = sprintf((char *)source, "#EXTM3U\n#EXT-X-TARGETDURATION:4\n");
+    for (int32_t i = 0; i < count; ++i)
+        used += sprintf((char *)source + used, "#EXTINF:4,\nclip-%03d.m4s?state=%s\n", i, tail);
+
+    mpd_hls_packed_media_storage plan;
+    assert(measure(source, used, base, sizeof base - 1, NULL, NULL, &plan) == 0);
+    assert(plan.segments.bytes > 0 && plan.media.text_bytes < 4 * 1024);
+    assert(plan.media.segment_runs == 1 && plan.media.segment_urls == 0);
+    uint8_t *arena = malloc((size_t)plan.media.text_bytes);
+    assert(arena);
+    mpd_hls_compact_run run;
+    const mpd_hls_compact_workspace workspace = {
+        .media = {.bytes = arena, .byte_capacity = plan.media.text_bytes},
+        .segments = {.runs = &run, .run_capacity = 1, .capacity = count}
+    };
+    mpd_hls_compact_snapshot snapshot;
+    assert(read(source, used, base, sizeof base - 1, NULL, &workspace, &plan, &snapshot) == 0);
+    memset(source, 0, (size_t)used);
+    free(source);
+
+    for (int32_t i = 0; i < count; ++i) {
+        char expected[capacity];
+        uint8_t output[capacity];
+        const int32_t length = sprintf(expected, "%sclip-%03d.m4s?state=%s", directory, i, tail);
+        assert(write(&snapshot, false, i, NULL, NULL, 0) == length);
+        assert(write(&snapshot, false, i, NULL, output, length - 1) == MPD_HLS_CAPACITY);
+        assert(write(&snapshot, false, i, NULL, output, length) == length);
+        assert(memcmp(expected, output, (size_t)length) == 0);
+    }
+    free(arena);
+}
+
 int test_main(int argc, test_path_char **argv)
 {
     const test_library library = argc == 2 ? test_library_open(argv[1]) : NULL;
@@ -379,6 +420,7 @@ int test_main(int argc, test_path_char **argv)
     assert(measure && read && write);
     check_mixed_long_urls(measure, read, write, false);
     check_mixed_long_urls(measure, read, write, true);
+    check_wide_affixes(measure, read, write);
     check_unpacked_sum_overflow(measure);
     check_hex_widths(measure, read, write);
     check_owned_long_urls(measure, read, write, false);

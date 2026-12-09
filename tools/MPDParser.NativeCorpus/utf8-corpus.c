@@ -361,31 +361,6 @@ static int32_t plan_dash_track(const mpd_dash_snapshot *snapshot, const dash_sou
         result);
 }
 
-static bool check_single_timeline_buffer(const mpd_dash_snapshot *snapshot, const dash_source_plan *source, int32_t track,
-    const mpd_dash_plan_options *options, const mpd_dash_plan_workspace *work, const mpd_dash_track_plan *expected)
-{
-    corpus_heap.phase = "dash-timeline-window-comparison";
-    mpd_dash_plan_workspace single = *work;
-    single.source_runs = NULL;
-    single.segment_capacity = expected->segment_count;
-    single.url_capacity = expected->url_bytes;
-    single.segments = array_malloc((size_t)single.segment_capacity, sizeof(*single.segments));
-    single.urls = array_malloc((size_t)single.url_capacity, 1);
-
-    mpd_dash_track_plan actual;
-    int32_t status = plan_dash_track(snapshot, source, track, options, &single, NULL, &actual);
-    bool same = status == 0 && equal_dash_plan(&actual, expected);
-    if (same && actual.url_bytes)
-        same = memcmp(single.urls, work->urls, (size_t)actual.url_bytes) == 0;
-    for (int32_t i = 0; same && i < actual.segment_count; ++i) {
-        const mpd_dash_plan_segment *left = single.segments + i, *right = work->segments + i;
-        same = equal_dash_segment(left, right);
-    }
-    release_corpus_heap(single.urls);
-    release_corpus_heap(single.segments);
-    return same;
-}
-
 static bool equal_list_output(const mpd_dash_plan_workspace *left, const mpd_dash_track_plan *actual,
     const mpd_dash_plan_workspace *right, const mpd_dash_track_plan *expected)
 {
@@ -461,7 +436,8 @@ static bool check_list_workspace(const mpd_dash_snapshot *snapshot, const dash_s
 }
 
 static bool check_compact_template(const mpd_dash_snapshot *snapshot, int32_t track,
-    const mpd_dash_plan_options *options, const mpd_dash_plan_workspace *work, const mpd_dash_track_plan *expected)
+    const mpd_dash_plan_options *options, const mpd_dash_plan_workspace *work, const mpd_dash_track_plan *expected,
+    bool reuse_urls)
 {
     corpus_heap.phase = "dash-compact-comparison";
     const int32_t run_limit = work->run_capacity > 0 ? work->run_capacity : 1;
@@ -475,7 +451,8 @@ static bool check_compact_template(const mpd_dash_snapshot *snapshot, int32_t tr
     target.segment_capacity = 0;
     target.source_runs = NULL;
     target.url_capacity = expected->url_bytes;
-    target.urls = array_malloc((size_t)target.url_capacity, 1);
+    if (!reuse_urls)
+        target.urls = array_malloc((size_t)target.url_capacity, 1);
 
     mpd_dash_compact_plan plan;
     int32_t status;
@@ -491,7 +468,7 @@ static bool check_compact_template(const mpd_dash_snapshot *snapshot, int32_t tr
     if (status == 0) {
         const mpd_dash_track_plan *actual = &plan.track;
         same = equal_dash_plan(actual, expected);
-        if (same && actual->url_bytes)
+        if (same && actual->url_bytes && !reuse_urls)
             same = memcmp(target.urls, work->urls, (size_t)actual->url_bytes) == 0;
         for (int32_t i = actual->segment_count; same && i > 0;) {
             --i;
@@ -502,7 +479,8 @@ static bool check_compact_template(const mpd_dash_snapshot *snapshot, int32_t tr
         }
     }
 
-    release_corpus_heap(target.urls);
+    if (!reuse_urls)
+        release_corpus_heap(target.urls);
     release_corpus_heap(packed.runs);
     release_corpus_heap(packed.url_ends);
     return same;
@@ -517,9 +495,40 @@ static bool equal_recipe_location(mpd_dash_location left, const uint8_t *left_ur
              (size_t)left.length) == 0);
 }
 
-static bool check_recipe_template(const mpd_dash_snapshot *snapshot, int32_t track,
-    const mpd_dash_plan_options *options, const mpd_dash_plan_workspace *work, const mpd_dash_track_plan *expected)
+static bool equal_recipe_rows(const mpd_dash_recipe_plan *recipe, const mpd_dash_recipe_workspace *saved,
+    const uint8_t *stored_urls, const mpd_dash_plan_workspace *work, const mpd_dash_track_plan *plan,
+    uint8_t *url, const int32_t *offsets)
 {
+    for (int32_t i = plan->segment_count; i > 0;) {
+        --i;
+        const mpd_dash_plan_segment *reference = work->segments + i;
+        mpd_dash_plan_segment segment;
+        if ((offsets && (reference->resource.offset != offsets[i] || !check_location(work, plan, reference->resource))) ||
+            api.dash_recipe_segment(recipe, saved, stored_urls, i, url, recipe->max_url_bytes, &segment) !=
+                reference->resource.length || segment.number != reference->number || segment.time != reference->time ||
+            segment.duration != reference->duration ||
+            !equal_recipe_location(segment.resource, url, reference->resource, work->urls))
+            return false;
+    }
+    return true;
+}
+
+static bool equal_recipe_fixed_urls(const mpd_dash_track_plan *recipe, const uint8_t *stored_urls,
+    const mpd_dash_track_plan *plan, const uint8_t *urls)
+{
+    return equal_recipe_location(plan->base_url, urls, recipe->base_url, stored_urls) &&
+        equal_recipe_location(plan->media, urls, recipe->media, stored_urls) &&
+        equal_recipe_location(plan->initialization, urls, recipe->initialization, stored_urls) &&
+        equal_recipe_location(plan->index, urls, recipe->index, stored_urls);
+}
+
+static bool check_recipe_template(const mpd_dash_snapshot *snapshot, const dash_source_plan *source, int32_t track,
+    const mpd_dash_plan_options *options, const mpd_dash_plan_workspace *work, const mpd_dash_track_plan *expected,
+    bool compare_single)
+{
+    const bool reuse_urls = expected->kind == MPD_DASH_ADDRESS_TEMPLATE && expected->url_bytes > 32768;
+    if (!reuse_urls && !check_compact_template(snapshot, track, options, work, expected, false))
+        return false;
     corpus_heap.phase = "dash-recipe-comparison";
     mpd_dash_recipe_workspace recipe = {
         .run_capacity = work->run_capacity > 0 ? work->run_capacity : 1, .part_capacity = work->part_capacity
@@ -551,20 +560,30 @@ static bool check_recipe_template(const mpd_dash_snapshot *snapshot, int32_t tra
         same = actual->kind == expected->kind && actual->timescale == expected->timescale &&
             actual->presentation_time_offset == expected->presentation_time_offset &&
             actual->segment_count == expected->segment_count && plan.max_url_bytes >= 0 &&
-            equal_recipe_location(actual->base_url, stored.urls, expected->base_url, work->urls) &&
-            equal_recipe_location(actual->media, stored.urls, expected->media, work->urls) &&
-            equal_recipe_location(actual->initialization, stored.urls, expected->initialization, work->urls) &&
-            equal_recipe_location(actual->index, stored.urls, expected->index, work->urls);
-        if (same && actual->segment_count > 0) {
-            uint8_t *url = array_malloc((size_t)plan.max_url_bytes, 1);
-            for (int32_t i = actual->segment_count; same && i > 0;) {
-                --i;
-                const mpd_dash_plan_segment *reference = work->segments + i;
-                mpd_dash_plan_segment segment;
-                same = api.dash_recipe_segment(&plan, &recipe, stored.urls, i, url, plan.max_url_bytes, &segment) ==
-                    reference->resource.length && segment.number == reference->number &&
-                    segment.time == reference->time && segment.duration == reference->duration &&
-                    equal_recipe_location(segment.resource, url, reference->resource, work->urls);
+            equal_recipe_fixed_urls(actual, stored.urls, expected, work->urls);
+        if (same) {
+            uint8_t *url = actual->segment_count > 0 ? array_malloc((size_t)plan.max_url_bytes, 1) : NULL;
+            same = equal_recipe_rows(&plan, &recipe, stored.urls, work, expected, url, NULL);
+            if (same && reuse_urls)
+                same = check_compact_template(snapshot, track, options, work, expected, true) &&
+                    equal_recipe_fixed_urls(actual, stored.urls, expected, work->urls) &&
+                    equal_recipe_rows(&plan, &recipe, stored.urls, work, expected, url, NULL);
+            if (same && compare_single) {
+                corpus_heap.phase = "dash-timeline-window-comparison";
+                // The verified recipe supplies every row and URL after the single-buffer pass reuses the output.
+                int32_t *offsets = array_malloc((size_t)actual->segment_count, sizeof(*offsets));
+                for (int32_t i = 0; i < actual->segment_count; ++i)
+                    offsets[i] = work->segments[i].resource.offset;
+                mpd_dash_plan_workspace single = *work;
+                single.source_runs = NULL;
+                single.segment_capacity = expected->segment_count;
+                single.url_capacity = expected->url_bytes;
+                mpd_dash_track_plan replay;
+                same = plan_dash_track(snapshot, source, track, options, &single, NULL, &replay) == 0 &&
+                    equal_dash_plan(&replay, expected) &&
+                    equal_recipe_fixed_urls(actual, stored.urls, &replay, single.urls) &&
+                    equal_recipe_rows(&plan, &recipe, stored.urls, &single, &replay, url, offsets);
+                release_corpus_heap(offsets);
             }
             release_corpus_heap(url);
         }
@@ -716,13 +735,11 @@ static bool check_dash_ready(const char *path, const mpd_dash_snapshot *snapshot
                 work.segments[3006].number == 3006 && work.segments[3006].time == INT64_C(6012000000);
         }
 
-        if (ok && plan.kind == MPD_DASH_ADDRESS_TEMPLATE &&
-            (strstr(path, "timeline-32768.mpd") || strstr(path, "dynamic-timeline.mpd") || sliced_timeline)) {
+        const bool compare_single = ok && plan.kind == MPD_DASH_ADDRESS_TEMPLATE &&
+            (strstr(path, "timeline-32768.mpd") || strstr(path, "dynamic-timeline.mpd") || sliced_timeline);
+        if (compare_single) {
             release_corpus_heap(work.source_runs);
             work.source_runs = NULL;
-            ok = check_single_timeline_buffer(snapshot, source, track, &defaults, &work, &plan);
-            if (!ok)
-                fprintf(stderr, "%s single-buffer DASH track %d differs.\n", path, track);
         }
 
         if (ok && sliced_timeline) {
@@ -732,13 +749,8 @@ static bool check_dash_ready(const char *path, const mpd_dash_snapshot *snapshot
                 ok = work.segments[i].number == i + 2 && work.segments[i].time == times[i];
         }
 
-        if (ok && !check_compact_template(snapshot, track, &defaults, &work, &plan)) {
-            fprintf(stderr, "%s compact DASH track %d differs.\n", path, track);
-            ok = false;
-        }
-
-        if (ok && !check_recipe_template(snapshot, track, &defaults, &work, &plan)) {
-            fprintf(stderr, "%s DASH recipe track %d differs.\n", path, track);
+        if (ok && !check_recipe_template(snapshot, source, track, &defaults, &work, &plan, compare_single)) {
+            fprintf(stderr, "%s DASH template comparisons differ for track %d.\n", path, track);
             ok = false;
         }
 
@@ -822,6 +834,24 @@ static void set_dash_test_tokens(mpd_dash_workspace *work, int32_t capacity)
     work->names = array_malloc((size_t)capacity, sizeof(*work->names));
 }
 
+[[gnu::noinline]] static int32_t count_dash_buffered_tokens(const uint8_t *input, int32_t length)
+{
+    mpd_xml_token block[1024];
+    int32_t resume = 0, total = 0;
+    for (;;) {
+        mpd_xml_progress progress = {0};
+        const int32_t written = api.dash_scan(input, length, block, sizeof block / sizeof *block, resume, &progress);
+        if (written >= 0)
+            return written <= INT32_MAX - total ? total + written : 0;
+        // The standalone lexer cannot count a DOCTYPE or resume within an oversized opening tag.
+        if (written != -2 || progress.written <= 0 || progress.written > INT32_MAX - total ||
+            progress.offset <= (resume & INT32_MAX) || progress.offset > length)
+            return 0;
+        total += progress.written;
+        resume = progress.offset | INT32_MIN;
+    }
+}
+
 static int32_t prepare_dash_buffered_workspace(const uint8_t *input, int32_t length, mpd_xml_name *nesting,
     mpd_dash_workspace *work)
 {
@@ -832,6 +862,7 @@ static int32_t prepare_dash_buffered_workspace(const uint8_t *input, int32_t len
     };
     work->scope = array_malloc((size_t)work->scope_capacity, sizeof(*work->scope));
     set_dash_test_tokens(work, 32);
+    bool count_tokens = clean_capacity == 0 && length > MPD_DASH_STREAM_MAX_INPUT;
     for (;;) {
         mpd_dash_document required = {0};
         const int32_t status = api.dash_read(input, length, INT32_MAX, work, &required);
@@ -851,6 +882,14 @@ static int32_t prepare_dash_buffered_workspace(const uint8_t *input, int32_t len
             work->scope_capacity *= 2;
             work->scope = array_malloc((size_t)work->scope_capacity, sizeof(*work->scope));
         } else {
+            if (count_tokens) {
+                count_tokens = false;
+                const int32_t tokens = count_dash_buffered_tokens(input, length);
+                if (tokens > work->token_capacity) {
+                    set_dash_test_tokens(work, tokens);
+                    continue;
+                }
+            }
             if (work->token_capacity >= length || work->token_capacity > INT32_MAX / 2)
                 return status;
             set_dash_test_tokens(work, work->token_capacity * 2);

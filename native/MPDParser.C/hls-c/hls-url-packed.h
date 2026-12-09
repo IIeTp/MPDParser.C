@@ -13,7 +13,7 @@ enum {
 };
 enum { hls_packed_hex_lower = 1, hls_packed_token_raw_tail = 2, hls_packed_base64url = 4 };
 enum { hls_packed_end8 = -1, hls_packed_end16 = -2, hls_packed_end32 = -4, hls_packed_block_rows = 32 };
-enum { hls_owned_url_marker = -1 };
+enum { hls_owned_url_marker = -1, hls_packed_affix_bytes = 1280 };
 
 typedef struct {
     int32_t mode, count, head, tail, unit, body;
@@ -29,19 +29,21 @@ typedef struct {
 
 typedef struct {
     mpd_url_numeric_recipe numeric;
-    uint8_t first[mpd_url_numeric_bytes];
+    uint8_t first[hls_packed_affix_bytes];
     mpd_hls_live_text first_reference;
     int64_t bytes;
     int32_t count, first_size, shortest, head, tail, token_width, token_suffix, hex_case;
     int32_t longest, first_raw_suffix;
     int32_t token_prefix;
     int32_t shared_rows;
-    bool fixed, disabled, numeric_valid, token_raw, base64url;
+    bool fixed, disabled, numeric_valid, token_raw, base64url, allow_wide, saw_wide;
 } hls_packed_probe;
 
 static_assert(MPD_HLS_PACKED_URL_HEADER_BYTES >= sizeof(hls_packed_header) +
     mpd_url_numeric_fields * sizeof(mpd_url_numeric_rule) +
     (mpd_url_numeric_fields + 1) * sizeof(uint16_t) + mpd_url_numeric_bytes, "packed URL storage header");
+static_assert(sizeof(hls_packed_header) + hls_packed_affix_bytes <= MPD_HLS_PACKED_URL_HEADER_BYTES,
+    "packed affix URL storage header");
 
 static inline int32_t hls_packed_hex_value(uint8_t byte, int32_t *letter_case)
 {
@@ -220,8 +222,11 @@ static inline int32_t hls_packed_observe(hls_packed_probe *probe, uint8_t *resol
         return MPD_HLS_CAPACITY;
     const bool first = probe->count == 1;
     if (size > mpd_url_numeric_bytes) {
-        probe->disabled = true;
-        return 0;
+        probe->saw_wide = probe->allow_wide;
+        if (!probe->allow_wide || size > hls_packed_affix_bytes) {
+            probe->disabled = true;
+            return 0;
+        }
     }
     if (probe->disabled)
         return 0;
@@ -235,6 +240,8 @@ static inline int32_t hls_packed_observe(hls_packed_probe *probe, uint8_t *resol
         probe->tail = size;
         probe->fixed = true;
         __builtin_memcpy(probe->first, url, (size_t)size);
+        if (size > mpd_url_numeric_bytes)
+            return 0;
         if (raw_tail.length) {
             probe->first_raw_suffix = (int32_t)raw_tail.length - 1;
         } else {
@@ -249,8 +256,12 @@ static inline int32_t hls_packed_observe(hls_packed_probe *probe, uint8_t *resol
         // A lane with just one new row has no URL recipe to store.
         return 0;
     }
-    if (probe->count == 2)
+    if (size > mpd_url_numeric_bytes) {
+        probe->numeric_valid = false;
+        probe->token_width = 0;
+    } else if (probe->count == 2 && probe->first_size <= mpd_url_numeric_bytes) {
         hls_packed_start_recipe(probe);
+    }
     if (size < probe->shortest)
         probe->shortest = size;
     if (size > probe->longest)
@@ -270,6 +281,14 @@ static inline int32_t hls_packed_observe(hls_packed_probe *probe, uint8_t *resol
     if (probe->tail > smaller)
         probe->tail = smaller;
     probe->tail = (int32_t)mpd_matching_suffix(probe->first + probe->first_size, url + available, (size_t)probe->tail);
+    // Large affixes may extend the shared literal, while the per-row core
+    // stays within its original limit. The common affixes can only shrink.
+    const int32_t common = probe->head + probe->tail;
+    const int32_t affixes = common < probe->shortest ? common : probe->shortest;
+    if (probe->saw_wide && probe->longest - affixes > mpd_url_numeric_bytes) {
+        probe->disabled = true;
+        return 0;
+    }
 
     if (probe->token_width != 0) {
         const int32_t width = probe->token_width, suffix = width + probe->token_suffix;
@@ -305,10 +324,12 @@ static inline int32_t hls_packed_header_size(const hls_packed_header *header)
     if (header->count <= 0 || header->head < 0 || header->tail < 0 || header->body < 0)
         return -1;
     if (header->mode == hls_packed_affixes) {
-        if (header->head > mpd_url_numeric_bytes || header->tail > mpd_url_numeric_bytes - header->head ||
-            header->affix_token_prefix > mpd_url_numeric_bytes - header->head - header->tail ||
+        const int32_t maximum = header->affix_token_bytes ? mpd_url_numeric_bytes : hls_packed_affix_bytes;
+        if (header->head > maximum || header->tail > maximum - header->head ||
+            header->affix_token_prefix > maximum - header->head - header->tail ||
             (header->affix_token_bytes == 0 && header->affix_token_prefix != 0) ||
-            header->unit > mpd_url_numeric_bytes - header->head - header->tail - header->affix_token_prefix ||
+            header->unit > mpd_url_numeric_bytes ||
+            header->unit > maximum - header->head - header->tail - header->affix_token_prefix ||
             (header->token_flags & ~(hls_packed_hex_lower | hls_packed_base64url)) ||
             (header->affix_token_bytes != 0 && (!hls_packed_valid_token(header->affix_token_bytes, header->token_flags) ||
                 header->token_suffix < header->tail || header->token_suffix > mpd_url_numeric_bytes)) ||
@@ -693,7 +714,9 @@ static inline int32_t hls_packed_write_open(hls_packed_header header, const uint
         const int32_t token_width = hls_packed_token_width(token_bytes, header.token_flags);
         const int32_t token_prefix = header.affix_token_prefix;
         const int32_t token_offset = core - token_bytes - (header.token_suffix - header.tail);
-        if (core > mpd_url_numeric_bytes - header.head - header.tail - (token_width - token_bytes) - token_prefix ||
+        const int32_t maximum = token_bytes ? mpd_url_numeric_bytes : hls_packed_affix_bytes;
+        if (core > mpd_url_numeric_bytes ||
+            core > maximum - header.head - header.tail - (token_width - token_bytes) - token_prefix ||
             (token_bytes && token_offset < 0))
             return MPD_HLS_INVALID;
         const int32_t size = header.head + core + header.tail + (token_width - token_bytes) + token_prefix;

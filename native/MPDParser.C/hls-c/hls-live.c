@@ -1100,14 +1100,14 @@ static int32_t resolve_packed_row(live_state *state, bool part, int32_t mode, bo
         const int32_t shared_head = writer->shared_head;
         const mpd_url_span tail = state->shared.length ? mpd_url_flat_relative_tail(text) : (mpd_url_span){0};
         if (tail.bytes && shared_head) {
-            if (tail.length > (size_t)(mpd_url_numeric_bytes - shared_head))
+            if (tail.length > (size_t)(hls_packed_affix_bytes - shared_head))
                 return MPD_HLS_CAPACITY;
             // The writer reads this tail synchronously. Its validated header already owns the directory.
             *url = (mpd_hls_live_text){tail.bytes, ~(int32_t)tail.length};
             return 0;
         }
         if (!tail.bytes && mpd_url_has_scheme(text)) {
-            if (text.length > mpd_url_numeric_bytes)
+            if (text.length > hls_packed_affix_bytes)
                 return MPD_HLS_CAPACITY;
             *url = (mpd_hls_live_text){text.bytes, (int32_t)text.length};
             return 0;
@@ -1116,8 +1116,8 @@ static int32_t resolve_packed_row(live_state *state, bool part, int32_t mode, bo
 
     const mpd_hls_compact_rows *rows = part ? &state->compact->parts : &state->compact->segments;
     const int32_t size = recipe_only
-        ? hls_packed_write(rows, rows->count, state->row_url, mpd_url_numeric_bytes)
-        : resolve_row_full(&state->base, state->shared, reference, !part, state->row_url, mpd_url_numeric_bytes, NULL);
+        ? hls_packed_write(rows, rows->count, state->row_url, hls_packed_affix_bytes)
+        : resolve_row_full(&state->base, state->shared, reference, !part, state->row_url, hls_packed_affix_bytes, NULL);
     if (size <= 0)
         return size < 0 ? size : MPD_HLS_INVALID;
     *url = (mpd_hls_live_text){state->row_url, size};
@@ -1159,7 +1159,7 @@ static bool previous_url_matches(const live_state *state, const mpd_hls_compact_
         return urls_across_prefixes(previous->url, previous_prefix, url, prefix);
     if (!hls_rows_packed(rows))
         return false;
-    uint8_t bytes[mpd_url_numeric_bytes];
+    uint8_t bytes[hls_packed_affix_bytes];
     const int32_t size = hls_compact_write_row_url(rows, ordinal, bytes, sizeof bytes);
     return size > 0 && hls_equal_urls(&prefix, (mpd_hls_live_text){bytes, size}, url);
 }
@@ -2425,6 +2425,8 @@ static int32_t measure_key(media_storage_measure *measure, packed_media_measure 
 }
 
 
+enum { ordinary_url_segment = 1u, ordinary_url_part = 2u };
+
 struct packed_media_measure {
     hls_packed_probe *segments, *parts;
     int32_t metadata_bytes;
@@ -2433,6 +2435,7 @@ struct packed_media_measure {
         hls_url_reference_cache references;
         int32_t sizes[compact_url_cache];
         bool flat[compact_url_cache];
+        uint8_t observed[compact_url_cache];
         int32_t bytes;
         bool available, stored_prefix;
     } ordinary;
@@ -2442,7 +2445,7 @@ struct packed_media_measure {
 // directory before subsequent tails. Its cache includes both lanes and
 // metadata, in event order, even while the packed probes treat them separately.
 static void measure_ordinary_url(const media_storage_measure *measure, packed_media_measure *packed,
-    mpd_hls_live_text uri, int32_t size, mpd_url_span flat)
+    mpd_hls_live_text uri, int32_t size, mpd_url_span flat, uint8_t lane)
 {
     const mpd_url_span shared = hls_url_prefix_after_first(measure->shared, packed->ordinary.references.next != 0);
     int32_t stored = size;
@@ -2466,6 +2469,7 @@ static void measure_ordinary_url(const media_storage_measure *measure, packed_me
     const unsigned slot = remember_url_reference(&packed->ordinary.references, uri);
     packed->ordinary.sizes[slot] = size;
     packed->ordinary.flat[slot] = flat.bytes != NULL;
+    packed->ordinary.observed[slot] = lane;
 }
 
 static int32_t measure_packed_metadata(packed_media_measure *measure, int32_t size)
@@ -2491,13 +2495,24 @@ static int32_t measure_packed_metadata(packed_media_measure *measure, int32_t si
 static int32_t measure_row_url(const media_storage_measure *measure, packed_media_measure *packed,
     hls_packed_probe *probe, mpd_hls_live_text uri, bool transient)
 {
+    const size_t maximum = probe->allow_wide ? hls_packed_affix_bytes : mpd_url_numeric_bytes;
     if (packed->ordinary.available && !probe->disabled &&
-        (probe->count == compact_url_cache || probe->count == 4 * compact_url_cache))
+        (probe->count == compact_url_cache || probe->count == 4 * compact_url_cache) &&
+        !packed->segments->saw_wide && !packed->parts->saw_wide)
         packed->ordinary.available = ordinary_trial_needed(probe);
     const int32_t cached = packed->ordinary.available ? find_url_reference(&packed->ordinary.references, uri) : -1;
     if (probe->disabled && cached >= 0) {
         probe->shared_rows += packed->ordinary.flat[cached];
         return hls_packed_observe(probe, NULL, packed->ordinary.sizes[cached], uri, (mpd_url_span){0}, 0);
+    }
+    const bool trimmed = probe == packed->segments;
+    const uint8_t lane = trimmed ? ordinary_url_segment : ordinary_url_part;
+    if (probe->saw_wide && cached >= 0 && !transient) {
+        // A stable reference already observed in this affix-only lane
+        // cannot change the measured prefix, suffix or width.
+        if (packed->ordinary.observed[cached] & lane)
+            return hls_packed_account_url(probe, packed->ordinary.sizes[cached]) ? 0 : MPD_HLS_CAPACITY;
+        packed->ordinary.observed[cached] |= lane;
     }
     if (!transient && !probe->disabled && probe->count >= 2 &&
         (cached >= 0 || !packed->ordinary.available) && probe->fixed && probe->head == probe->first_size &&
@@ -2509,7 +2524,6 @@ static int32_t measure_row_url(const media_storage_measure *measure, packed_medi
             ++probe->numeric.rows;
         return 0;
     }
-    const bool trimmed = probe == packed->segments;
     if (!trimmed && cached < 0 && is_space_text(uri))
         return MPD_HLS_INVALID;
     if (!transient && probe->count == 0)
@@ -2522,32 +2536,32 @@ static int32_t measure_row_url(const media_storage_measure *measure, packed_medi
         if (shared && shared <= (size_t)probe->head && hls_equal_bytes(probe->first, measure->shared.bytes, (int32_t)shared)) {
             const mpd_url_span tail = mpd_url_flat_relative_tail(text);
             const int32_t token_extent = probe->token_width ? probe->token_width + probe->token_suffix + probe->token_prefix : 0;
-            if (tail.bytes && tail.length <= mpd_url_numeric_bytes - shared && tail.length >= (size_t)probe->tail &&
+            if (tail.bytes && tail.length <= maximum - shared && tail.length >= (size_t)probe->tail &&
                 tail.length >= (size_t)token_extent) {
                 const int32_t size = (int32_t)(shared + tail.length);
                 if (packed->ordinary.available && cached < 0)
-                    measure_ordinary_url(measure, packed, uri, size, tail);
+                    measure_ordinary_url(measure, packed, uri, size, tail, lane);
                 return hls_packed_observe(probe, NULL, size, uri, tail, (int32_t)shared);
             }
         }
-        if (text.length <= mpd_url_numeric_bytes && mpd_url_has_scheme(text)) {
+        if (text.length <= maximum && mpd_url_has_scheme(text)) {
             if (packed->ordinary.available && cached < 0)
-                measure_ordinary_url(measure, packed, uri, (int32_t)text.length, (mpd_url_span){0});
+                measure_ordinary_url(measure, packed, uri, (int32_t)text.length, (mpd_url_span){0}, lane);
             return hls_packed_observe(probe, NULL, (int32_t)text.length, uri, text, 0);
         }
     }
-    uint8_t bytes[mpd_url_numeric_bytes];
+    uint8_t bytes[hls_packed_affix_bytes];
     mpd_url_span verbatim_tail = {0};
     int32_t size = resolve_row_full(&measure->base, measure->shared, uri, trimmed,
-        probe->disabled ? NULL : bytes, probe->disabled ? 0 : (int32_t)sizeof bytes, &verbatim_tail);
+        probe->disabled ? NULL : bytes, probe->disabled ? 0 : (int32_t)maximum, &verbatim_tail);
     if (size == MPD_HLS_CAPACITY)
         size = verbatim_tail.bytes ? (int32_t)(measure->shared.length + verbatim_tail.length)
             : resolve_row_full(&measure->base, measure->shared, uri, trimmed, NULL, 0, NULL);
     if (size <= 0)
         return size < 0 ? size : MPD_HLS_INVALID;
     if (packed->ordinary.available && cached < 0)
-        measure_ordinary_url(measure, packed, uri, size, verbatim_tail);
-    if (verbatim_tail.bytes && (probe->disabled || size > mpd_url_numeric_bytes))
+        measure_ordinary_url(measure, packed, uri, size, verbatim_tail, lane);
+    if (verbatim_tail.bytes && (probe->disabled || (size_t)size > maximum))
         ++probe->shared_rows;
     return hls_packed_observe(probe, bytes, size, uri, verbatim_tail, 0);
 }
@@ -2564,7 +2578,7 @@ static int32_t measure_packed_meta_url(media_storage_measure *measure, packed_me
     mpd_url_span flat = {0};
     const int32_t size = resolve_row_full(&measure->base, measure->shared, uri, false, NULL, 0, &flat);
     if (size >= 0 && packed->ordinary.available && find_url_reference(&packed->ordinary.references, uri) < 0)
-        measure_ordinary_url(measure, packed, uri, size, flat);
+        measure_ordinary_url(measure, packed, uri, size, flat, 0);
     return size < 0 ? size : measure_packed_metadata(packed, size);
 }
 
@@ -2816,18 +2830,37 @@ static int32_t prepare_compact_expansion(const uint8_t *source, int32_t length,
     return mpd_hls_prepare_expansion_replay_utf8(source, length, &options, work->expansion, lines);
 }
 
+typedef struct {
+    mpd_hls_media_storage ordinary;
+    int64_t narrow_floor;
+    bool saw_wide, ordinary_exact;
+} wide_media_storage_choice;
+
+static int64_t narrow_mixed_url_floor(const hls_packed_probe *wide, int32_t short_storage, size_t shared)
+{
+    // A wide lane cannot use the narrow packed layout. Even if every row
+    // borrows the directory, the narrow mixed plan keeps the row offsets.
+    int64_t text = wide->bytes;
+    if (wide->count > 2)
+        text -= (int64_t)(wide->count - 2) * (int64_t)shared;
+    const int64_t offsets = wide->count > 1 ? (int64_t)wide->count * (int64_t)sizeof(mpd_hls_line) : 0;
+    return short_storage + offsets + (text > 0 ? text : 0);
+}
+
 // Keep the two URL probes in separate stack frames for the freestanding build.
 __attribute__((noinline))
 static int32_t measure_packed_parts(const uint8_t *source, int32_t length, media_storage_measure *measure,
     const mpd_hls_compact_workspace *work, mpd_hls_expansion_lines lines, bool retained_metadata, bool can_use_ordinary,
-    hls_packed_probe *segments, mpd_hls_packed_media_storage *output)
+    hls_packed_probe *segments, wide_media_storage_choice *choice, mpd_hls_packed_media_storage *output)
 {
-    hls_packed_probe parts = {0};
+    hls_packed_probe parts = {.allow_wide = choice != NULL};
     packed_media_measure packed = {.segments = segments, .parts = &parts,
         .conservative_urls = lines.edit_count != 0 || retained_metadata, .ordinary.available = can_use_ordinary};
     // A prepared replay has already validated the original bytes, even without edits.
     int32_t status = lines.edit_count ? measure_expanded_storage(work, lines, measure, &packed, &output->media.rows)
         : measure_media_storage(source, length, &output->media.rows, measure, &packed, lines.source != NULL);
+    if (choice)
+        choice->saw_wide = segments->saw_wide || parts.saw_wide;
     if (status < 0)
         return status;
     if (!hls_packed_finish_probe(segments, &output->segments))
@@ -2835,10 +2868,27 @@ static int32_t measure_packed_parts(const uint8_t *source, int32_t length, media
     if (!hls_packed_finish_probe(&parts, &output->parts))
         output->media.part_urls = parts.count > 1 ? parts.count : 0;
     if (can_use_ordinary && !output->segments.bytes && !output->parts.bytes) {
+        // There is no packed layout to compare with the ordinary plan.
+        if (choice)
+            choice->saw_wide = false;
         if (packed.ordinary.available)
             return finish_ordinary_storage(measure, packed.ordinary.bytes, &output->media);
         // The ordinary estimator still handles any case not covered here.
         return MPD_HLS_CAPACITY;
+    }
+    if (choice && choice->saw_wide) {
+        const bool narrow_segments = !segments->saw_wide && output->segments.bytes != 0;
+        const bool narrow_parts = !parts.saw_wide && output->parts.bytes != 0;
+        if (narrow_segments)
+            choice->narrow_floor = narrow_mixed_url_floor(&parts, output->segments.bytes, measure->shared.length);
+        else if (narrow_parts)
+            choice->narrow_floor = narrow_mixed_url_floor(segments, output->parts.bytes, measure->shared.length);
+        else if (packed.ordinary.available) {
+            // Neither lane packs under the narrow limit. Its ordinary tally
+            // has already been measured in this pass.
+            choice->ordinary.rows = output->media.rows;
+            choice->ordinary_exact = finish_ordinary_storage(measure, packed.ordinary.bytes, &choice->ordinary) == 0;
+        }
     }
     // When every row URL is packed, playback's normalized URL cache sees
     // only metadata. Use its exact text budget when there is no prior prefix.
@@ -2864,18 +2914,18 @@ static int32_t measure_packed_parts(const uint8_t *source, int32_t length, media
 __attribute__((noinline))
 static int32_t measure_packed_segments(const uint8_t *source, int32_t length, media_storage_measure *measure,
     const mpd_hls_compact_workspace *work, mpd_hls_expansion_lines lines, bool retained_metadata, bool can_use_ordinary,
-    mpd_hls_packed_media_storage *output)
+    wide_media_storage_choice *choice, mpd_hls_packed_media_storage *output)
 {
-    hls_packed_probe segments = {0};
+    hls_packed_probe segments = {.allow_wide = choice != NULL};
     return measure_packed_parts(source, length, measure, work, lines, retained_metadata, can_use_ordinary,
-        &segments, output);
+        &segments, choice, output);
 }
 
 // Small, ordinary playlists do not need the URL probes or history estimator.
 __attribute__((noinline))
 static int32_t measure_full_packed_media(const uint8_t *source, int32_t length,
     const uint8_t *effective_url, int32_t url_length, const mpd_hls_compact_snapshot *previous,
-    const mpd_hls_compact_workspace *expansion, mpd_hls_packed_media_storage *result)
+    const mpd_hls_compact_workspace *expansion, wide_media_storage_choice *choice, mpd_hls_packed_media_storage *result)
 {
     mpd_hls_expansion_lines lines = {0};
     int32_t status = prepare_compact_expansion(source, length, effective_url, url_length, expansion, &lines);
@@ -2894,7 +2944,9 @@ static int32_t measure_full_packed_media(const uint8_t *source, int32_t length,
     measure.shared = mpd_url_shared_directory(&measure.base);
     const bool can_use_ordinary = !lines.edit_count && !previous;
     status = measure_packed_segments(source, length, &measure, expansion, lines, retained.text_bytes != 0,
-        can_use_ordinary, result);
+        can_use_ordinary, choice, result);
+    if (choice && choice->ordinary_exact)
+        measure_run_capacities(&choice->ordinary, &measure.timing);
     if (status == MPD_HLS_CAPACITY && can_use_ordinary && !result->segments.bytes && !result->parts.bytes) {
         result->media = (mpd_hls_media_storage){0};
         return measure_ordinary_storage(source, length, effective_url, url_length, &result->media, true);
@@ -2913,6 +2965,33 @@ static int32_t measure_full_packed_media(const uint8_t *source, int32_t length,
     return 0;
 }
 
+static int64_t measured_media_workspace(const mpd_hls_media_storage *size)
+{
+    return (int64_t)size->text_bytes +
+        ((int64_t)size->segment_urls + size->part_urls) * (int64_t)sizeof(mpd_hls_line) +
+        ((int64_t)size->segment_runs + size->part_runs) * (int64_t)sizeof(mpd_hls_compact_run) +
+        (int64_t)size->rows.maps * (int64_t)sizeof(mpd_hls_live_map) +
+        (int64_t)size->rows.keys * (int64_t)sizeof(mpd_hls_live_key) +
+        (int64_t)size->rows.declarations * (int64_t)sizeof(mpd_hls_live_declaration) +
+        (int64_t)size->history_spans * (int64_t)sizeof(mpd_hls_compact_span);
+}
+
+// The old plan accounts for already shared ordinary URLs as well as other
+// packed lanes. Compare the total before paying for a new large affix layout.
+__attribute__((noinline))
+static int32_t prefer_smaller_wide_plan(const uint8_t *source, int32_t length,
+    const uint8_t *effective_url, int32_t url_length, int32_t wide_status, mpd_hls_packed_media_storage *result)
+{
+    mpd_hls_packed_media_storage narrow = {0};
+    const int32_t narrow_status = measure_full_packed_media(source, length, effective_url, url_length,
+        NULL, NULL, NULL, &narrow);
+    if (narrow_status < 0)
+        return narrow_status == MPD_HLS_CAPACITY ? wide_status : narrow_status;
+    if (wide_status < 0 || measured_media_workspace(&narrow.media) <= measured_media_workspace(&result->media))
+        *result = narrow;
+    return 0;
+}
+
 int32_t mpd_hls_measure_packed_media_utf8(const uint8_t *source, int32_t length,
     const uint8_t *effective_url, int32_t url_length, const mpd_hls_compact_snapshot *previous,
     const mpd_hls_compact_workspace *expansion, mpd_hls_packed_media_storage *result)
@@ -2925,7 +3004,21 @@ int32_t mpd_hls_measure_packed_media_utf8(const uint8_t *source, int32_t length,
         return MPD_HLS_INVALID;
     if (length < 4096 && !previous && (!expansion || !expansion->expansion))
         return measure_ordinary_storage(source, length, effective_url, url_length, &result->media, false);
-    return measure_full_packed_media(source, length, effective_url, url_length, previous, expansion, result);
+    wide_media_storage_choice choice = {0};
+    const int32_t status = measure_full_packed_media(source, length, effective_url, url_length, previous,
+        expansion, previous || expansion ? NULL : &choice, result);
+    if (!choice.saw_wide)
+        return status;
+    if (!choice.ordinary_exact) {
+        if (status == 0 && measured_media_workspace(&result->media) <= choice.narrow_floor)
+            return 0;
+        return prefer_smaller_wide_plan(source, length, effective_url, url_length, status, result);
+    }
+    if (status < 0 || measured_media_workspace(&choice.ordinary) <= measured_media_workspace(&result->media)) {
+        result->media = choice.ordinary;
+        result->segments.bytes = result->segments.header_bytes = result->parts.bytes = result->parts.header_bytes = 0;
+    }
+    return 0;
 }
 
 static int32_t prepare_packed_writer(const mpd_hls_compact_rows *rows, hls_packed_view *writer)
@@ -3174,6 +3267,6 @@ int32_t mpd_hls_read_packed_media_utf8(const uint8_t *source, int32_t length,
 {
     if (!storage)
         return MPD_HLS_INVALID;
-    uint8_t row_url[mpd_url_numeric_bytes];
+    uint8_t row_url[hls_packed_affix_bytes];
     return read_compact_media(source, length, effective_url, url_length, previous, workspace, storage, row_url, result);
 }

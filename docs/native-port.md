@@ -18,6 +18,8 @@ The direct document reader still exposes XML tokens and track selections. If a v
 
 Size the token and resolved-name arrays together. Size tracks and namespace scope independently. With a prepared input or clean buffer, `mpd_dash_read_utf8` reports `token_count` after successful lexing, including when namespace scope or track capacity is too small. On capacity failure, a positive `track_count` gives the required track capacity. A positive token count with a zero track count identifies exhausted namespace scope. After a successful snapshot, the nesting and namespace scope arrays are reusable scratch. The snapshot borrows the input, tokens, resolved names and tracks.
 
+For a large, clean UTF-8 input that needs a dense snapshot, the resumable lexer can count tokens in a small reusable buffer before allocating the paired arrays. Add the complete token count from each capacity-limited batch and the final successful count. Use the document reader's normal growth path when the standalone lexer cannot finish, for example on a DOCTYPE or an opening tag larger than the batch.
+
 A same-length change limited to a valid `publishTime` can reuse the previous XML records. The refresh still requires enough output space for those records. The namespace scratch can be sized independently of the token count.
 
 ### Lower-memory ready plans
@@ -41,6 +43,8 @@ For media playlists and live updates, use **mpd_hls_read_compact_media_utf8** or
 After a successful media read, release the UTF-8 input and expansion scratch. For a large local playlist, the input can be a read-only file mapping that is unmapped after the call. A streamed master borrows its original input for track access.
 
 Use **mpd_hls_write_compact_media_row_utf8** to get one segment or part and its complete UTF-8 URL from either media representation.
+
+For a full media playlist without variable expansion or previous state, the packed reader can store a long shared URL prefix or suffix once in the workspace. The sizing call selects this layout when it saves workspace. Keep the measured workspace alive when projecting the complete URLs.
 
 Packed signed URLs can refer to the original source at verified constant offsets. Keep those source bytes while the result or a later delta refers to them.
 
