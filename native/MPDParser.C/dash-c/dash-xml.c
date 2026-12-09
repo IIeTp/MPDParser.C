@@ -261,23 +261,24 @@ static int32_t scan_text(const uint8_t *source, int32_t length, int32_t cursor)
     return cursor;
 }
 
+#if defined(__SSE2__)
+// Keep the vector loop shared by XML dispatch and the lexical hints.
+[[gnu::noinline]]
+#endif
 static int32_t find_pair(const uint8_t *source, int32_t length, int32_t cursor, uint8_t first, uint8_t second)
 {
     const uint8_t *read = source + cursor;
     const uint8_t *end = source + length;
 #if defined(__SSE2__)
-    const __m128i marker = _mm_set1_epi8((char)first);
-    while (end - read >= 16) {
-        __m128i lower = _mm_loadu_si128((const __m128i_u *)read);
-        __m128i matches = _mm_cmpeq_epi8(lower, marker);
-        unsigned mask = (unsigned)_mm_movemask_epi8(matches);
-        while (mask) {
-            const uint8_t *match = read + __builtin_ctz(mask);
-            if (match + 1 < end && match[1] == second) {
-                return (int32_t)(match - source);
-            }
-
-            mask &= mask - 1;
+    const __m128i first_marker = _mm_set1_epi8((char)first);
+    const __m128i second_marker = _mm_set1_epi8((char)second);
+    while (end - read >= 17) {
+        const __m128i starts = _mm_cmpeq_epi8(_mm_loadu_si128((const __m128i_u *)read), first_marker);
+        if (_mm_movemask_epi8(starts)) {
+            const __m128i followers = _mm_cmpeq_epi8(_mm_loadu_si128((const __m128i_u *)(read + 1)), second_marker);
+            const unsigned pairs = (unsigned)_mm_movemask_epi8(_mm_and_si128(starts, followers));
+            if (pairs)
+                return (int32_t)(read - source) + __builtin_ctz(pairs);
         }
 
         read += 16;

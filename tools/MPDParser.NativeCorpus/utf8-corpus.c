@@ -240,6 +240,8 @@ static bool guard_bounds(void)
 {
     static const char xml_start[] = "<MPD><Period title=\"";
     static const char xml_end[] = "\xc3\xa9\xf0\x9f\x90\x88\"/></MPD>";
+    static const char pi_start[] = "<?pi ";
+    static const char comment_start[] = "<!--";
     static const char hls_start[] = "#EXTM3U\n#EXTINF:4,\n";
     static const char hls_end[] = "\xc3\xa9\xf0\x9f\x90\x88.m4s";
     const size_t page = guard_page_size();
@@ -264,7 +266,22 @@ static bool guard_bounds(void)
         int32_t short_xml = api.dash_scan(xml, (int32_t)xml_size, tokens + 1, 3, 0, NULL);
         int32_t exact_hls = (int32_t)(uint32_t)api.hls_scan(hls, (int32_t)hls_size, 0, events, 3, 0, NULL);
         int32_t short_hls = (int32_t)(uint32_t)api.hls_scan(hls, (int32_t)hls_size, 0, events + 1, 2, 0, NULL);
-        ok = exact_xml == 4 && short_xml == -2 && exact_hls == 3 && short_hls == -2 && ok;
+        const int32_t pair_size = (int32_t)sizeof(pi_start) - 1 + padding + 2;
+        uint8_t *pair = xml + xml_size - (size_t)pair_size;
+        memcpy(pair, pi_start, sizeof(pi_start) - 1);
+        memset(pair + sizeof(pi_start) - 1, '?', (size_t)padding);
+        memcpy(pair + pair_size - 2, "?>", 2);
+        const int32_t valid_pi = api.dash_scan(pair, pair_size, tokens, 4, 0, NULL);
+        pair[pair_size - 1] = '?';
+        const int32_t invalid_pi = api.dash_scan(pair, pair_size, tokens, 4, 0, NULL);
+        memcpy(pair, comment_start, sizeof(comment_start) - 1);
+        memset(pair + sizeof(comment_start) - 1, 'a', (size_t)padding);
+        memcpy(pair + pair_size - 3, "-->", 3);
+        const int32_t valid_comment = api.dash_scan(pair, pair_size, tokens, 4, 0, NULL);
+        pair[pair_size - 1] = 'a';
+        const int32_t invalid_comment = api.dash_scan(pair, pair_size, tokens, 4, 0, NULL);
+        ok = exact_xml == 4 && short_xml == -2 && exact_hls == 3 && short_hls == -2 &&
+            valid_pi == 1 && invalid_pi == -1 && valid_comment == 1 && invalid_comment == -1 && ok;
         release_guarded_tail(xml_pages, page);
         release_guarded_tail(hls_pages, page);
         release_guarded_tail(token_pages, page);
@@ -376,6 +393,16 @@ static bool equal_list_output(const mpd_dash_plan_workspace *left, const mpd_das
     return true;
 }
 
+static uint8_t *dash_comparison_urls(const mpd_dash_plan_workspace *work, int32_t length, uint8_t **allocation)
+{
+    if (length == 0)
+        return NULL;
+    // The used prefix remains the independent reference for the comparison.
+    if (length <= work->url_capacity - length)
+        return work->urls + length;
+    return *allocation = array_malloc((size_t)length, 1);
+}
+
 static bool check_list_workspace(const mpd_dash_snapshot *snapshot, const dash_source_plan *source, int32_t track,
     const mpd_dash_plan_options *options, const mpd_dash_plan_workspace *work, const mpd_dash_list_plan_workspace *list,
     const mpd_dash_track_plan *expected)
@@ -384,16 +411,21 @@ static bool check_list_workspace(const mpd_dash_snapshot *snapshot, const dash_s
     mpd_dash_plan_workspace compact = *work;
     compact.segment_capacity = expected->segment_count;
     compact.url_capacity = expected->url_bytes;
-    compact.segments = array_malloc((size_t)compact.segment_capacity, sizeof(*compact.segments));
-    compact.urls = array_malloc((size_t)compact.url_capacity, 1);
+    mpd_dash_plan_segment *tail = work->segments + expected->segment_count;
+    const int32_t spare = work->segment_capacity - expected->segment_count;
+    mpd_dash_plan_segment *allocated_segments = NULL;
+    uint8_t *allocated_urls = NULL;
+    compact.segments = compact.segment_capacity <= spare ? tail :
+        (allocated_segments = array_malloc((size_t)compact.segment_capacity, sizeof(*compact.segments)));
+    compact.urls = dash_comparison_urls(work, compact.url_capacity, &allocated_urls);
 
     mpd_dash_track_plan actual;
     int32_t status = plan_dash_track(snapshot, source, track, options, &compact, list, &actual);
     if (status == MPD_DASH_CAPACITY && compact.url_capacity < work->url_capacity) {
         // URL deduplication can write a candidate before reusing a prior slot.
-        release_corpus_heap(compact.urls);
+        release_corpus_heap(allocated_urls);
         compact.url_capacity = work->url_capacity;
-        compact.urls = array_malloc((size_t)compact.url_capacity, 1);
+        compact.urls = allocated_urls = array_malloc((size_t)compact.url_capacity, 1);
         status = plan_dash_track(snapshot, source, track, options, &compact, list, &actual);
     }
     bool same = status == 0 && equal_list_output(&compact, &actual, work, expected);
@@ -410,14 +442,18 @@ static bool check_list_workspace(const mpd_dash_snapshot *snapshot, const dash_s
 
     if (same) {
         mpd_dash_list_plan_workspace in_place = {.hash = list->hash, .hash_capacity = list->hash_capacity};
-        release_corpus_heap(compact.segments);
-        compact.segment_capacity = list->reference_capacity;
-        compact.segments = array_malloc((size_t)compact.segment_capacity, sizeof(*compact.segments));
+        if (compact.segment_capacity != list->reference_capacity) {
+            release_corpus_heap(allocated_segments);
+            allocated_segments = NULL;
+            compact.segment_capacity = list->reference_capacity;
+            compact.segments = compact.segment_capacity <= spare ? tail :
+                (allocated_segments = array_malloc((size_t)compact.segment_capacity, sizeof(*compact.segments)));
+        }
         status = plan_dash_track(snapshot, source, track, options, &compact, &in_place, &actual);
         if (status == MPD_DASH_CAPACITY && compact.url_capacity < work->url_capacity) {
-            release_corpus_heap(compact.urls);
+            release_corpus_heap(allocated_urls);
             compact.url_capacity = work->url_capacity;
-            compact.urls = array_malloc((size_t)compact.url_capacity, 1);
+            compact.urls = allocated_urls = array_malloc((size_t)compact.url_capacity, 1);
             status = plan_dash_track(snapshot, source, track, options, &compact, &in_place, &actual);
         }
         same = status == 0 && equal_list_output(&compact, &actual, work, expected);
@@ -432,8 +468,8 @@ static bool check_list_workspace(const mpd_dash_snapshot *snapshot, const dash_s
         }
     }
 
-    release_corpus_heap(compact.urls);
-    release_corpus_heap(compact.segments);
+    release_corpus_heap(allocated_urls);
+    release_corpus_heap(allocated_segments);
     return same;
 }
 
@@ -442,9 +478,11 @@ static bool check_compact_template(const mpd_dash_snapshot *snapshot, int32_t tr
     bool reuse_urls)
 {
     corpus_heap.phase = "dash-compact-comparison";
-    const int32_t run_limit = work->run_capacity > 0 ? work->run_capacity : 1;
+    const bool media_template = expected->kind == MPD_DASH_ADDRESS_TEMPLATE;
+    const int32_t run_limit = media_template ? (work->run_capacity > 0 ? work->run_capacity : 1) : 0;
     mpd_dash_compact_workspace packed = {
-        .url_end_capacity = expected->segment_count, .run_capacity = run_limit < 16 ? run_limit : 16
+        .url_end_capacity = media_template ? expected->segment_count : 0,
+        .run_capacity = run_limit < 16 ? run_limit : 16
     };
     packed.url_ends = array_malloc((size_t)packed.url_end_capacity, sizeof(*packed.url_ends));
 
@@ -453,8 +491,9 @@ static bool check_compact_template(const mpd_dash_snapshot *snapshot, int32_t tr
     target.segment_capacity = 0;
     target.source_runs = NULL;
     target.url_capacity = expected->url_bytes;
+    uint8_t *allocated_urls = NULL;
     if (!reuse_urls)
-        target.urls = array_malloc((size_t)target.url_capacity, 1);
+        target.urls = dash_comparison_urls(work, target.url_capacity, &allocated_urls);
 
     mpd_dash_compact_plan plan;
     int32_t status;
@@ -481,8 +520,7 @@ static bool check_compact_template(const mpd_dash_snapshot *snapshot, int32_t tr
         }
     }
 
-    if (!reuse_urls)
-        release_corpus_heap(target.urls);
+    release_corpus_heap(allocated_urls);
     release_corpus_heap(packed.runs);
     release_corpus_heap(packed.url_ends);
     return same;
@@ -560,11 +598,13 @@ static void trim_recipe_runs(dash_recipe_check *recipe)
 }
 
 static int32_t prepare_recipe_check(const mpd_dash_snapshot *snapshot, int32_t track,
-    const mpd_dash_plan_options *options, const mpd_dash_plan_workspace *work, dash_recipe_check *recipe)
+    const mpd_dash_plan_options *options, const mpd_dash_plan_workspace *work, bool media_template,
+    dash_recipe_check *recipe)
 {
     corpus_heap.phase = "dash-recipe-comparison";
     recipe->workspace = (mpd_dash_recipe_workspace){
-        .run_capacity = work->run_capacity > 0 ? work->run_capacity : 1, .part_capacity = work->part_capacity
+        .run_capacity = media_template ? (work->run_capacity > 0 ? work->run_capacity : 1) : 0,
+        .part_capacity = media_template ? work->part_capacity : 0
     };
     recipe->workspace.runs = array_malloc((size_t)recipe->workspace.run_capacity, sizeof(*recipe->workspace.runs));
     recipe->workspace.parts = array_malloc((size_t)recipe->workspace.part_capacity, sizeof(*recipe->workspace.parts));
@@ -597,7 +637,8 @@ static bool check_recipe_template(const mpd_dash_snapshot *snapshot, const dash_
     const bool reuse_urls = expected->kind == MPD_DASH_ADDRESS_TEMPLATE && expected->url_bytes > 32768;
     if (!reuse_urls && !check_compact_template(snapshot, track, options, work, expected, false))
         return false;
-    const int32_t status = prepared ? 0 : prepare_recipe_check(snapshot, track, options, work, recipe);
+    const int32_t status = prepared ? 0 :
+        prepare_recipe_check(snapshot, track, options, work, expected->kind == MPD_DASH_ADDRESS_TEMPLATE, recipe);
     if (status != 0)
         return status == MPD_DASH_COMPACT_UNSUPPORTED && expected->kind != MPD_DASH_ADDRESS_TEMPLATE;
     corpus_heap.phase = "dash-recipe-comparison";
@@ -697,6 +738,8 @@ static bool check_dash_ready(const char *path, const mpd_dash_snapshot *snapshot
     const bool resident = !source || source->workspace->buffered;
     bool bounded_scratch = resident && (!source || source->snapshot->run_count == 0);
     int32_t run_capacity = 0, references = 0, longest_attribute = 0, longest_base_text = 0;
+    int32_t list_end = 0, preceding_references = 0, largest_list = 0;
+    bool scoped_references = true;
     for (int32_t i = 0; i < tokens; ++i) {
         const mpd_xml_token *token = snapshot->tokens + i;
         if (token->kind != MPD_XML_OPEN) {
@@ -721,6 +764,15 @@ static bool check_dash_ready(const char *path, const mpd_dash_snapshot *snapshot
             }
             capacity = &references;
         } else {
+            if (kind == MPD_DASH_SEGMENTLIST && i >= list_end) {
+                const int32_t previous_list = references - preceding_references;
+                if (previous_list > largest_list)
+                    largest_list = previous_list;
+                preceding_references = references;
+                list_end = snapshot->names[i].after_token;
+                if (list_end <= i || list_end > tokens)
+                    scoped_references = false;
+            }
             if (kind == MPD_DASH_BASEURL && bounded_scratch && !(flags & MPD_XML_EMPTY)) {
                 const int32_t after = snapshot->names[i].after_token;
                 if (after > i + 1 && after <= tokens && snapshot->tokens[after - 1].kind == MPD_XML_CLOSE &&
@@ -738,6 +790,15 @@ static bool check_dash_ready(const char *path, const mpd_dash_snapshot *snapshot
         if (rows == 0 || rows > (uint32_t)(INT32_MAX - *capacity))
             return false;
         *capacity += (int32_t)rows;
+    }
+    // A track reads one list. Keep the enclosing list's bound for nested lists
+    // and preserve the planner's window/hash selection at its exact thresholds.
+    if (scoped_references && references < defaults.max_declarations) {
+        const int32_t last_list = references - preceding_references;
+        if (last_list > largest_list)
+            largest_list = last_list;
+        const int32_t minimum = defaults.last < references ? defaults.last : references;
+        references = largest_list > minimum ? largest_list : minimum;
     }
     // Duration-only templates need at most one run. List scratch is only needed for media rows.
     if (run_capacity == 0)
@@ -795,7 +856,7 @@ static bool check_dash_ready(const char *path, const mpd_dash_snapshot *snapshot
             if (!tried_recipe) {
                 // Reuse the recipe required by the cross-check to size this retry.
                 tried_recipe = true;
-                prepared = prepare_recipe_check(snapshot, track, &defaults, &work, &recipe) == 0;
+                prepared = prepare_recipe_check(snapshot, track, &defaults, &work, true, &recipe) == 0;
                 corpus_heap.phase = "dash-plan";
                 if (prepared && size_expanded_from_recipe(&recipe.plan, &work))
                     continue;
