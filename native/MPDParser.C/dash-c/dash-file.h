@@ -3,6 +3,7 @@
 
 #include "../mpd-dash-stream.h"
 #include "../mpd-dash-utf8.h"
+#include "../mpd-utf8.h"
 #include "dash-xml-nesting.h"
 
 enum { dash_stream_snapshot_tag = 2u };
@@ -32,10 +33,23 @@ typedef struct {
 } dash_projected_row_prefix;
 
 enum { dash_replay_literal_pending = -2 };
-enum { dash_replay_record_fields = 7, dash_replay_record_bytes = dash_replay_record_fields * 8 };
+enum { dash_replay_record_fields = 7, dash_replay_field_bytes = 8,
+    dash_replay_record_bytes = dash_replay_record_fields * dash_replay_field_bytes };
 enum { dash_replay_distinct_tails = 1u, dash_replay_common_media_prefix = 2u };
 enum { dash_replay_common_prefix_bytes = 63 * 1024 };
 #define DASH_REPLAY_ATTRIBUTE "mpdReplay"
+
+static inline int32_t dash_replay_record_int32(const uint8_t *digits)
+{
+    uint32_t value = 0;
+    for (int32_t i = 0; i < dash_replay_field_bytes; ++i) {
+        const int32_t digit = mpd_ascii_hex_value(digits[i]);
+        if (digit < 0)
+            return -1;
+        value = (value << 4) | (uint32_t)digit;
+    }
+    return value <= INT32_MAX ? (int32_t)value : -1;
+}
 
 // Small, optional notes emitted only in a synthetic run placeholder.
 int32_t dash_stream_noted_list_row(dash_stream_cursor *cursor, const mpd_dash_source *source,

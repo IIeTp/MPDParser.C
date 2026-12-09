@@ -1818,13 +1818,13 @@ static void move_list_window(void *buffer, int32_t first, int32_t count, size_t 
 
 enum { list_url_cache_slots = 128 };
 
-static bool distinct_list_media(const plan *p, int32_t element, int32_t end, int32_t first_run)
+static slice distinct_list_notes(const plan *p, int32_t element, int32_t end, int32_t first_run)
 {
     if (!p->stream || first_run >= p->stream->snapshot->run_count)
-        return false;
+        return (slice){0};
     const mpd_dash_stream_list_run *run = p->stream->snapshot->runs + first_run;
     if (run->longest_value_bytes < MPD_DASH_STREAM_INITIAL_INPUT)
-        return false;
+        return (slice){0};
     const mpd_xml_token *tokens = p->snapshot->tokens;
     const mpd_xml_resolved *names = p->snapshot->names;
     int32_t found = 0;
@@ -1832,15 +1832,15 @@ static bool distinct_list_media(const plan *p, int32_t element, int32_t end, int
         if (tokens[child].kind == MPD_XML_OPEN && names[child].namespace_id == 1 &&
             names[child].kind == MPD_DASH_SEGMENTURL) {
             if (found || tokens[child].offset != run->xml_offset || !(tokens[child].flags & MPD_XML_DASH_LIST_RUN))
-                return false;
+                return (slice){0};
             found = child;
         }
         child = dash_xml_next_child(tokens, names, child, end);
         if (child < 0)
-            return false;
+            return (slice){0};
     }
     const slice notes = found ? list_replay_notes(p, found, run) : (slice){0};
-    return (list_replay_flags(notes) & dash_replay_distinct_tails) != 0;
+    return (list_replay_flags(notes) & dash_replay_distinct_tails) ? notes : (slice){0};
 }
 
 static uint32_t list_url_cache_hash(const uint8_t *text, const mpd_dash_location *location)
@@ -1873,7 +1873,68 @@ static int32_t inherited_list_child(const plan *p, int32_t list, int32_t kind)
     return 0;
 }
 
-static int32_t list_plan(plan *p, const mpd_dash_addressing *address)
+static slice read_noted_literal_media(const stream_list_input *stream, const mpd_dash_stream_list_run *run,
+    const uint8_t *note)
+{
+    dash_stream_cursor replay = {.position = run->source_first};
+    mpd_xml_token media, range;
+    int32_t literal;
+    const int32_t status = dash_stream_noted_list_row(&replay, &stream->snapshot->source,
+        stream->input, stream->input_capacity, run->source_last, note, &media, &range, &literal);
+    if (status <= 0 || range.kind || literal != media.length)
+        return (slice){0};
+    return list_attribute_bytes(stream->input, &media);
+}
+
+[[gnu::noinline]] static bool seed_wide_list_prefix(plan *p, const mpd_url_base *base, slice notes, int32_t first_run)
+{
+    enum { max_unshared_end = 24, min_extra_prefix_bytes = 16 * 1024 };
+    const mpd_dash_stream_list_run *run = p->stream->snapshot->runs + first_run;
+    const uint8_t *first = notes.text + 1, *longest = NULL, *second = NULL;
+    const int32_t first_length = dash_replay_record_int32(first + 3 * dash_replay_field_bytes);
+    int32_t longest_length = 0, second_length = 0;
+    for (int32_t row = 1; row < run->rows; ++row) {
+        const uint8_t *record = first + row * dash_replay_record_bytes;
+        const int32_t length = dash_replay_record_int32(record + 3 * dash_replay_field_bytes);
+        if (length > longest_length) {
+            second = longest;
+            second_length = longest_length;
+            longest = record;
+            longest_length = length;
+        } else if (length > second_length) {
+            second = record;
+            second_length = length;
+        }
+    }
+    if (first_length < MPD_DASH_STREAM_INITIAL_INPUT || second_length - first_length < min_extra_prefix_bytes ||
+        longest_length - second_length > max_unshared_end)
+        return false;
+
+    const int32_t used = p->result.url_bytes;
+    mpd_dash_packed_list_plan *packed = p->packed_list->result;
+    const int32_t max_url_bytes = packed->max_url_bytes;
+    const slice anchor = read_noted_literal_media(p->stream, run, longest);
+    mpd_dash_location ignored;
+    if (anchor.length != longest_length || trim(anchor).length != anchor.length ||
+        save_relative_list_url(p, base, anchor, &ignored) <= 0)
+        return false;
+    const uint8_t *body = p->work->urls + packed->prefix.offset + packed->prefix.length - anchor.length;
+    const slice first_url = read_noted_literal_media(p->stream, run, first);
+    const size_t first_prefix = (size_t)(first_length - max_unshared_end);
+    if (first_url.length == first_length && mpd_matching_prefix(body, first_url.text, first_prefix) == first_prefix) {
+        const slice witness = read_noted_literal_media(p->stream, run, second);
+        const size_t long_prefix = (size_t)(second_length - max_unshared_end);
+        if (witness.length == second_length && mpd_matching_prefix(body, witness.text, long_prefix) == long_prefix)
+            return true;
+    }
+
+    p->result.url_bytes = used;
+    packed->prefix = (mpd_dash_location){0};
+    packed->max_url_bytes = max_url_bytes;
+    return false;
+}
+
+static int32_t list_plan_rows(plan *p, const mpd_dash_addressing *address, int32_t first_run, bool *seeded)
 {
     const bool streamed = p->stream != NULL;
     if (streamed && p->base.length > 0)
@@ -1890,7 +1951,6 @@ static int32_t list_plan(plan *p, const mpd_dash_addressing *address)
     int32_t end = child_end(p, address->element);
     if (end < 0)
         return end;
-    const int32_t first_run = first_list_run(p, address->element);
     if (packed && p->packed_list->affine) {
         if (streamed) {
             for (int32_t i = address->element + 1; i < end; ++i) {
@@ -1905,7 +1965,10 @@ static int32_t list_plan(plan *p, const mpd_dash_addressing *address)
     const mpd_dash_compact_list_workspace *compact = packed ? p->packed_list->rows : NULL;
     const bool entropy = pack_independent_list_urls(p, first_run, end);
     const dash_base64url_pack_fn pack = entropy ? dash_base64url_pack_writer() : NULL;
-    const bool distinct_media = !entropy && distinct_list_media(p, address->element, end, first_run);
+    slice notes = {0};
+    if (!entropy)
+        notes = distinct_list_notes(p, address->element, end, first_run);
+    const bool distinct_media = notes.length > 0;
     const int32_t range_stride = compact ? p->packed_list->range_stride : dash_range_stride_full;
     const bool cache_urls = streamed && compact && compact->ranges && !entropy;
     mpd_dash_list_url url_cache[list_url_cache_slots];
@@ -1914,6 +1977,8 @@ static int32_t list_plan(plan *p, const mpd_dash_addressing *address)
     if (packed) {
         const int32_t base_length = p->result.base_url.length, init_length = p->result.initialization.length;
         p->packed_list->result->max_url_bytes = base_length > init_length ? base_length : init_length;
+        if (seeded && distinct_media)
+            *seeded = seed_wide_list_prefix(p, &base, notes, first_run);
     }
 
     const mpd_dash_list_plan_workspace *list = p->list;
@@ -2094,6 +2159,31 @@ static int32_t list_plan(plan *p, const mpd_dash_addressing *address)
 
     p->result.segment_count = selected;
     return 0;
+}
+
+static int32_t list_plan(plan *p, const mpd_dash_addressing *address)
+{
+    const int32_t first_run = first_list_run(p, address->element);
+    if (!p->stream || !p->packed_list || !p->packed_list->anchors || p->first != 1 || p->options->last != 0 ||
+        first_run >= p->stream->snapshot->run_count)
+        return list_plan_rows(p, address, first_run, NULL);
+    const mpd_dash_stream_list_run *run = p->stream->snapshot->runs + first_run;
+    if (run->has_range || run->rows < 4 || run->rows > p->options->max_references ||
+        run->rows > p->options->max_declarations || run->long_prefixes != 1 ||
+        run->longest_value_bytes != UINT16_MAX || !can_borrow_list_url(p))
+        return list_plan_rows(p, address, first_run, NULL);
+
+    const plan initial = *p;
+    const mpd_dash_packed_list_plan initial_packed = *p->packed_list->result;
+    const dash_list_anchors initial_anchors = *p->packed_list->anchors;
+    bool seeded = false;
+    const int32_t status = list_plan_rows(p, address, first_run, &seeded);
+    if (status != MPD_DASH_CAPACITY || !seeded)
+        return status;
+    *p = initial;
+    *p->packed_list->result = initial_packed;
+    *p->packed_list->anchors = initial_anchors;
+    return list_plan_rows(p, address, first_run, NULL);
 }
 
 static int32_t set_ordered_list_timing(plan *p, int32_t element, int32_t count);

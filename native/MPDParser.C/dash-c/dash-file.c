@@ -182,16 +182,10 @@ int32_t dash_stream_noted_list_row(dash_stream_cursor *cursor, const mpd_dash_so
 {
     int32_t fields[dash_replay_record_fields];
     for (size_t field = 0; field < sizeof fields / sizeof fields[0]; ++field) {
-        uint32_t value = 0;
-        for (int32_t digit = 0; digit < 8; ++digit) {
-            const int32_t number = mpd_ascii_hex_value(*record++);
-            if (number < 0)
-                return 0;
-            value = (value << 4) | (uint32_t)number;
-        }
-        if (value > INT32_MAX)
+        const int32_t value = dash_replay_record_int32(record + field * dash_replay_field_bytes);
+        if (value < 0)
             return 0;
-        fields[field] = (int32_t)value;
+        fields[field] = value;
     }
     const int32_t first = fields[0], end = fields[1];
     if (first < cursor->position || first >= end || end > run_end || run_end > source->length ||
