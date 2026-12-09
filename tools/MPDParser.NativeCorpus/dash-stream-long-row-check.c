@@ -26,6 +26,7 @@ typedef struct {
 
 typedef struct {
     int32_t length, calls, capacity_limit;
+    const uint8_t *input;
 } short_reader;
 
 static xml_storage reference_xml, stream_xml;
@@ -79,7 +80,8 @@ static int32_t read_short(void *context, int32_t offset, uint8_t *destination, i
         count = capacity;
     if (count > 61)
         count = 61;
-    memcpy(destination, document + offset, (size_t)count);
+    const uint8_t *input = reader->input ? reader->input : document;
+    memcpy(destination, input + offset, (size_t)count);
     return count;
 }
 
@@ -377,6 +379,73 @@ static int check_relative_scratch(const char *prefix, const char *resolved_prefi
     return 0;
 }
 
+static int check_repeated_window(void)
+{
+    static const char header[] = "<MPD><Period><AdaptationSet><Representation id='v'><SegmentList>";
+    static const char opening[] = "<SegmentURL media=\"";
+    static const char query[] = "https://example.test/a/media.m4s?sig=";
+    static const char endings[][sizeof "\" mediaRange='10-20'/>"] = {"\" mediaRange='10-20'/>", "\" mediaRange='30-40'/>"};
+    static const char footer[] = "</SegmentList></Representation></AdaptationSet></Period></MPD>";
+    static const char suffix[] = "&amp;x=1";
+    static const uint8_t base[] = "https://example.test/a/mpd.mpd";
+    enum { head_bytes = 63 * 1024 + 64, narrow_capacity = 5120 };
+    static_assert(sizeof header + 2 * (head_bytes + sizeof opening + sizeof suffix + sizeof endings[0]) +
+        sizeof footer <= MPD_DASH_STREAM_MAX_INPUT);
+    static uint8_t source_bytes[MPD_DASH_STREAM_MAX_INPUT], input[MPD_DASH_STREAM_MAX_INPUT];
+    static uint8_t urls[head_bytes + 128], wide_scratch[5 * (head_bytes + 128) / 2];
+    int32_t position = sizeof header - 1, last_digit = 0;
+    memcpy(source_bytes, header, (size_t)position);
+    for (int32_t row = 0; row < 2; ++row) {
+        memcpy(source_bytes + position, opening, sizeof opening - 1);
+        position += sizeof opening - 1;
+        memcpy(source_bytes + position, query, sizeof query - 1);
+        position += sizeof query - 1;
+        const int32_t bytes = head_bytes - (sizeof query - 1);
+        memset(source_bytes + position, 'a', (size_t)bytes);
+        position += bytes;
+        memcpy(source_bytes + position, suffix, sizeof suffix - 1);
+        last_digit = position + sizeof suffix - 2;
+        position += sizeof suffix - 1;
+        memcpy(source_bytes + position, endings[row], sizeof endings[row] - 1);
+        position += sizeof endings[row] - 1;
+    }
+    memcpy(source_bytes + position, footer, sizeof footer - 1);
+    short_reader reader = {.length = position + sizeof footer - 1, .capacity_limit = sizeof input, .input = source_bytes};
+    const mpd_dash_source source = {.read_at = read_short, .context = &reader, .length = reader.length};
+    const mpd_dash_stream_workspace storage = {.input = input, .input_capacity = sizeof input,
+        .xml = projected, .xml_capacity = 512, .runs = runs, .run_capacity = sizeof runs / sizeof *runs};
+    const mpd_dash_workspace parse = parse_space(&stream_xml);
+    const mpd_dash_plan_options options = {.effective_url = base, .effective_url_length = sizeof base - 1,
+        .last = 1, .max_references = 2, .max_declarations = 2};
+    const mpd_dash_compact_list_workspace rows = list_space(&stream_plan);
+    mpd_dash_plan_workspace work = {.urls = urls, .url_capacity = sizeof urls,
+        .scratch = scratch, .scratch_capacity = narrow_capacity};
+    mpd_dash_stream_snapshot snapshot;
+    mpd_dash_compact_list_plan plan;
+    CHECK(mpd_dash_read_stream_snapshot_utf8(&source, 2, &storage, &parse, &snapshot) == 0);
+    CHECK(snapshot.run_count == 1 && snapshot.runs[0].rows == 2);
+    CHECK(mpd_dash_plan_stream_compact_ranges_track_utf8(&snapshot, 0, &options, &work, &rows, hash, 4,
+        16, true, input, sizeof input, &plan) == 0);
+    CHECK(plan.packed.track.segment_count == 1);
+
+    source_bytes[last_digit] = '2';
+    CHECK(mpd_dash_read_stream_snapshot_utf8(&source, 2, &storage, &parse, &snapshot) == 0);
+    CHECK(mpd_dash_plan_stream_compact_ranges_track_utf8(&snapshot, 0, &options, &work, &rows, hash, 4,
+        16, true, input, sizeof input, &plan) == MPD_DASH_CAPACITY);
+    work.scratch = wide_scratch;
+    work.scratch_capacity = sizeof wide_scratch;
+    CHECK(mpd_dash_plan_stream_compact_ranges_track_utf8(&snapshot, 0, &options, &work, &rows, hash, 4,
+        16, true, input, sizeof input, &plan) == 0);
+    CHECK(plan.packed.track.segment_count == 1);
+    mpd_dash_plan_segment segment;
+    CHECK(mpd_dash_compact_list_segment(&plan, &rows, 0, &segment) == 0);
+    CHECK(segment.number == 1 && segment.resource.first_byte == 10 && segment.resource.last_byte == 20);
+    CHECK(mpd_dash_write_packed_list_url_utf8(&plan.packed, urls, &segment.resource, input, sizeof input)
+        == head_bytes + 4);
+    CHECK(memcmp(input + head_bytes, "&x=1", 4) == 0);
+    return 0;
+}
+
 int main(void)
 {
     CHECK(check_valid_rows() == 0);
@@ -386,6 +455,7 @@ int main(void)
     CHECK(check_relative_scratch("v/", "v/", true) == 0);
     CHECK(check_relative_scratch("v/../", "", false) == 0);
     CHECK(check_relative_scratch("%76/", "v/", false) == 0);
+    CHECK(check_repeated_window() == 0);
     puts("Long DASH rows across chunk boundaries, fallback, ownership and late XML validation passed");
     return 0;
 }

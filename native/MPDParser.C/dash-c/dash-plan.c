@@ -1278,6 +1278,8 @@ static int32_t save_list_spans(plan *p, slice head, slice tail, int32_t start, i
     if (head_bytes)
         __builtin_memcpy(p->work->urls + used, head.text + start, (size_t)head_bytes);
     if (head_bytes < length) {
+        if (!tail.text)
+            return MPD_DASH_INVALID;
         const int32_t tail_start = start > head.length ? start - head.length : 0;
         __builtin_memcpy(p->work->urls + used + head_bytes, tail.text + tail_start, (size_t)(length - head_bytes));
     }
@@ -1591,9 +1593,10 @@ static inline slice remember_list_media(slice raw, uint8_t *cache, int32_t capac
 {
     if (!cache)
         return raw;
-    if (raw.length <= 0 || raw.length > capacity)
+    if (raw.length < 0 || raw.length > capacity)
         return (slice){0};
-    __builtin_memcpy(cache, raw.text, (size_t)raw.length);
+    if (raw.length > 0)
+        __builtin_memcpy(cache, raw.text, (size_t)raw.length);
     return (slice){cache, raw.length};
 }
 
@@ -2020,15 +2023,24 @@ static int32_t list_plan_rows(plan *p, const mpd_dash_addressing *address, int32
     // The streamed plan reads its base from the URL arena, freeing this span for replay.
     uint8_t *previous_cache = streamed && !entropy ? buffer(p, 0) : NULL;
     const int32_t previous_capacity = p->size * (streamed && packed && !entropy ? 2 : 1);
+    const bool may_cache_tail = packed && !entropy && !distinct_media && can_borrow_list_url(p);
     while ((status = next_list_row(p, source, &cursor, &raw, &range_token, true)) > 0) {
         if (++declared > p->options->max_declarations)
             return MPD_DASH_ITEM_LIMIT;
         int32_t used = p->result.url_bytes;
         mpd_dash_location resource = {0};
         // A shared run prefix is usable only for two rows read through its notes.
-        const int32_t media_run = cursor.literal >= 0 && cursor.replay_common_media_prefix ? cursor.replay_end : 0;
+        const int32_t media_run = cursor.literal >= dash_replay_common_prefix_bytes && cursor.replay_common_media_prefix
+            ? cursor.replay_end : 0;
         const size_t checked = media_run > 0 && media_run == previous_media_run ? dash_replay_common_prefix_bytes : 0;
-        const bool same_media = same_list_media_after_prefix(raw, previous_media, checked);
+        // A final certified run has no later row that could need the cached prefix.
+        const bool cache_tail = may_cache_tail && media_run > 0 && cursor.child == end;
+        const slice cache_media = cache_tail ? (slice){raw.text + dash_replay_common_prefix_bytes,
+            raw.length - dash_replay_common_prefix_bytes} : raw;
+        const bool compare_tail = cache_tail && checked;
+        const slice compare_media = compare_tail ? cache_media : raw;
+        const bool same_media = compare_tail && !compare_media.length ? previous_media.text && !previous_media.length :
+            same_list_media_after_prefix(compare_media, previous_media, compare_tail ? 0 : checked);
         if (bounded && !full_inline && count == last) {
             slice range;
             status = same_media ? decode_list_range(p, range_token, &range) :
@@ -2036,7 +2048,7 @@ static int32_t list_plan_rows(plan *p, const mpd_dash_addressing *address, int32
             if (status < 0)
                 return status;
             if (!same_media && !entropy && !distinct_media) {
-                previous_media = remember_list_media(raw, previous_cache, previous_capacity);
+                previous_media = remember_list_media(cache_media, previous_cache, previous_capacity);
                 previous_media_run = media_run;
             }
             continue;
@@ -2097,7 +2109,7 @@ static int32_t list_plan_rows(plan *p, const mpd_dash_addressing *address, int32
                 previous_packet_hash = packet_hash;
                 // Kept rows can share URL bytes while preserving their own ranges.
                 if (!same_media && !entropy && !distinct_media) {
-                    previous_media = remember_list_media(raw, previous_cache, previous_capacity);
+                    previous_media = remember_list_media(cache_media, previous_cache, previous_capacity);
                     previous_media_run = media_run;
                 }
                 previous_url = (mpd_dash_location){
