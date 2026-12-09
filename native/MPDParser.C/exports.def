@@ -134,3 +134,6 @@ EXPORTS
     mpd_dash_visit_template_snapshot_track_utf8 @168
     mpd_dash_visit_source_template_track_utf8 @169
     mpd_hls_parse_url_utf8 @170
+    mpd_hls_remote_start_utf8 @171
+    mpd_hls_remote_advance @172
+    mpd_hls_remote_cancel @173

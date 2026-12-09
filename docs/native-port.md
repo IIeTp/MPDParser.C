@@ -6,7 +6,32 @@ The DASH and HLS APIs accept UTF-8 bytes and caller-owned workspaces. Supply the
 
 Pass the UTF-8 response body and final URL from your HTTP client to the parser. The [optional libcurl adapter](../adapters/libcurl) provides this pair through `mpd_curl_fetch_manifest`. Add `adapters/libcurl` with CMake and link the `mpdparser_curl` target, or compile `mpd-curl.c` into your application and link your own libcurl. The adapter requires libcurl 7.85 or newer. The native parser and its NuGet package are independent of this target.
 
-For an HLS URL, call **mpd_hls_parse_url_utf8** with an `mpd_hls_playlist_loader` and an `mpd_hls_remote_visitor`. The loader returns UTF-8 bytes and the effective URL for each request. The `resolve_media_playlists` flag enables loading all referenced media playlists from a master. Supply a selector to limit this to chosen tracks. The selector receives the parsed master and its resolved URLs and can inspect a master even when the flag is off. The parser visits selected children in master order and uses the effective URL of each response to resolve its segments. A media URL supplied as the root goes straight to the media callback.
+For remote HLS, **mpd_hls_remote_start_utf8** takes the manifest URL and an asynchronous loader. Call **mpd_hls_remote_advance** from the application's event loop until the operation completes. The parser requests the master and all of its referenced media playlists, with up to four children outstanding. The observer receives media results in master order and can inspect the master through a separate callback. A root media playlist goes straight to the media callback.
+
+The loader's start callback starts a transfer and consumes the request URL during the call. Its poll callback advances I/O and reports pending, completion or a load error. The parser calls close exactly once per started slot, including cancellations. The bytes and effective URL returned by the loader stay valid until close. Use **mpd_hls_remote_cancel** to release pending transfers without invoking the observer. The operation must be finished or cancelled before releasing the workspace and loader.
+
+The separate libcurl adapter provides a loader backed by the multi API. Initialize libcurl once in the application. This example uses a bounded wait between advances. In an event loop, schedule the next advance when ready.
+
+```c
+mpd_curl_async_context *transport = mpd_curl_async_create(8 * 1024 * 1024);
+if (transport) {
+    mpd_hls_async_loader loader = mpd_curl_make_async_loader(transport);
+    mpd_hls_remote_operation operation = {0};
+    int32_t status = mpd_hls_remote_start_utf8(url, url_length, &loader, &workspace, &observer, &operation);
+    while (status == MPD_HLS_REMOTE_PENDING) {
+        status = mpd_hls_remote_advance(&operation);
+        if (status == MPD_HLS_REMOTE_PENDING && mpd_curl_async_wait(transport, 1000) != CURLM_OK) {
+            mpd_hls_remote_cancel(&operation);
+            status = MPD_HLS_REMOTE_LOAD_FAILED;
+        }
+    }
+    mpd_curl_async_destroy(transport);
+}
+```
+
+Provide master tracks and URL storage, one scratch buffer for a complete child URL, and one reusable media workspace. The observer can consume each media snapshot before the next result. For variable substitution use separate master and media expansion workspaces. A failed child is reported with its status and a null snapshot. Returning zero continues with the next child.
+
+**mpd_hls_parse_url_utf8** is available for synchronous callers with an explicit fetch flag and optional track selection. The loader returns UTF-8 bytes and the effective URL for each request.
 
 The libcurl adapter supplies a compatible loader with `mpd_curl_make_playlist_loader`.
 

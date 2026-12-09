@@ -29,4 +29,13 @@ typedef struct {
 // recent request, with details available when the parser reports a load error.
 mpd_hls_playlist_loader mpd_curl_make_playlist_loader(mpd_curl_playlist_context *context);
 
+typedef struct mpd_curl_async_context mpd_curl_async_context;
+
+// One context per active operation. Finish or cancel the operation before
+// destroying its context. Wait is optional when using a nonblocking loop.
+mpd_curl_async_context *mpd_curl_async_create(int32_t max_bytes);
+mpd_hls_async_loader mpd_curl_make_async_loader(mpd_curl_async_context *context);
+CURLMcode mpd_curl_async_wait(mpd_curl_async_context *context, int32_t timeout_ms);
+void mpd_curl_async_destroy(mpd_curl_async_context *context);
+
 #endif

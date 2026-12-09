@@ -54,4 +54,50 @@ int32_t mpd_hls_parse_url_utf8(const uint8_t *url, int32_t url_length, bool reso
     const mpd_hls_playlist_loader *loader, const mpd_hls_remote_workspace *workspace,
     const mpd_hls_remote_visitor *visitor);
 
+enum { MPD_HLS_REMOTE_PENDING = 1, MPD_HLS_REMOTE_PARALLEL = 4 };
+
+typedef struct {
+    void *context;
+    int32_t (*start)(void *context, int32_t slot, mpd_hls_live_text url);
+    int32_t (*poll)(void *context, int32_t slot, mpd_hls_loaded_playlist *result);
+    void (*close)(void *context, int32_t slot);
+} mpd_hls_async_loader;
+
+typedef struct {
+    void *context;
+    int32_t (*master)(void *context, const mpd_hls_streamed_master *master, const mpd_hls_url_workspace *urls);
+    int32_t (*media)(void *context, int32_t track, mpd_hls_live_text url,
+        int32_t status, const mpd_hls_compact_snapshot *snapshot);
+} mpd_hls_remote_observer;
+
+typedef struct {
+    const mpd_hls_async_loader *loader;
+    const mpd_hls_remote_workspace *workspace;
+    const mpd_hls_remote_observer *observer;
+    mpd_hls_streamed_master master;
+    mpd_hls_variable_options variables;
+    int32_t row[MPD_HLS_REMOTE_PARALLEL], load_status[MPD_HLS_REMOTE_PARALLEL];
+    int32_t cursor, first, count;
+    bool root_pending;
+} mpd_hls_remote_operation;
+
+// Start an asynchronous master or media load. A master loads every track URL.
+// Loader start returns zero or a negative error and consumes the URL during
+// the call. Poll returns PENDING, a negative error, or zero with a stable
+// response. Close releases or cancels every successfully started slot once.
+// Slot zero is the root. Slots 1..MPD_HLS_REMOTE_PARALLEL are reused for children.
+// Zero-initialize the operation before first use. Keep the operation,
+// callbacks and disjoint workspace alive until completion
+// or cancel. Only one thread may advance an operation, and its callbacks must
+// not reenter it. Workspace selection fields are unused.
+// Start/advance return PENDING, zero on completion, or a negative error.
+// Results are reported in master order, with -1 for a root media playlist.
+// Observer views last one callback. A child failure supplies a null snapshot.
+// Return zero to continue or a negative error to stop. Cancel has no callbacks.
+int32_t mpd_hls_remote_start_utf8(const uint8_t *url, int32_t url_length, const mpd_hls_async_loader *loader,
+    const mpd_hls_remote_workspace *workspace, const mpd_hls_remote_observer *observer,
+    mpd_hls_remote_operation *operation);
+int32_t mpd_hls_remote_advance(mpd_hls_remote_operation *operation);
+void mpd_hls_remote_cancel(mpd_hls_remote_operation *operation);
+
 #endif
