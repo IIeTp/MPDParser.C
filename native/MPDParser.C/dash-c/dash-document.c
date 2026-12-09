@@ -85,11 +85,15 @@ static int32_t read_document(const uint8_t *source, int32_t length, int32_t max_
         return count < 0 ? count : MPD_DASH_INVALID;
 
     // The standalone passes permit reuse of the nesting stack's storage.
-    size_t nesting_bytes = (size_t)workspace->max_depth * sizeof(*workspace->nesting);
-    bool shared_scratch = buffers_overlap(workspace->nesting, nesting_bytes, workspace->names,
-        (size_t)count * sizeof(*workspace->names)) ||
-        buffers_overlap(workspace->nesting, nesting_bytes, workspace->scope,
-            (size_t)workspace->scope_capacity * sizeof(*workspace->scope));
+    const size_t nesting_bytes = (size_t)workspace->max_depth * sizeof(*workspace->nesting);
+    const size_t name_bytes = (size_t)count * sizeof(*workspace->names);
+    const size_t scope_bytes = (size_t)workspace->scope_capacity * sizeof(*workspace->scope);
+    const bool shared_scratch = buffers_overlap(workspace->nesting, nesting_bytes, workspace->names, name_bytes) ||
+        buffers_overlap(workspace->nesting, nesting_bytes, workspace->scope, scope_bytes);
+    const size_t token_bytes = (size_t)count * sizeof(*workspace->tokens);
+    const bool known_spans = !buffers_overlap(workspace->tokens, token_bytes, workspace->names, name_bytes) &&
+        !buffers_overlap(workspace->tokens, token_bytes, workspace->scope, scope_bytes) &&
+        !buffers_overlap(workspace->tokens, token_bytes, workspace->nesting, nesting_bytes);
     if (shared_scratch) {
         int32_t nesting = mpd_validate_dash_nesting_utf8(source, length, workspace->tokens, count,
             workspace->nesting, workspace->max_depth);
@@ -102,7 +106,7 @@ static int32_t read_document(const uint8_t *source, int32_t length, int32_t max_
     int32_t status = dash_resolve_document_xml_names(source, length, workspace->tokens, count,
         workspace->names, workspace->scope, workspace->scope_capacity,
         shared_scratch ? NULL : workspace->nesting, workspace->max_depth, content_flags ? &descriptor_flags : NULL,
-        &has_xlink);
+        &has_xlink, known_spans);
     if (status == MPD_DASH_DEPTH)
         return status;
     if (status < 0) {

@@ -584,7 +584,7 @@ static bool distinct_large_attributes(const uint8_t *source, mpd_xml_resolved *n
 
 static inline int32_t resolve_xml_names(const uint8_t *source, int32_t length, const mpd_xml_token *tokens,
     int32_t count, mpd_xml_resolved *output, mpd_xml_binding *scope, int32_t scope_capacity,
-    mpd_xml_name *nesting_stack, int32_t max_depth, uint32_t *content_flags, bool *has_xlink)
+    mpd_xml_name *nesting_stack, int32_t max_depth, uint32_t *content_flags, bool *has_xlink, bool known_spans)
 {
     if (!source || length <= 0 || !tokens || count <= 0 || !output || !scope ||
         scope_capacity <= 0 || scope_capacity > INT32_MAX - NS_COUNT)
@@ -605,10 +605,10 @@ static inline int32_t resolve_xml_names(const uint8_t *source, int32_t length, c
     static const uint8_t declaration_lengths[] = {5, 10, 10, 9, 11, 12};
     for (int32_t i = 0; i < count; ++i) {
         const mpd_xml_token *token = tokens + i;
-        if (!dash_xml_token_fits(length, token))
+        if (!known_spans && !dash_xml_token_fits(length, token))
             return -1;
         if (nesting_stack) {
-            int32_t status = dash_xml_check_nesting(source, length, token, &nesting);
+            int32_t status = dash_xml_check_nesting(source, length, token, &nesting, known_spans);
             if (status < 0)
                 return status;
         }
@@ -628,8 +628,8 @@ static inline int32_t resolve_xml_names(const uint8_t *source, int32_t length, c
         }
         if (kind != MPD_XML_OPEN && kind != MPD_XML_ATTRIBUTE && kind != MPD_XML_PI)
             continue;
-        if ((uint32_t)token->name_offset >= (uint32_t)length || token->name_length <= 0 ||
-            token->name_length > length - token->name_offset)
+        if (!known_spans && ((uint32_t)token->name_offset >= (uint32_t)length || token->name_length <= 0 ||
+            token->name_length > length - token->name_offset))
             return -1;
         const uint8_t *name = source + token->name_offset;
         int32_t size = token->name_length;
@@ -650,8 +650,8 @@ static inline int32_t resolve_xml_names(const uint8_t *source, int32_t length, c
             if (repairs && i - root == 1) {
                 for (int32_t a = i; a < count && tokens[a].kind == MPD_XML_ATTRIBUTE; ++a) {
                     const mpd_xml_token *attribute = tokens + a;
-                    if ((uint32_t)attribute->name_offset >= (uint32_t)length ||
-                        (uint32_t)attribute->name_length > (uint32_t)(length - attribute->name_offset))
+                    if (!known_spans && ((uint32_t)attribute->name_offset >= (uint32_t)length ||
+                        (uint32_t)attribute->name_length > (uint32_t)(length - attribute->name_offset)))
                         return -1;
                     for (int32_t n = 0; n < 6; ++n) {
                         if (attribute->name_length == declaration_lengths[n] &&
@@ -695,16 +695,16 @@ int32_t mpd_resolve_dash_xml_names_utf8(const uint8_t *source, int32_t length, c
     int32_t count, mpd_xml_resolved *output, mpd_xml_binding *scope, int32_t scope_capacity)
 {
     const int32_t status = resolve_xml_names(source, length, tokens, count, output, scope, scope_capacity,
-        NULL, 0, NULL, NULL);
+        NULL, 0, NULL, NULL, false);
     // Keep the standalone name resolver's existing error codes.
     return status == ACTIVE_SCOPE_CAPACITY ? -1 : status;
 }
 
 int32_t dash_resolve_document_xml_names(const uint8_t *source, int32_t length, const mpd_xml_token *tokens,
     int32_t count, mpd_xml_resolved *output, mpd_xml_binding *scope, int32_t scope_capacity,
-    mpd_xml_name *nesting_stack, int32_t max_depth, uint32_t *content_flags, bool *has_xlink)
+    mpd_xml_name *nesting_stack, int32_t max_depth, uint32_t *content_flags, bool *has_xlink, bool known_spans)
 {
     const int32_t status = resolve_xml_names(source, length, tokens, count, output, scope, scope_capacity,
-        nesting_stack, max_depth, content_flags, has_xlink);
+        nesting_stack, max_depth, content_flags, has_xlink, known_spans);
     return status == ACTIVE_SCOPE_CAPACITY ? NAMESPACE_CAPACITY : status;
 }

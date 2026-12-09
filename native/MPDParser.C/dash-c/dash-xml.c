@@ -1118,7 +1118,7 @@ int32_t mpd_validate_dash_nesting_utf8(const uint8_t *source, int32_t length,
         const mpd_xml_token *token = tokens + i;
         if (!dash_xml_token_fits(length, token))
             return XML_INVALID;
-        int32_t status = dash_xml_check_nesting(source, length, token, &state);
+        int32_t status = dash_xml_check_nesting(source, length, token, &state, false);
         if (status < 0)
             return status;
     }

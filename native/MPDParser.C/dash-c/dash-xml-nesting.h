@@ -16,15 +16,16 @@ static inline bool dash_xml_token_fits(int32_t length, const mpd_xml_token *toke
         (uint32_t)token->length <= (uint32_t)(length - token->offset);
 }
 
-// The caller has checked the token's content span.
+// The caller has checked the token's content span. Lexer-created name spans
+// can also be reused once their storage is known to be independent.
 static inline int32_t dash_xml_check_nesting(const uint8_t *source, int32_t length,
-    const mpd_xml_token *token, dash_xml_nesting *state)
+    const mpd_xml_token *token, dash_xml_nesting *state, bool known_spans)
 {
     switch (token->kind) {
     case MPD_XML_OPEN:
     case MPD_XML_CLOSE: {
         const int32_t name = token->name_offset, size = token->name_length;
-        if ((uint32_t)name >= (uint32_t)length || size <= 0 || size > length - name)
+        if (!known_spans && ((uint32_t)name >= (uint32_t)length || size <= 0 || size > length - name))
             return MPD_DASH_INVALID;
         if (token->kind == MPD_XML_OPEN) {
             if (state->depth == 0) {
@@ -85,7 +86,7 @@ int32_t mpd_scan_dash_xml_document_utf8(const uint8_t *source, int32_t length,
     mpd_xml_token *output, int32_t capacity);
 int32_t dash_resolve_document_xml_names(const uint8_t *source, int32_t length, const mpd_xml_token *tokens,
     int32_t count, mpd_xml_resolved *output, mpd_xml_binding *scope, int32_t scope_capacity,
-    mpd_xml_name *nesting_stack, int32_t max_depth, uint32_t *content_flags, bool *has_xlink);
+    mpd_xml_name *nesting_stack, int32_t max_depth, uint32_t *content_flags, bool *has_xlink, bool known_spans);
 
 enum { dash_xml_needs_cleaning = -100 };
 

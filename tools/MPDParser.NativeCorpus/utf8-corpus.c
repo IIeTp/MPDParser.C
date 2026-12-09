@@ -9,6 +9,7 @@
 #include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <stdckdint.h>
 #include <string.h>
 #include <time.h>
 #if !defined(_WIN32)
@@ -522,19 +523,50 @@ static bool equal_recipe_fixed_urls(const mpd_dash_track_plan *recipe, const uin
         equal_recipe_location(plan->index, urls, recipe->index, stored_urls);
 }
 
-static bool check_recipe_template(const mpd_dash_snapshot *snapshot, const dash_source_plan *source, int32_t track,
-    const mpd_dash_plan_options *options, const mpd_dash_plan_workspace *work, const mpd_dash_track_plan *expected,
-    bool compare_single)
+typedef struct {
+    mpd_dash_recipe_workspace workspace;
+    mpd_dash_recipe_plan plan;
+    uint8_t *urls;
+} dash_recipe_check;
+
+static void release_recipe_check(dash_recipe_check *recipe)
 {
-    const bool reuse_urls = expected->kind == MPD_DASH_ADDRESS_TEMPLATE && expected->url_bytes > 32768;
-    if (!reuse_urls && !check_compact_template(snapshot, track, options, work, expected, false))
-        return false;
+    release_corpus_heap(recipe->urls);
+    release_corpus_heap(recipe->workspace.parts);
+    release_corpus_heap(recipe->workspace.runs);
+    *recipe = (dash_recipe_check){0};
+}
+
+static void trim_recipe_runs(dash_recipe_check *recipe)
+{
+    enum { minimum_savings_bytes = 4096 };
+    const int32_t count = recipe->plan.run_count;
+    if (count < 0 || count > recipe->workspace.run_capacity)
+        fail("Invalid recipe run count.");
+    if ((size_t)(recipe->workspace.run_capacity - count) * sizeof(*recipe->workspace.runs) < minimum_savings_bytes)
+        return;
+    if (count == 0) {
+        release_corpus_heap(recipe->workspace.runs);
+        recipe->workspace.runs = NULL;
+    } else {
+        void *runs = resize_corpus_heap(recipe->workspace.runs, (size_t)count * sizeof(*recipe->workspace.runs),
+            corpus_work);
+        if (!runs)
+            return;
+        recipe->workspace.runs = runs;
+    }
+    recipe->workspace.run_capacity = count;
+}
+
+static int32_t prepare_recipe_check(const mpd_dash_snapshot *snapshot, int32_t track,
+    const mpd_dash_plan_options *options, const mpd_dash_plan_workspace *work, dash_recipe_check *recipe)
+{
     corpus_heap.phase = "dash-recipe-comparison";
-    mpd_dash_recipe_workspace recipe = {
+    recipe->workspace = (mpd_dash_recipe_workspace){
         .run_capacity = work->run_capacity > 0 ? work->run_capacity : 1, .part_capacity = work->part_capacity
     };
-    recipe.runs = array_malloc((size_t)recipe.run_capacity, sizeof(*recipe.runs));
-    recipe.parts = array_malloc((size_t)recipe.part_capacity, sizeof(*recipe.parts));
+    recipe->workspace.runs = array_malloc((size_t)recipe->workspace.run_capacity, sizeof(*recipe->workspace.runs));
+    recipe->workspace.parts = array_malloc((size_t)recipe->workspace.part_capacity, sizeof(*recipe->workspace.parts));
 
     mpd_dash_plan_workspace stored = *work;
     stored.segments = NULL;
@@ -543,56 +575,89 @@ static bool check_recipe_template(const mpd_dash_snapshot *snapshot, const dash_
     if (stored.url_capacity > 256)
         stored.url_capacity = 256;
 
-    mpd_dash_recipe_plan plan;
-    int32_t status;
     for (;;) {
-        stored.urls = array_malloc((size_t)stored.url_capacity, 1);
-        status = api.dash_plan_recipe(snapshot, track, options, &stored, &recipe, NULL, 0, NULL, &plan);
+        stored.urls = recipe->urls = array_malloc((size_t)stored.url_capacity, 1);
+        const int32_t status = api.dash_plan_recipe(snapshot, track, options, &stored, &recipe->workspace,
+            NULL, 0, NULL, &recipe->plan);
+        if (status == 0)
+            trim_recipe_runs(recipe);
         if (status != MPD_DASH_CAPACITY || stored.url_capacity == work->url_capacity)
-            break;
+            return status;
         release_corpus_heap(stored.urls);
         stored.url_capacity = stored.url_capacity > work->url_capacity / 2 ?
             work->url_capacity : 2 * stored.url_capacity;
     }
-    bool same = status == MPD_DASH_COMPACT_UNSUPPORTED && expected->kind != MPD_DASH_ADDRESS_TEMPLATE;
-    if (status == 0) {
-        const mpd_dash_track_plan *actual = &plan.track;
-        same = actual->kind == expected->kind && actual->timescale == expected->timescale &&
-            actual->presentation_time_offset == expected->presentation_time_offset &&
-            actual->segment_count == expected->segment_count && plan.max_url_bytes >= 0 &&
-            equal_recipe_fixed_urls(actual, stored.urls, expected, work->urls);
-        if (same) {
-            uint8_t *url = actual->segment_count > 0 ? array_malloc((size_t)plan.max_url_bytes, 1) : NULL;
-            same = equal_recipe_rows(&plan, &recipe, stored.urls, work, expected, url, NULL);
-            if (same && reuse_urls)
-                same = check_compact_template(snapshot, track, options, work, expected, true) &&
-                    equal_recipe_fixed_urls(actual, stored.urls, expected, work->urls) &&
-                    equal_recipe_rows(&plan, &recipe, stored.urls, work, expected, url, NULL);
-            if (same && compare_single) {
-                corpus_heap.phase = "dash-timeline-window-comparison";
-                // The verified recipe supplies every row and URL after the single-buffer pass reuses the output.
-                int32_t *offsets = array_malloc((size_t)actual->segment_count, sizeof(*offsets));
-                for (int32_t i = 0; i < actual->segment_count; ++i)
-                    offsets[i] = work->segments[i].resource.offset;
-                mpd_dash_plan_workspace single = *work;
-                single.source_runs = NULL;
-                single.segment_capacity = expected->segment_count;
-                single.url_capacity = expected->url_bytes;
-                mpd_dash_track_plan replay;
-                same = plan_dash_track(snapshot, source, track, options, &single, NULL, &replay) == 0 &&
-                    equal_dash_plan(&replay, expected) &&
-                    equal_recipe_fixed_urls(actual, stored.urls, &replay, single.urls) &&
-                    equal_recipe_rows(&plan, &recipe, stored.urls, &single, &replay, url, offsets);
-                release_corpus_heap(offsets);
-            }
-            release_corpus_heap(url);
-        }
-    }
+}
 
-    release_corpus_heap(stored.urls);
-    release_corpus_heap(recipe.parts);
-    release_corpus_heap(recipe.runs);
+static bool check_recipe_template(const mpd_dash_snapshot *snapshot, const dash_source_plan *source, int32_t track,
+    const mpd_dash_plan_options *options, const mpd_dash_plan_workspace *work, const mpd_dash_track_plan *expected,
+    bool compare_single, dash_recipe_check *recipe, bool prepared)
+{
+    const bool reuse_urls = expected->kind == MPD_DASH_ADDRESS_TEMPLATE && expected->url_bytes > 32768;
+    if (!reuse_urls && !check_compact_template(snapshot, track, options, work, expected, false))
+        return false;
+    const int32_t status = prepared ? 0 : prepare_recipe_check(snapshot, track, options, work, recipe);
+    if (status != 0)
+        return status == MPD_DASH_COMPACT_UNSUPPORTED && expected->kind != MPD_DASH_ADDRESS_TEMPLATE;
+    corpus_heap.phase = "dash-recipe-comparison";
+    const mpd_dash_recipe_plan *plan = &recipe->plan;
+    const mpd_dash_track_plan *actual = &plan->track;
+    const uint8_t *stored_urls = recipe->urls;
+    const mpd_dash_recipe_workspace *saved = &recipe->workspace;
+    if (actual->kind != expected->kind || actual->timescale != expected->timescale ||
+        actual->presentation_time_offset != expected->presentation_time_offset ||
+        actual->segment_count != expected->segment_count || plan->max_url_bytes < 0 ||
+        !equal_recipe_fixed_urls(actual, stored_urls, expected, work->urls))
+        return false;
+    uint8_t *url = actual->segment_count > 0 ? array_malloc((size_t)plan->max_url_bytes, 1) : NULL;
+    bool same = equal_recipe_rows(plan, saved, stored_urls, work, expected, url, NULL);
+    if (same && reuse_urls)
+        same = check_compact_template(snapshot, track, options, work, expected, true) &&
+            equal_recipe_fixed_urls(actual, stored_urls, expected, work->urls) &&
+            equal_recipe_rows(plan, saved, stored_urls, work, expected, url, NULL);
+    if (same && compare_single) {
+        corpus_heap.phase = "dash-timeline-window-comparison";
+        // The verified recipe supplies every row and URL after the single-buffer pass reuses the output.
+        int32_t *offsets = array_malloc((size_t)actual->segment_count, sizeof(*offsets));
+        for (int32_t i = 0; i < actual->segment_count; ++i)
+            offsets[i] = work->segments[i].resource.offset;
+        mpd_dash_plan_workspace single = *work;
+        single.source_runs = NULL;
+        single.segment_capacity = expected->segment_count;
+        single.url_capacity = expected->url_bytes;
+        mpd_dash_track_plan replay;
+        same = plan_dash_track(snapshot, source, track, options, &single, NULL, &replay) == 0 &&
+            equal_dash_plan(&replay, expected) &&
+            equal_recipe_fixed_urls(actual, stored_urls, &replay, single.urls) &&
+            equal_recipe_rows(plan, saved, stored_urls, &single, &replay, url, offsets);
+        release_corpus_heap(offsets);
+    }
+    release_corpus_heap(url);
     return same;
+}
+
+static bool size_expanded_from_recipe(const mpd_dash_recipe_plan *plan, mpd_dash_plan_workspace *work)
+{
+    // The recipe already stores the fixed locations. Only variable media URLs
+    // can require room for a different URL per segment in the expanded plan.
+    int32_t bytes;
+    if (plan->track.segment_count < 0 || plan->max_url_bytes < 0 || plan->track.url_bytes < 0 ||
+        ckd_mul(&bytes, plan->constant_url.length > 0 ? 0 : plan->track.segment_count, plan->max_url_bytes) ||
+        ckd_add(&bytes, bytes, plan->track.url_bytes))
+        return false;
+    if (plan->track.segment_count <= work->segment_capacity && bytes <= work->url_capacity)
+        return false;
+    if (plan->track.segment_count > work->segment_capacity) {
+        release_corpus_heap(work->segments);
+        work->segment_capacity = plan->track.segment_count;
+        work->segments = array_malloc((size_t)work->segment_capacity, sizeof(*work->segments));
+    }
+    if (bytes > work->url_capacity) {
+        release_corpus_heap(work->urls);
+        work->url_capacity = bytes;
+        work->urls = array_malloc((size_t)work->url_capacity, 1);
+    }
+    return true;
 }
 
 static bool check_dash_ready(const char *path, const mpd_dash_snapshot *snapshot, const dash_source_plan *source,
@@ -689,11 +754,24 @@ static bool check_dash_ready(const char *path, const mpd_dash_snapshot *snapshot
         if (!work.source_runs)
             work.source_runs = array_malloc((size_t)run_capacity, sizeof(*work.source_runs));
         mpd_dash_track_plan plan;
+        dash_recipe_check recipe = {0};
+        bool prepared = false, tried_recipe = false;
         int32_t status;
         do {
+            corpus_heap.phase = "dash-plan";
             status = plan_dash_track(snapshot, source, track, &defaults, &work, &list, &plan);
             if (status != MPD_DASH_CAPACITY || work.url_capacity > INT32_MAX / 2)
                 break;
+            if (!tried_recipe) {
+                // Reuse the recipe required by the cross-check to size this retry.
+                tried_recipe = true;
+                prepared = prepare_recipe_check(snapshot, track, &defaults, &work, &recipe) == 0;
+                corpus_heap.phase = "dash-plan";
+                if (prepared && size_expanded_from_recipe(&recipe.plan, &work))
+                    continue;
+                if (!prepared)
+                    release_recipe_check(&recipe);
+            }
             if (work.segment_capacity < 131072) {
                 release_corpus_heap(work.segments);
                 work.segment_capacity *= 2;
@@ -707,12 +785,14 @@ static bool check_dash_ready(const char *path, const mpd_dash_snapshot *snapshot
         } while (true);
 
         if (required_query) {
+            release_recipe_check(&recipe);
             ok = status == MPD_DASH_UNSUPPORTED_DECLARATION && !plan.segment_count && !plan.url_bytes;
             if (!ok)
                 fprintf(stderr, "%s expected withheld media URLs for a required query descriptor, got %d.\n", path, status);
             continue;
         }
         if (strstr(path, "mpeg-example_G26-2.mpd") || (track >= 5 && strstr(path, "mpeg-example_G26-1.mpd"))) {
+            release_recipe_check(&recipe);
             ok = status == MPD_DASH_UNSUPPORTED_DECLARATION;
             if (!ok)
                 fprintf(stderr, "%s expected an unsupported subsequence template, got %d.\n", path, status);
@@ -752,10 +832,12 @@ static bool check_dash_ready(const char *path, const mpd_dash_snapshot *snapshot
                 ok = work.segments[i].number == i + 2 && work.segments[i].time == times[i];
         }
 
-        if (ok && !check_recipe_template(snapshot, source, track, &defaults, &work, &plan, compare_single)) {
+        if (ok && !check_recipe_template(snapshot, source, track, &defaults, &work, &plan, compare_single,
+                &recipe, prepared)) {
             fprintf(stderr, "%s DASH template comparisons differ for track %d.\n", path, track);
             ok = false;
         }
+        release_recipe_check(&recipe);
 
         if (ok && clock) {
             bool offset = strstr(path, "dynamic-offset") != NULL;

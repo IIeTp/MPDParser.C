@@ -2370,10 +2370,8 @@ static void measure_distinct_uri(mpd_hls_live_text *first, bool *distinct, mpd_h
         *distinct = true;
 }
 
-static int32_t measure_media_uri(media_storage_measure *measure, mpd_hls_live_text uri)
+static int32_t measure_new_media_uri(media_storage_measure *measure, mpd_hls_live_text uri)
 {
-    if (find_url_reference(&measure->references, uri) >= 0 || is_space_text(uri))
-        return 0;
     const mpd_url_span shared = hls_url_prefix_after_first(measure->shared, measure->references.next != 0);
     bool split;
     int32_t length = hls_resolve_stored_url(&measure->base, shared, uri, NULL, 0, &split);
@@ -2390,6 +2388,26 @@ static int32_t measure_media_uri(media_storage_measure *measure, mpd_hls_live_te
         return MPD_HLS_CAPACITY;
     remember_url_reference(&measure->references, uri);
     return 0;
+}
+
+static int32_t measure_media_uri(media_storage_measure *measure, mpd_hls_live_text uri)
+{
+    if (find_url_reference(&measure->references, uri) >= 0 || is_space_text(uri))
+        return 0;
+    return measure_new_media_uri(measure, uri);
+}
+
+static int32_t measure_segment_uri(media_storage_measure *measure, mpd_hls_live_text uri)
+{
+    const int32_t cached = find_url_reference(&measure->references, uri);
+    if (!measure->distinct_segments) {
+        // A matching cache entry can already be the first URI.
+        const mpd_hls_live_text known = cached >= 0 && measure->first_segment.bytes
+            ? measure->references.entries[cached] : uri;
+        measure_distinct_uri(&measure->first_segment, &measure->distinct_segments, known);
+    }
+    // A media URI event has already passed the line trim.
+    return cached >= 0 ? 0 : measure_new_media_uri(measure, uri);
 }
 
 static mpd_hls_live_text measure_uri_attribute(mpd_hls_live_text attrs)
@@ -2605,10 +2623,15 @@ static inline bool count_media_tag(mpd_hls_live_text *previous, mpd_hls_live_tex
         case MPD_HLS_EVENT_MEDIA_URI:
             measure_segment_run(&measure->timing, counts, value, transient);
             ++counts->segments;
+            if (!packed) {
+                status = measure_segment_uri(measure, value);
+                if (status < 0)
+                    return status;
+                continue;
+            }
             uri = value;
-            if (packed)
-                probe = packed->segments;
-            if (!packed || packed->ordinary.available)
+            probe = packed->segments;
+            if (packed->ordinary.available)
                 measure_distinct_uri(&measure->first_segment, &measure->distinct_segments, uri);
             break;
         case MPD_HLS_EVENT_MAP:
