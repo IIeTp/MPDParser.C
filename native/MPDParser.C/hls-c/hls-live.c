@@ -53,9 +53,12 @@ typedef struct {
     mpd_hls_stream_row_fn callback;
     void *context;
     const mpd_hls_stream_row_workspace *rows;
+    const mpd_hls_stream_metadata_workspace *metadata;
     int32_t pending;
     mpd_hls_live_segment previous_segment;
     const mpd_hls_live_segment *previous_part;
+    mpd_hls_live_key current_key;
+    mpd_hls_live_map current_map;
 } live_media_visit;
 
 typedef struct {
@@ -277,10 +280,13 @@ static int32_t store_adaptive_url(live_state *state, mpd_hls_live_text reference
 
 static int32_t resolve(live_state *state, mpd_hls_live_text reference, mpd_hls_live_text *url)
 {
-    const int32_t cached_index = find_url_reference(&state->references, reference);
-    if (cached_index >= 0) {
-        *url = state->cached_urls[cached_index];
-        return 0;
+    const bool visits_metadata = state->visit && state->visit->metadata;
+    if (!visits_metadata) {
+        const int32_t cached_index = find_url_reference(&state->references, reference);
+        if (cached_index >= 0) {
+            *url = state->cached_urls[cached_index];
+            return 0;
+        }
     }
     if (is_space_text(reference))
         return MPD_HLS_INVALID;
@@ -312,6 +318,8 @@ static int32_t resolve(live_state *state, mpd_hls_live_text reference, mpd_hls_l
     }
     if (status < 0 || url->length == 0)
         return status < 0 ? status : MPD_HLS_INVALID;
+    if (visits_metadata)
+        return 0;
     state->had_resolved = true;
     if (!state->transient_line) {
         const unsigned index = remember_url_reference(&state->references, reference);
@@ -327,6 +335,8 @@ static void discard_repeated_stream_url(live_state *state, int32_t before, mpd_h
     if (!state->visit || state->output.bytes_used == before)
         return;
     state->output.bytes_used = before;
+    if (state->visit->metadata)
+        return;
     if (state->transient_line)
         state->transient_url = prior;
     else
@@ -1305,6 +1315,46 @@ static void finish_implicit_range(const live_state *state, mpd_hls_live_segment 
     row->flags |= MPD_HLS_LIVE_RANGE_VALID | MPD_HLS_LIVE_HAS_RANGE;
 }
 
+static int32_t visit_live_map(live_state *state, const mpd_hls_live_map *map, int32_t before)
+{
+    live_media_visit *visit = state->visit;
+    const mpd_hls_stream_metadata_workspace *metadata = visit->metadata;
+    if (map->url.length > metadata->map_url_capacity || state->output.map_count == INT32_MAX)
+        return MPD_HLS_CAPACITY;
+    __builtin_memcpy(metadata->map_url, map->url.bytes, (size_t)map->url.length);
+    visit->current_map = *map;
+    visit->current_map.url.bytes = metadata->map_url;
+    state->map = state->output.map_count++;
+    state->output.bytes_used = before;
+    metadata->map(visit->context, state->map, &visit->current_map);
+    return 0;
+}
+
+static int32_t visit_live_key(live_state *state, const mpd_hls_live_key *key, int32_t before)
+{
+    live_media_visit *visit = state->visit;
+    const mpd_hls_stream_metadata_workspace *metadata = visit->metadata;
+    if (state->output.key_count == INT32_MAX)
+        return MPD_HLS_CAPACITY;
+    visit->current_key = *key;
+    int32_t used = 0;
+    for (int32_t i = 0; i < MPD_HLS_LIVE_KEY_FIELD_COUNT; ++i) {
+        mpd_hls_live_text *field = visit->current_key.fields + i;
+        if (field->length == 0)
+            continue;
+        if (field->length > metadata->key_text_capacity - used)
+            return MPD_HLS_CAPACITY;
+        uint8_t *output = metadata->key_text + used;
+        __builtin_memcpy(output, field->bytes, (size_t)field->length);
+        field->bytes = output;
+        used += field->length;
+    }
+    state->key = state->output.key_count++;
+    state->output.bytes_used = before;
+    metadata->key(visit->context, state->key, &visit->current_key);
+    return 0;
+}
+
 [[maybe_unused]] static int32_t read_map(live_state *state, mpd_hls_live_text value)
 {
     mpd_hls_line range;
@@ -1323,15 +1373,16 @@ static void finish_implicit_range(const live_state *state, mpd_hls_live_segment 
     if (range_status == HLS_MAP_RANGE_PRESENT)
         row.flags |= MPD_HLS_LIVE_HAS_RANGE;
 
+    const bool visiting = state->visit && state->visit->metadata;
     if (state->map >= 0) {
-        const mpd_hls_live_map *prior = state->work->maps + state->map;
+        const mpd_hls_live_map *prior = visiting ? &state->visit->current_map : state->work->maps + state->map;
         if (prior->key == row.key && prior->flags == row.flags && prior->range.start == row.range.start &&
             prior->range.end == row.range.end && hls_equal_urls(state->url_prefix, prior->url, row.url)) {
             discard_repeated_stream_url(state, before, prior->url);
             return 0;
         }
     }
-    return store_map(state, &row, &state->map);
+    return visiting ? visit_live_map(state, &row, before) : store_map(state, &row, &state->map);
 }
 
 [[maybe_unused]] static int32_t read_key(live_state *state, mpd_hls_live_text value)
@@ -1362,8 +1413,9 @@ static void finish_implicit_range(const live_state *state, mpd_hls_live_segment 
         if (status < 0)
             return status;
     }
+    const bool visiting = state->visit && state->visit->metadata;
     if (state->key >= 0) {
-        const mpd_hls_live_key *prior = state->work->keys + state->key;
+        const mpd_hls_live_key *prior = visiting ? &state->visit->current_key : state->work->keys + state->key;
         int32_t field = 0;
         for (; field < MPD_HLS_LIVE_KEY_FIELD_COUNT; ++field) {
             const bool equal = field == MPD_HLS_LIVE_KEY_URI
@@ -1377,6 +1429,8 @@ static void finish_implicit_range(const live_state *state, mpd_hls_live_segment 
             return 0;
         }
     }
+    if (visiting)
+        return visit_live_key(state, &row, before);
     for (int32_t field = 0; field < MPD_HLS_LIVE_KEY_FIELD_COUNT; ++field) {
         if (row.fields[field].length == 0 || (field == MPD_HLS_LIVE_KEY_URI && resolved_uri))
             continue;
@@ -3447,6 +3501,10 @@ static int32_t read_media(const uint8_t *source, int32_t length, const uint8_t *
         return status;
     if (state.visit)
         flush_live_parts(&state);
+    if (state.visit && state.visit->metadata) {
+        state.output.maps = NULL;
+        state.output.keys = NULL;
+    }
     if (state.output.playlist_type.bytes && !owns_text(&state, state.output.playlist_type)) {
         status = own_text(&state, &state.output.playlist_type);
         if (status < 0)

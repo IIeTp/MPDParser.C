@@ -591,6 +591,7 @@ int32_t mpd_hls_read_prepared_compact_media_source_utf8(const mpd_hls_prepared_m
 
 static int32_t visit_prepared_media_source(const mpd_hls_prepared_media_source *prepared, hls_source_expansion *expansion,
     const mpd_hls_live_workspace *workspace, const mpd_hls_stream_row_workspace *rows,
+    const mpd_hls_stream_metadata_workspace *metadata,
     mpd_hls_stream_row_fn callback, void *context, mpd_hls_live_snapshot *result)
 {
     if (!result)
@@ -602,7 +603,7 @@ static int32_t visit_prepared_media_source(const mpd_hls_prepared_media_source *
         rows->part_capacity < 0 || (rows->part_capacity && (!rows->parts || !rows->part_urls)))
         return MPD_HLS_INVALID;
 
-    live_media_visit visit = {.callback = callback, .context = context, .rows = rows};
+    live_media_visit visit = {.callback = callback, .context = context, .rows = rows, .metadata = metadata};
     const mpd_hls_compact_workspace work = {
         .media = *workspace, .segments = {.capacity = INT32_MAX}, .parts = {.capacity = INT32_MAX}};
     mpd_hls_compact_snapshot view = {0};
@@ -618,7 +619,21 @@ int32_t mpd_hls_visit_prepared_media_source_utf8(const mpd_hls_prepared_media_so
     const mpd_hls_live_workspace *workspace, const mpd_hls_stream_row_workspace *rows,
     mpd_hls_stream_row_fn callback, void *context, mpd_hls_live_snapshot *result)
 {
-    return visit_prepared_media_source(prepared, NULL, workspace, rows, callback, context, result);
+    return visit_prepared_media_source(prepared, NULL, workspace, rows, NULL, callback, context, result);
+}
+
+int32_t mpd_hls_visit_prepared_media_source_with_metadata_utf8(const mpd_hls_prepared_media_source *prepared,
+    const mpd_hls_live_workspace *workspace, const mpd_hls_stream_row_workspace *rows,
+    const mpd_hls_stream_metadata_workspace *metadata, mpd_hls_stream_row_fn callback,
+    void *context, mpd_hls_live_snapshot *result)
+{
+    if (!metadata || !metadata->map || !metadata->key || !metadata->map_url || !metadata->key_text ||
+        metadata->map_url_capacity <= 0 || metadata->key_text_capacity <= 0) {
+        if (result)
+            *result = (mpd_hls_live_snapshot){0};
+        return MPD_HLS_INVALID;
+    }
+    return visit_prepared_media_source(prepared, NULL, workspace, rows, metadata, callback, context, result);
 }
 
 int32_t mpd_hls_visit_media_source_with_context_utf8(const mpd_hls_seekable_source *source,
@@ -641,7 +656,7 @@ int32_t mpd_hls_visit_media_source_with_context_utf8(const mpd_hls_seekable_sour
         return status;
     }
     expansion = (hls_source_expansion){.workspace = expansion_workspace, .options = expansion.options};
-    return visit_prepared_media_source(&prepared, &expansion, workspace, rows, callback, context, result);
+    return visit_prepared_media_source(&prepared, &expansion, workspace, rows, NULL, callback, context, result);
 }
 
 [[gnu::noinline]] static int32_t finish_seekable_packed_storage(const mpd_hls_seekable_source *source,

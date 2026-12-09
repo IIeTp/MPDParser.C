@@ -13,7 +13,7 @@ typedef struct {
 
 typedef struct {
     const mpd_hls_compact_snapshot *reference;
-    int32_t segments, parts;
+    int32_t segments, parts, maps, keys;
 } visit_state;
 
 static int32_t read_at(void *context, int32_t offset, uint8_t *output, int32_t capacity)
@@ -50,6 +50,34 @@ static void compare_url(mpd_hls_live_text prefix, mpd_hls_live_text expected, mp
     uint8_t bytes[url_capacity];
     const int32_t length = mpd_hls_write_prefixed_url_utf8(prefix, expected, bytes, sizeof bytes);
     assert(length > 0 && length == actual.length && memcmp(bytes, actual.bytes, (size_t)length) == 0);
+}
+
+static void check_map(void *context, int32_t ordinal, const mpd_hls_live_map *map)
+{
+    visit_state *state = context;
+    assert(ordinal == state->maps && ordinal < state->reference->media.map_count);
+    ++state->maps;
+    const mpd_hls_live_map *expected = state->reference->media.maps + ordinal;
+    compare_url(state->reference->segments.prefix, expected->url, map->url);
+    assert(map->flags == expected->flags && map->key == expected->key &&
+        map->range.start == expected->range.start && map->range.end == expected->range.end);
+}
+
+static void check_key(void *context, int32_t ordinal, const mpd_hls_live_key *key)
+{
+    visit_state *state = context;
+    assert(ordinal == state->keys && ordinal < state->reference->media.key_count);
+    ++state->keys;
+    const mpd_hls_live_key *expected = state->reference->media.keys + ordinal;
+    assert(key->has_iv == expected->has_iv && memcmp(key->iv, expected->iv, sizeof key->iv) == 0);
+    for (int32_t i = 0; i < MPD_HLS_LIVE_KEY_FIELD_COUNT; ++i) {
+        const mpd_hls_live_text a = expected->fields[i], b = key->fields[i];
+        if (i == MPD_HLS_LIVE_KEY_URI && a.length) {
+            compare_url(state->reference->segments.prefix, a, b);
+        } else {
+            assert(a.length == b.length && (!a.length || memcmp(a.bytes, b.bytes, (size_t)a.length) == 0));
+        }
+    }
 }
 
 static void check_repeated_row(void *context, bool part, int32_t ordinal, const mpd_hls_live_segment *row)
@@ -161,6 +189,22 @@ int main(void)
         assert(result.declarations[i].last_msn == reference.media.declarations[i].last_msn &&
             result.declarations[i].last_part == reference.media.declarations[i].last_part);
     }
+
+    uint8_t map_url[url_capacity], key_text[2 * url_capacity];
+    mpd_hls_stream_metadata_workspace meta = {.map_url = map_url, .key_text = key_text,
+        .map_url_capacity = sizeof map_url, .key_text_capacity = sizeof key_text, .map = check_map, .key = check_key};
+    const mpd_hls_live_workspace streamed_metadata = {.declarations = declarations, .declaration_capacity = 8,
+        .bytes = metadata, .byte_capacity = sizeof metadata};
+    state = (visit_state){.reference = &reference};
+    assert(mpd_hls_visit_prepared_media_source_with_metadata_utf8(&prepared, &streamed_metadata, &rows,
+        &meta, check_row, &state, &result) == 0);
+    assert(state.maps == 2 && state.keys == 1 && state.segments == 2 && state.parts == 5);
+    assert(result.map_count == 2 && result.key_count == 1 && !result.maps && !result.keys);
+    meta.key_text_capacity = 1;
+    state = (visit_state){.reference = &reference};
+    assert(mpd_hls_visit_prepared_media_source_with_metadata_utf8(&prepared, &streamed_metadata, &rows,
+        &meta, check_row, &state, &result) == MPD_HLS_CAPACITY);
+    assert(state.keys == 0 && state.maps == 0 && result.key_count == 0 && result.map_count == 0);
 
     rows.part_capacity = 1;
     state = (visit_state){.reference = &reference};

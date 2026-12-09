@@ -156,6 +156,22 @@ int32_t mpd_hls_visit_prepared_media_source_utf8(const mpd_hls_prepared_media_so
     const mpd_hls_live_workspace *workspace, const mpd_hls_stream_row_workspace *rows,
     mpd_hls_stream_row_fn callback, void *context, mpd_hls_live_snapshot *result);
 
+typedef struct {
+    uint8_t *map_url, *key_text;
+    int32_t map_url_capacity, key_text_capacity;
+    void (*map)(void *context, int32_t ordinal, const mpd_hls_live_map *map);
+    void (*key)(void *context, int32_t ordinal, const mpd_hls_live_key *key);
+} mpd_hls_stream_metadata_workspace;
+
+// Also visit MAP and KEY records in their respective output order. Row map
+// and key indices refer to the metadata callback ordinals. The metadata
+// buffers hold the active records and must stay disjoint from other storage.
+// The snapshot reports both counts with null map and key arrays.
+int32_t mpd_hls_visit_prepared_media_source_with_metadata_utf8(const mpd_hls_prepared_media_source *prepared,
+    const mpd_hls_live_workspace *workspace, const mpd_hls_stream_row_workspace *rows,
+    const mpd_hls_stream_metadata_workspace *metadata, mpd_hls_stream_row_fn callback,
+    void *context, mpd_hls_live_snapshot *result);
+
 enum { MPD_HLS_PACKED_URL_HEADER_BYTES = 1376 };
 
 typedef struct {
