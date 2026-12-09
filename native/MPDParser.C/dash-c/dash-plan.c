@@ -1302,12 +1302,11 @@ static int32_t pack_canonical_query(plan *p, slice media, slice range_token, int
         checked_head = dash_list_anchor_key_bytes;
     }
 
-    const int32_t media_capacity = 2 * p->size;
-    if (literal > media_capacity)
-        return MPD_DASH_CAPACITY;
+    // The certified literal head stays in the source window. Only the
+    // decoded suffix and its trim sentinel occupy the first two spans.
     uint8_t *decoded = buffer(p, 0);
     const int32_t decoded_bytes = mpd_decode_dash_xml_value_utf8(media.text + literal, media.length - literal,
-        decoded + 1, media_capacity - literal, 1);
+        decoded + 1, 2 * p->size - 1, 1);
     if (decoded_bytes < 0)
         return decoded_bytes;
     decoded[0] = '?';
@@ -1318,9 +1317,6 @@ static int32_t pack_canonical_query(plan *p, slice media, slice range_token, int
     const int32_t length = head.length + tail.length;
     if (length == p->result.initialization.length || (!tail.length && head.text[head.length - 1] == ' '))
         return 0;
-    if (length > media_capacity)
-        return MPD_DASH_CAPACITY;
-
     slice range;
     int32_t status = decode_list_range(p, range_token, &range);
     if (status < 0)
