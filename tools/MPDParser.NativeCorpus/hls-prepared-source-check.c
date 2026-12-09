@@ -26,6 +26,16 @@ static int32_t read_one(void *context, int32_t offset, uint8_t *output, int32_t 
     return 1;
 }
 
+static int32_t read_span(void *context, int32_t offset, uint8_t *output, int32_t capacity)
+{
+    const fixture_source *fixture = context;
+    assert(offset >= 0 && offset < fixture->length && capacity > 0);
+    const int32_t available = fixture->length - offset;
+    const int32_t read = capacity < available ? capacity : available;
+    memcpy(output, fixture->bytes + offset, (size_t)read);
+    return read;
+}
+
 static void check_url(const source_api *api, mpd_hls_live_text prefix, mpd_hls_live_text url, const char *expected)
 {
     uint8_t bytes[64];
@@ -139,6 +149,41 @@ static void check_refill(const source_api *api)
     assert(api->read(&prepared, &workspace, &view) == MPD_HLS_INVALID && view.media.segment_count == 0);
 }
 
+static void check_last_window(const source_api *api)
+{
+    static const uint8_t text[] =
+        "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-PLAYLIST-TYPE:VOD\n"
+        "#EXT-X-DATERANGE:ID=\"event\",START-DATE=\"2026-03-05T00:00:00Z\",X-MODE=\"stable\"\n"
+        "#EXTINF:4,\n#EXT-X-BYTERANGE:8@32\nclip.mp4\n"
+        "#EXT-X-DATERANGE:ID=\"event\",DURATION=4\n";
+    static const uint8_t base[] = "https://example.test/a/index.m3u8";
+    fixture_source fixture = {text, sizeof text - 1, 0};
+    uint8_t window[sizeof text - 1], arena[128];
+    const mpd_hls_seekable_source input = {.read_at = read_span, .context = &fixture,
+        .length = fixture.length, .window = window, .window_capacity = sizeof window};
+    mpd_hls_prepared_media_source prepared;
+    assert(api->prepare(&input, base, sizeof base - 1, &prepared) == 0);
+    assert(prepared.storage.rows.segments == 1 && prepared.storage.rows.declarations == 1);
+    mpd_hls_live_declaration date;
+    mpd_hls_compact_run run;
+    const mpd_hls_compact_workspace workspace = {
+        .media = {.declarations = &date, .declaration_capacity = 1, .bytes = arena, .byte_capacity = sizeof arena},
+        .segments = {.runs = &run, .run_capacity = 1, .capacity = 1}
+    };
+    mpd_hls_compact_snapshot view;
+    assert(api->read(&prepared, &workspace, &view) == 0);
+    test_clear_bytes(window, sizeof window);
+    assert(view.media.playlist_type.length == 3 && memcmp(view.media.playlist_type.bytes, "VOD", 3) == 0);
+    static const char attributes[] = "ID=\"event\",DURATION=4,START-DATE=\"2026-03-05T00:00:00Z\",X-MODE=\"stable\"";
+    assert(date.id.length == 5 && memcmp(date.id.bytes, "event", 5) == 0);
+    assert(date.attributes.length == sizeof attributes - 1 &&
+        memcmp(date.attributes.bytes, attributes, sizeof attributes - 1) == 0);
+    uint8_t url[64];
+    mpd_hls_live_segment row;
+    assert(api->write_row(&view, false, 0, &row, url, sizeof url) > 0);
+    assert(row.range.start == 32 && row.range.end == 40);
+}
+
 int test_main(int argc, test_path_char **argv)
 {
     assert(argc == 2);
@@ -153,6 +198,7 @@ int test_main(int argc, test_path_char **argv)
     };
     assert(api.prepare && api.read && api.write_row && api.write_url);
     check_refill(&api);
+    check_last_window(&api);
     test_library_close(library);
     puts("HLS prepared source refill test passed");
     return 0;

@@ -279,6 +279,7 @@ int32_t mpd_hls_visit_delta_source_with_context_utf8(const mpd_hls_seekable_sour
 // Expand variables while visiting a complete seekable media playlist. The
 // expansion buffers follow the same contract as the context-aware source
 // reader. The callback and output lifetimes match the prepared source visitor.
+// With zero declaration capacity, validation can finish after row callbacks.
 int32_t mpd_hls_visit_media_source_with_context_utf8(const mpd_hls_seekable_source *source,
     const uint8_t *effective_url, int32_t url_length, const mpd_hls_variable_options *options,
     const mpd_hls_source_variable_workspace *expansion_workspace, const mpd_hls_live_workspace *workspace,

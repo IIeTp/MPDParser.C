@@ -6,7 +6,7 @@
 
 typedef struct {
     const uint8_t *bytes;
-    int32_t length, limit, calls;
+    int32_t length, limit, calls, bytes_read;
 } short_input;
 
 static int32_t read_short_input(void *context, int32_t offset, uint8_t *output, int32_t capacity)
@@ -21,6 +21,7 @@ static int32_t read_short_input(void *context, int32_t offset, uint8_t *output, 
     if (bytes > capacity)
         bytes = capacity;
     memcpy(output, input->bytes + offset, (size_t)bytes);
+    input->bytes_read += bytes;
     return bytes;
 }
 
@@ -158,6 +159,42 @@ int test_main(int argc, test_path_char **argv)
         &stream_work, &stream_rows, check_stream_row, &seen, &streamed) == 0 && seen == 3);
     assert(streamed.segment_count == 1 && streamed.part_count == 1 && streamed.map_count == 1 &&
         streamed.declaration_count == 1 && streamed.duration == 4.0);
+
+    uint8_t *part_inf = (uint8_t *)strstr((const char *)raw, "#EXT-X-PART-INF:");
+    assert(part_inf);
+    const uint8_t *next_line = part_inf + sizeof "#EXT-X-PART-INF:PART-TARGET=1\r\n" - 1;
+    memmove(part_inf, next_line, sizeof raw - (size_t)(next_line - raw));
+    input.length -= (int32_t)(next_line - part_inf);
+    mpd_hls_seekable_source direct = seekable;
+    direct.length = input.length;
+    mpd_hls_live_workspace direct_work = stream_work;
+    direct_work.declarations = NULL;
+    direct_work.declaration_capacity = 0;
+
+    absent = direct;
+    absent.context = &absent_input;
+    absent.length = absent_input.length;
+    seen = 0;
+    assert(visit(&absent, base, sizeof base - 1, &options, &context,
+        &direct_work, &stream_rows, check_stream_row, &seen, &streamed) == MPD_HLS_INVALID && seen == 0);
+
+    static const uint8_t skip[] = "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-SKIP:SKIPPED-SEGMENTS=1\n";
+    absent_input = (short_input){.bytes = skip, .length = sizeof skip - 1, .limit = 7};
+    absent.length = absent_input.length;
+    assert(visit(&absent, base, sizeof base - 1, &options, &context,
+        &direct_work, &stream_rows, check_stream_row, &seen, &streamed) == MPD_HLS_MEDIA_UNSUPPORTED && seen == 0);
+
+    raw[1] = '!';
+    assert(visit(&direct, base, sizeof base - 1, &options, &context,
+        &direct_work, &stream_rows, check_stream_row, &seen, &streamed) == MPD_HLS_INVALID && seen == 0);
+    raw[1] = 'E';
+
+    input.bytes_read = 0;
+    assert(visit(&direct, base, sizeof base - 1, &options, &context,
+        &direct_work, &stream_rows, check_stream_row, &seen, &streamed) == 0 && seen == 3);
+    assert(input.bytes_read == direct.length);
+    assert(streamed.segment_count == 1 && streamed.part_count == 1 && streamed.map_count == 1 &&
+        streamed.declaration_count == 0 && streamed.duration == 4.0);
     test_clear_bytes(raw, sizeof raw);
     test_clear_bytes(window, sizeof window);
     test_clear_bytes(retained, sizeof retained);
