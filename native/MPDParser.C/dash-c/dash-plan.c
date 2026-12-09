@@ -3706,28 +3706,35 @@ static int32_t visit_template_run(void *data, const mpd_dash_timeline_run *run, 
     }
 
     const int64_t limit = INT64_MAX - run->duration;
-    _BitInt(128) time = run->time + (_BitInt(128))leading * run->duration;
-    for (int32_t i = leading; i < run->count; ++i, time += run->duration) {
+    int64_t time = run->time;
+    if (leading) {
+        const _BitInt(128) first = time + (_BitInt(128))leading * run->duration;
+        if (first > limit)
+            return output->emitted == p->options->max_references ? 0 : MPD_DASH_ITEM_LIMIT;
+        time = (int64_t)first;
+    }
+    // Position is one-based and first_number is nonnegative. The signed
+    // bounds below also guarantee each next time and unsigned number fit.
+    uint64_t number = (uint64_t)visit->first_number + (uint32_t)(position - 1);
+    for (int32_t i = leading; i < run->count; ++i, time += run->duration, ++number) {
         if (output->emitted == p->options->max_references)
             return 0;
-        int64_t number;
-        if (time < INT64_MIN || time > limit ||
-            ckd_add(&number, visit->first_number, (int64_t)(position - 1) + i - leading))
+        if (time > limit || number > INT64_MAX)
             return MPD_DASH_ITEM_LIMIT;
         const uint8_t *url = visit->constant.length ? p->work->urls + visit->constant.offset : NULL;
         int32_t length = visit->constant.length;
         if (visit->variable) {
             length = visit->bound_ready
-                ? dash_render_bound_template(&visit->bound, number, (int64_t)time, output->url, output->capacity)
-                : dash_render_template(&visit->request, number, (int64_t)time, output->url, output->capacity);
+                ? dash_render_bound_template(&visit->bound, (int64_t)number, time, output->url, output->capacity)
+                : dash_render_template(&visit->request, (int64_t)number, time, output->url, output->capacity);
             if (length < 0)
                 return length;
             if (length > output->capacity)
                 return MPD_DASH_CAPACITY;
             url = output->url;
         }
-        const mpd_dash_plan_segment segment = {.resource.length = length, .number = number,
-            .time = (int64_t)time, .duration = run->duration};
+        const mpd_dash_plan_segment segment = {.resource.length = length, .number = (int64_t)number,
+            .time = time, .duration = run->duration};
         if (!output->callback(output->context, output->emitted++, &segment, url, length))
             return 0;
     }

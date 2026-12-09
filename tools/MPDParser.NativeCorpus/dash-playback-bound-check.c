@@ -15,8 +15,27 @@ static const char repeated[] =
     "<S t='9223372036854775804' d='1' r='3'/>"
     "</SegmentTimeline></SegmentTemplate><Representation id='v'/></AdaptationSet></Period></MPD>";
 
+typedef struct {
+    const mpd_dash_plan_segment *expected;
+    int32_t count;
+    bool parity;
+} visit_state;
+
+static bool visit(void *context, int32_t position, const mpd_dash_plan_segment *row, const uint8_t *url, int32_t length)
+{
+    visit_state *state = context;
+    state->parity &= position == state->count && url && length == row->resource.length;
+    if (state->expected) {
+        const mpd_dash_plan_segment *expected = state->expected + position;
+        state->parity &= row->number == expected->number && row->time == expected->time &&
+            row->duration == expected->duration;
+    }
+    ++state->count;
+    return true;
+}
+
 static int check(const char *text, bool sparse, bool explicit_runs, int32_t first, int32_t last,
-    int32_t expected_status, int32_t expected_count, int64_t expected_time)
+    int32_t expected_status, int32_t expected_count, int64_t expected_time, int32_t expected_visits)
 {
     static const uint8_t url[] = "https://example.test/manifest.mpd";
     mpd_xml_token tokens[96];
@@ -63,6 +82,15 @@ static int check(const char *text, bool sparse, bool explicit_runs, int32_t firs
         return 3;
     }
 
+    uint8_t output[128];
+    mpd_dash_track_plan visited;
+    visit_state state = {.expected = status == 0 ? expanded_rows : NULL, .parity = true};
+    status = mpd_dash_visit_template_snapshot_track_utf8(&snapshot, 0, &options, &work,
+        output, sizeof output, visit, &state, &visited);
+    if (status != (expected_status ? expected_status : expected_count) ||
+        state.count != expected_visits || !state.parity)
+        return 6;
+
     mpd_dash_compact_plan compact;
     status = mpd_dash_plan_compact_snapshot_track_utf8(&snapshot, 0, &options, &work, &compact_work, &compact);
     if (status != expected_status || (!status && (compact.track.segment_count != expected_count ||
@@ -82,13 +110,15 @@ int main(void)
 {
     for (int32_t sparse = 0; sparse <= 1; ++sparse) {
         for (int32_t explicit_runs = 0; explicit_runs <= 1; ++explicit_runs) {
-            int32_t status = check(sliced, sparse, explicit_runs, 0, 0, MPD_DASH_ITEM_LIMIT, 0, 0);
+            int32_t status = check(sliced, sparse, explicit_runs, 0, 0, MPD_DASH_ITEM_LIMIT, 0, 0, 0);
             if (!status)
-                status = check(sliced, sparse, explicit_runs, 2, 8, 0, 7, 5);
+                status = check(sliced, sparse, explicit_runs, 2, 8, 0, 7, 5, 7);
             if (!status)
-                status = check(repeated, sparse, explicit_runs, 1, 3, 0, 3, INT64_MAX - 3);
+                status = check(repeated, sparse, explicit_runs, 1, 3, 0, 3, INT64_MAX - 3, 3);
             if (!status)
-                status = check(repeated, sparse, explicit_runs, 0, 0, MPD_DASH_ITEM_LIMIT, 0, 0);
+                status = check(repeated, sparse, explicit_runs, 2, 3, 0, 2, INT64_MAX - 2, 2);
+            if (!status)
+                status = check(repeated, sparse, explicit_runs, 0, 0, MPD_DASH_ITEM_LIMIT, 0, 0, 3);
             if (status)
                 return status;
         }
