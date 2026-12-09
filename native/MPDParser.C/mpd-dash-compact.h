@@ -70,6 +70,12 @@ int32_t mpd_dash_visit_compact_list_segments_utf8(const mpd_dash_compact_list_pl
     int32_t first, int32_t count, uint8_t *output, int32_t capacity,
     mpd_dash_segment_visitor visitor, void *context);
 
+// Visits dictionary list rows with the compact list callback contract.
+int32_t mpd_dash_visit_dictionary_list_segments_utf8(const mpd_dash_dictionary_list_plan *plan,
+    const mpd_dash_dictionary_list_workspace *saved, const uint8_t *stored_urls,
+    int32_t first, int32_t count, uint8_t *output, int32_t capacity,
+    mpd_dash_segment_visitor visitor, void *context);
+
 // Visits affine list rows with the same callback lifetime and return convention.
 // Supply an independent buffer of max_url_bytes, or NULL to measure only.
 int32_t mpd_dash_visit_affine_list_segments_utf8(const mpd_dash_affine_list_plan *plan, const uint8_t *stored_urls,

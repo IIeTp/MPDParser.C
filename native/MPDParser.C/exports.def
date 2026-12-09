@@ -119,3 +119,6 @@ EXPORTS
     mpd_hls_read_prepared_packed_media_source_utf8 @153
     mpd_hls_prepare_packed_media_source_with_context_utf8 @154
     mpd_hls_read_prepared_packed_media_source_with_context_utf8 @155
+    mpd_dash_plan_stream_dictionary_list_track_utf8 @156
+    mpd_dash_dictionary_list_segment @157
+    mpd_dash_visit_dictionary_list_segments_utf8 @158

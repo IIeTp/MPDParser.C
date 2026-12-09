@@ -6,6 +6,8 @@ Include [mpdparser.h](native/MPDParser.C/mpdparser.h) from a C23 application. Fo
 
 For a complete seekable HLS media playlist with long media or part URLs, use **mpd_hls_prepare_packed_media_source_utf8** and **mpd_hls_read_prepared_packed_media_source_utf8** to build packed output from a bounded input window. For a complete playlist with `EXT-X-DEFINE`, use the corresponding **with_context** functions to expand one input block at a time. Allocate the result workspace from the prepared storage sizes. The source and preparation buffers can be released after a successful read. Apply delta updates with **mpd_hls_read_packed_media_utf8** and the previous snapshot.
 
+For seekable DASH segment lists with up to 256 distinct packed URLs, **mpd_dash_plan_stream_dictionary_list_track_utf8** stores each URL once and uses one byte per selected row to reference it. Use the dictionary point or visitor function to read the result. For lists that exceed the dictionary limit, retry with **mpd_dash_plan_stream_compact_ranges_track_utf8**.
+
 ## NuGet
 
 The public GitHub Pages feed serves `MPDParser.C` packages for Windows and Linux (glibc) on x64 and ARM64.

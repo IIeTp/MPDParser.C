@@ -17,6 +17,7 @@ typedef struct {
     uint32_t table_mask, index_mask;
     dash_url_hash previous;
     int32_t unique, range_stride;
+    uint8_t *ordinals;
 } dash_list_selector;
 
 void dash_list_selector_begin(dash_list_selector *selector, const uint8_t *text, mpd_dash_list_row *rows,

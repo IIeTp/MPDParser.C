@@ -14,6 +14,8 @@ enum {
 
 static_assert(sizeof(mpd_dash_list_range) == dash_range_stride_full, "Compact list range pair");
 
+enum { dash_list_dictionary_entries = 256, dash_list_dictionary_slots = 512 };
+
 static inline bool dash_range_stride_valid(int32_t stride)
 {
     return stride == dash_range_stride32 || stride == dash_range_stride64 || stride == dash_range_stride_full;

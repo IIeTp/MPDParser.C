@@ -149,4 +149,15 @@ int32_t mpd_dash_plan_stream_compact_ranges_track_utf8(const mpd_dash_stream_sna
     const mpd_dash_compact_list_workspace *rows, uint32_t *hash, int32_t hash_capacity, int32_t range_stride,
     bool share_suffix, uint8_t *input, int32_t input_capacity, mpd_dash_compact_list_plan *result);
 
+// Builds a compact list with byte ordinals for repeated packed URLs. A full
+// dictionary returns CAPACITY if its capacity is below 256 or COMPACT_UNSUPPORTED
+// at 256. The ordinary compact list planner can handle more distinct URLs.
+// Range strides and hash workspace follow the ordinary list planner. The plan
+// references caller-owned rows, dictionary, ranges, and URL arena. All workspace
+// spans must be disjoint.
+int32_t mpd_dash_plan_stream_dictionary_list_track_utf8(const mpd_dash_stream_snapshot *snapshot, int32_t ordinal,
+    const mpd_dash_plan_options *options, const mpd_dash_plan_workspace *workspace,
+    const mpd_dash_dictionary_list_workspace *rows, uint32_t *hash, int32_t hash_capacity, int32_t range_stride,
+    bool share_suffix, uint8_t *input, int32_t input_capacity, mpd_dash_dictionary_list_plan *result);
+
 #endif

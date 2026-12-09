@@ -159,6 +159,28 @@ typedef struct {
     int32_t first_number;
 } mpd_dash_compact_list_plan;
 
+// A dictionary list stores one byte per selected URL ordinal and one record per
+// distinct packed URL. The ordinal and range capacities cover provisional rows.
+// A dictionary can hold up to 256 records. The ranges array is optional and its
+// elements use the range stride selected for the plan.
+typedef struct {
+    uint8_t *ordinals;
+    mpd_dash_list_url *urls;
+    mpd_dash_list_range *ranges;
+    int32_t row_capacity, url_capacity;
+} mpd_dash_dictionary_list_workspace;
+
+typedef struct {
+    mpd_dash_compact_list_plan list;
+    int32_t url_count;
+} mpd_dash_dictionary_list_plan;
+
+static_assert(offsetof(mpd_dash_dictionary_list_workspace, row_capacity) == 3 * sizeof(void *),
+    "DASH dictionary workspace ABI");
+static_assert(offsetof(mpd_dash_dictionary_list_plan, url_count) == sizeof(mpd_dash_compact_list_plan),
+    "DASH dictionary plan ABI");
+
+
 // Uses the same URL storage as the packed list and writes compact rows instead
 // of workspace->segments. The row capacity covers the in-place provisional rows.
 // A null ranges array is sufficient for range-free rows. An accepted byte range
@@ -193,6 +215,9 @@ int32_t mpd_dash_plan_compact_ranges_snapshot_track_utf8(const mpd_dash_snapshot
 // to mpd_dash_write_packed_list_url_utf8 with plan->packed.
 int32_t mpd_dash_compact_list_segment(const mpd_dash_compact_list_plan *plan,
     const mpd_dash_compact_list_workspace *saved, int32_t position, mpd_dash_plan_segment *segment);
+
+int32_t mpd_dash_dictionary_list_segment(const mpd_dash_dictionary_list_plan *plan,
+    const mpd_dash_dictionary_list_workspace *saved, int32_t position, mpd_dash_plan_segment *segment);
 
 typedef struct {
     mpd_dash_track_plan track;

@@ -219,7 +219,7 @@ static inline mpd_dash_list_row list_reference_at(const mpd_dash_list_row *rows,
 
 static inline bool add_list_reference(const uint8_t *text, const mpd_dash_list_row *row,
     const mpd_dash_list_row *rows, const mpd_dash_plan_segment *segments,
-    const mpd_dash_compact_list_workspace *compact, int32_t range_stride, int32_t index,
+    const mpd_dash_compact_list_workspace *compact, int32_t range_stride, const uint8_t *ordinals, int32_t index,
     dash_url_hash *previous_hash, uint32_t *table, uint32_t table_mask, uint32_t index_mask, uint32_t prefix,
     const uint32_t *packet_hash)
 {
@@ -241,7 +241,11 @@ static inline bool add_list_reference(const uint8_t *text, const mpd_dash_list_r
             mpd_dash_list_row previous;
             uint32_t previous_prefix = 0;
             if (compact) {
-                const mpd_dash_list_url url = compact->rows[previous_index];
+                mpd_dash_list_url url;
+                if (ordinals)
+                    url = (mpd_dash_list_url){.prefix_bytes = ordinals[previous_index]};
+                else
+                    url = compact->rows[previous_index];
                 if (url.prefix_bytes != prefix || url.length != row->length) {
                     position = (position + 1) & table_mask;
                     continue;
@@ -295,14 +299,17 @@ bool dash_list_selector_keep(dash_list_selector *selector, const mpd_dash_list_r
     const int32_t index = selector->unique;
     const dash_url_hash previous = selector->previous;
     if (!add_list_reference(selector->text, row, selector->rows, selector->segments, selector->compact,
-            selector->range_stride, index, &selector->previous, selector->hash, selector->table_mask,
+            selector->range_stride, selector->ordinals, index, &selector->previous, selector->hash, selector->table_mask,
             selector->index_mask, prefix, packet_hash)) {
         // The caller can reclaim the duplicate URL's provisional storage.
         selector->previous = previous;
         return false;
     }
     if (selector->compact) {
-        selector->compact->rows[index] = (mpd_dash_list_url){row->offset, row->length, prefix};
+        if (selector->ordinals)
+            selector->ordinals[index] = (uint8_t)prefix;
+        else
+            selector->compact->rows[index] = (mpd_dash_list_url){row->offset, row->length, prefix};
         if (selector->compact->ranges)
             dash_store_range(selector->compact->ranges, index, selector->range_stride, row->start, row->end);
     } else if (selector->rows)
@@ -338,7 +345,7 @@ int32_t mpd_select_dash_list_segments(const uint8_t *text, const mpd_dash_list_r
         mpd_dash_list_row row = list_reference_at(rows, segments, i);
         // In-place slots point into the compact unique prefix, not at original
         // positions that later compaction can overwrite.
-        if (!add_list_reference(text, &row, rows, segments, NULL, dash_range_stride_full, rows ? i : unique, &previous,
+        if (!add_list_reference(text, &row, rows, segments, NULL, dash_range_stride_full, NULL, rows ? i : unique, &previous,
                 table, table_mask, index_mask, 0, NULL))
             continue;
 

@@ -116,6 +116,9 @@ typedef struct {
     dash_list_anchors *anchors;
     int32_t range_stride;
     bool share_suffix;
+    const mpd_dash_dictionary_list_workspace *dictionary;
+    uint16_t *dictionary_slots;
+    int32_t *dictionary_count;
 } packed_list_output;
 
 typedef struct {
@@ -1862,6 +1865,32 @@ static uint32_t list_url_cache_hash(const uint8_t *text, const mpd_dash_location
     return hash ^ (hash >> 16);
 }
 
+static int32_t list_url_ordinal(plan *p, mpd_dash_location *resource, uint32_t hash, int32_t used, int32_t *count)
+{
+    const packed_list_output *packed = p->packed_list;
+    mpd_dash_list_url *const urls = packed->dictionary->urls;
+    uint16_t *const slots = packed->dictionary_slots;
+    const uint8_t *arena = p->work->urls;
+    uint32_t slot = hash & (dash_list_dictionary_slots - 1);
+    while (slots[slot]) {
+        const int32_t index = (int32_t)slots[slot] - 1;
+        const mpd_dash_list_url key = urls[index];
+        if (key.length == resource->length && key.prefix_bytes == resource->reserved &&
+            mpd_matching_prefix(arena + key.offset, arena + resource->offset, (size_t)key.length) == (size_t)key.length) {
+            resource->offset = key.offset;
+            p->result.url_bytes = used;
+            return index;
+        }
+        slot = (slot + 1) & (dash_list_dictionary_slots - 1);
+    }
+    if (*count == packed->dictionary->url_capacity)
+        return *count == dash_list_dictionary_entries ? MPD_DASH_COMPACT_UNSUPPORTED : MPD_DASH_CAPACITY;
+    const int32_t index = (*count)++;
+    urls[index] = (mpd_dash_list_url){resource->offset, resource->length, resource->reserved};
+    slots[slot] = (uint16_t)(index + 1);
+    return index;
+}
+
 static int32_t inherited_list_child(const plan *p, int32_t list, int32_t kind)
 {
     int32_t child = child_kind(p, list, kind);
@@ -1980,7 +2009,9 @@ static int32_t list_plan_rows(plan *p, const mpd_dash_addressing *address, int32
         notes = distinct_list_notes(p, address->element, end, first_run);
     const bool distinct_media = notes.length > 0;
     const int32_t range_stride = compact ? p->packed_list->range_stride : dash_range_stride_full;
-    const bool cache_urls = streamed && compact && compact->ranges && !entropy;
+    const bool dictionary = compact && p->packed_list->dictionary_slots;
+    int32_t dictionary_count = 0, previous_dictionary_id = 0;
+    const bool cache_urls = streamed && compact && compact->ranges && !entropy && !dictionary;
     mpd_dash_list_url url_cache[list_url_cache_slots];
     if (cache_urls)
         __builtin_memset(url_cache, 0, sizeof url_cache);
@@ -2017,6 +2048,8 @@ static int32_t list_plan_rows(plan *p, const mpd_dash_addressing *address, int32
             slots *= 2;
         dash_list_selector_begin(&selector, p->work->urls, list->references, p->work->segments, compact,
             list->hash, slots, keep, range_stride);
+        if (dictionary)
+            selector.ordinals = p->packed_list->dictionary->ordinals;
     }
     int32_t declared = 0, count = 0;
     slice previous_media = {0};
@@ -2088,7 +2121,7 @@ static int32_t list_plan_rows(plan *p, const mpd_dash_addressing *address, int32
                     (compact && !compact->ranges && resource.flags))
                     return MPD_DASH_CAPACITY;
                 mpd_dash_list_url *url_slot = NULL;
-                const uint32_t packet_hash = cache_urls && !same_media ?
+                const uint32_t packet_hash = (cache_urls || dictionary) && !same_media ?
                     list_url_cache_hash(p->work->urls, &resource) : previous_packet_hash;
                 if (cache_urls && !same_media && resource.length > 0 && resource.offset == used) {
                     const uint8_t *urls = p->work->urls;
@@ -2101,13 +2134,19 @@ static int32_t list_plan_rows(plan *p, const mpd_dash_addressing *address, int32
                         url_slot = NULL;
                     }
                 }
-                const mpd_dash_list_row entry = {resource.offset, resource.length,
+                int32_t identifier = previous_dictionary_id;
+                if (dictionary && !same_media) {
+                    identifier = list_url_ordinal(p, &resource, packet_hash, used, &dictionary_count);
+                    if (identifier < 0)
+                        return identifier;
+                }
+                const mpd_dash_list_row entry = {dictionary ? 0 : resource.offset, dictionary ? 0 : resource.length,
                     resource.flags ? resource.first_byte : -1, resource.flags ? resource.last_byte : -1};
                 if (!dash_range_fits(range_stride, entry.start, entry.end))
                     return MPD_DASH_RANGE_STORAGE_UNSUPPORTED;
                 const bool keep_row = !bounded ||
-                    ((!full_inline || count < last) && dash_list_selector_keep(&selector, &entry, resource.reserved,
-                        cache_urls ? &packet_hash : NULL));
+                    ((!full_inline || count < last) && dash_list_selector_keep(&selector, &entry, dictionary ? (uint32_t)identifier : resource.reserved,
+                        cache_urls || dictionary ? &packet_hash : NULL));
                 if (!keep_row && !full_inline) {
                     p->result.url_bytes = used;
                     continue;
@@ -2115,6 +2154,7 @@ static int32_t list_plan_rows(plan *p, const mpd_dash_addressing *address, int32
                 if (url_slot)
                     *url_slot = (mpd_dash_list_url){resource.offset, resource.length, resource.reserved};
                 previous_packet_hash = packet_hash;
+                previous_dictionary_id = identifier;
                 // Kept rows can share URL bytes while preserving their own ranges.
                 if (!same_media && !entropy && !distinct_media) {
                     previous_media = remember_list_media(cache_media, previous_cache, previous_capacity);
@@ -2145,6 +2185,9 @@ static int32_t list_plan_rows(plan *p, const mpd_dash_addressing *address, int32
     if (status < 0)
         return status;
 
+    if (dictionary)
+        *p->packed_list->dictionary_count = dictionary_count;
+
     if (count == 0) {
         p->result.media = p->result.base_url;
         return 0;
@@ -2162,7 +2205,10 @@ static int32_t list_plan_rows(plan *p, const mpd_dash_addressing *address, int32
         if (in_place && p->first > 1) {
             const int32_t skip = p->first - 1;
             if (compact) {
-                move_list_window(compact->rows, skip, selected, sizeof(*compact->rows));
+                if (dictionary)
+                    move_list_window(p->packed_list->dictionary->ordinals, skip, selected, 1);
+                else
+                    move_list_window(compact->rows, skip, selected, sizeof(*compact->rows));
                 if (compact->ranges)
                     move_list_window(compact->ranges, skip, selected, (size_t)range_stride);
             } else {
@@ -2187,7 +2233,8 @@ static int32_t list_plan_rows(plan *p, const mpd_dash_addressing *address, int32
 static int32_t list_plan(plan *p, const mpd_dash_addressing *address)
 {
     const int32_t first_run = first_list_run(p, address->element);
-    if (!p->stream || !p->packed_list || !p->packed_list->anchors || p->first != 1 || p->options->last != 0 ||
+    if (!p->stream || !p->packed_list || !p->packed_list->anchors || p->packed_list->dictionary ||
+        p->first != 1 || p->options->last != 0 ||
         first_run >= p->stream->snapshot->run_count)
         return list_plan_rows(p, address, first_run, NULL);
     const mpd_dash_stream_list_run *run = p->stream->snapshot->runs + first_run;
@@ -4087,6 +4134,7 @@ static int32_t plan_compact_list_snapshot_track(const mpd_dash_snapshot *snapsho
     const mpd_dash_plan_options *options, const mpd_dash_plan_workspace *workspace,
     const mpd_dash_compact_list_workspace *rows, uint32_t *hash, int32_t hash_capacity,
     int32_t range_stride, bool share_suffix, bool share_anchors, const stream_list_input *stream,
+    const mpd_dash_dictionary_list_workspace *dictionary, uint16_t *dictionary_slots, int32_t *dictionary_count,
     mpd_dash_compact_list_plan *result)
 {
     if (!result)
@@ -4100,7 +4148,8 @@ static int32_t plan_compact_list_snapshot_track(const mpd_dash_snapshot *snapsho
     dash_list_anchors anchors = {0};
     const packed_list_output packed = {
         .result = &value.packed, .rows = rows, .share_suffix = share_suffix,
-        .anchors = share_suffix && share_anchors ? &anchors : NULL, .range_stride = range_stride
+        .anchors = share_suffix && share_anchors ? &anchors : NULL, .range_stride = range_stride,
+        .dictionary = dictionary, .dictionary_slots = dictionary_slots, .dictionary_count = dictionary_count
     };
     int32_t status = plan_snapshot_impl(snapshot, ordinal, options, workspace, &list, NULL, NULL, NULL, &packed,
         stream, NULL, false, &value.packed.track);
@@ -4118,7 +4167,7 @@ int32_t mpd_dash_plan_compact_list_snapshot_track_utf8(const mpd_dash_snapshot *
     mpd_dash_compact_list_plan *result)
 {
     return plan_compact_list_snapshot_track(snapshot, ordinal, options, workspace, rows, hash, hash_capacity,
-        dash_range_stride_full, false, false, NULL, result);
+        dash_range_stride_full, false, false, NULL, NULL, NULL, NULL, result);
 }
 
 int32_t mpd_dash_plan_affix_list_snapshot_track_utf8(const mpd_dash_snapshot *snapshot, int32_t ordinal,
@@ -4127,7 +4176,7 @@ int32_t mpd_dash_plan_affix_list_snapshot_track_utf8(const mpd_dash_snapshot *sn
     mpd_dash_compact_list_plan *result)
 {
     return plan_compact_list_snapshot_track(snapshot, ordinal, options, workspace, rows, hash, hash_capacity,
-        dash_range_stride_full, true, false, NULL, result);
+        dash_range_stride_full, true, false, NULL, NULL, NULL, NULL, result);
 }
 
 int32_t mpd_dash_plan_stream_compact_list_track_utf8(const mpd_dash_stream_snapshot *snapshot, int32_t ordinal,
@@ -4139,7 +4188,7 @@ int32_t mpd_dash_plan_stream_compact_list_track_utf8(const mpd_dash_stream_snaps
         return MPD_DASH_INVALID;
     const stream_list_input stream = {snapshot, input, input_capacity};
     return plan_compact_list_snapshot_track(&snapshot->snapshot, ordinal, options, workspace, rows, hash,
-        hash_capacity, dash_range_stride_full, share_suffix, false, &stream, result);
+        hash_capacity, dash_range_stride_full, share_suffix, false, &stream, NULL, NULL, NULL, result);
 }
 
 int32_t mpd_dash_plan_compact_ranges_snapshot_track_utf8(const mpd_dash_snapshot *snapshot, int32_t ordinal,
@@ -4148,7 +4197,7 @@ int32_t mpd_dash_plan_compact_ranges_snapshot_track_utf8(const mpd_dash_snapshot
     bool share_suffix, mpd_dash_compact_list_plan *result)
 {
     return plan_compact_list_snapshot_track(snapshot, ordinal, options, workspace, rows, hash, hash_capacity,
-        range_stride, share_suffix, true, NULL, result);
+        range_stride, share_suffix, true, NULL, NULL, NULL, NULL, result);
 }
 
 int32_t mpd_dash_plan_stream_compact_ranges_track_utf8(const mpd_dash_stream_snapshot *snapshot, int32_t ordinal,
@@ -4160,17 +4209,51 @@ int32_t mpd_dash_plan_stream_compact_ranges_track_utf8(const mpd_dash_stream_sna
         return MPD_DASH_INVALID;
     const stream_list_input stream = {snapshot, input, input_capacity};
     return plan_compact_list_snapshot_track(&snapshot->snapshot, ordinal, options, workspace, rows, hash,
-        hash_capacity, range_stride, share_suffix, true, &stream, result);
+        hash_capacity, range_stride, share_suffix, true, &stream, NULL, NULL, NULL, result);
 }
 
-static inline mpd_dash_plan_segment project_list_row(const mpd_dash_compact_list_workspace *saved,
+static bool valid_dictionary_list_rows(const mpd_dash_dictionary_list_workspace *rows)
+{
+    return rows && rows->row_capacity >= 0 && rows->url_capacity >= 0 &&
+        rows->url_capacity <= dash_list_dictionary_entries && (!rows->row_capacity || rows->ordinals) &&
+        (!rows->url_capacity || rows->urls);
+}
+
+int32_t mpd_dash_plan_stream_dictionary_list_track_utf8(const mpd_dash_stream_snapshot *snapshot, int32_t ordinal,
+    const mpd_dash_plan_options *options, const mpd_dash_plan_workspace *workspace,
+    const mpd_dash_dictionary_list_workspace *rows, uint32_t *hash, int32_t hash_capacity, int32_t range_stride,
+    bool share_suffix, uint8_t *input, int32_t input_capacity, mpd_dash_dictionary_list_plan *result)
+{
+    if (!result)
+        return MPD_DASH_INVALID;
+    if (!valid_stream_list_input(snapshot, input, input_capacity, false) || !valid_dictionary_list_rows(rows)) {
+        *result = (mpd_dash_dictionary_list_plan){0};
+        return MPD_DASH_INVALID;
+    }
+    if (rows->row_capacity && !rows->url_capacity) {
+        *result = (mpd_dash_dictionary_list_plan){0};
+        return MPD_DASH_CAPACITY;
+    }
+
+    uint16_t slots[dash_list_dictionary_slots] = {0};
+    const stream_list_input stream = {snapshot, input, input_capacity};
+    const mpd_dash_compact_list_workspace compact = {.rows = rows->urls, .ranges = rows->ranges,
+        .row_capacity = rows->row_capacity};
+    int32_t url_count = 0;
+    const int32_t status = plan_compact_list_snapshot_track(&snapshot->snapshot, ordinal, options, workspace,
+        &compact, hash, hash_capacity, range_stride, share_suffix, true, &stream, rows, slots, &url_count,
+        &result->list);
+    result->url_count = status < 0 ? 0 : url_count;
+    return status;
+}
+
+static inline mpd_dash_plan_segment project_list_url(mpd_dash_list_url url, const mpd_dash_list_range *ranges,
     int32_t position, int32_t first_number, int32_t range_stride)
 {
-    const mpd_dash_list_url url = saved->rows[position];
     mpd_dash_plan_segment segment = {.resource = {.offset = url.offset, .length = url.length,
         .reserved = url.prefix_bytes}, .number = (int64_t)first_number + position};
-    if (saved->ranges) {
-        const mpd_dash_list_range range = dash_load_range(saved->ranges, position, range_stride);
+    if (ranges) {
+        const mpd_dash_list_range range = dash_load_range(ranges, position, range_stride);
         if (range.first >= 0) {
             segment.resource.first_byte = range.first;
             segment.resource.last_byte = range.last;
@@ -4190,8 +4273,32 @@ int32_t mpd_dash_compact_list_segment(const mpd_dash_compact_list_plan *plan,
     const int32_t range_stride = dash_range_stride(plan->packed.prefix.reserved);
     if (!range_stride)
         return MPD_DASH_INVALID;
-    *segment = project_list_row(saved, position, plan->first_number, range_stride);
+    *segment = project_list_url(saved->rows[position], saved->ranges, position, plan->first_number, range_stride);
     return 0;
+}
+
+static inline int32_t project_dictionary_list_row(const mpd_dash_dictionary_list_workspace *saved,
+    int32_t url_count, int32_t position, int32_t first_number, int32_t range_stride, mpd_dash_plan_segment *segment)
+{
+    const uint8_t ordinal = saved->ordinals[position];
+    if (ordinal >= url_count)
+        return MPD_DASH_INVALID;
+    *segment = project_list_url(saved->urls[ordinal], saved->ranges, position, first_number, range_stride);
+    return 0;
+}
+
+int32_t mpd_dash_dictionary_list_segment(const mpd_dash_dictionary_list_plan *plan,
+    const mpd_dash_dictionary_list_workspace *saved, int32_t position, mpd_dash_plan_segment *segment)
+{
+    if (!plan || !segment || !valid_dictionary_list_rows(saved) || plan->list.first_number <= 0 ||
+        plan->list.packed.track.kind != MPD_DASH_ADDRESS_LIST || plan->list.packed.track.segment_count > saved->row_capacity ||
+        plan->url_count < 0 || plan->url_count > saved->url_capacity || position < 0 ||
+        position >= plan->list.packed.track.segment_count)
+        return MPD_DASH_INVALID;
+    const int32_t range_stride = dash_range_stride(plan->list.packed.prefix.reserved);
+    if (!range_stride)
+        return MPD_DASH_INVALID;
+    return project_dictionary_list_row(saved, plan->url_count, position, plan->list.first_number, range_stride, segment);
 }
 
 static bool valid_packed_list(const mpd_dash_packed_list_plan *plan, const uint8_t *urls)
@@ -4291,16 +4398,16 @@ int32_t mpd_dash_write_packed_list_url_utf8(const mpd_dash_packed_list_plan *pla
 
 static int32_t visit_list_segments(const mpd_dash_packed_list_plan *plan,
     const mpd_dash_plan_segment *segments, int32_t segment_capacity, const uint8_t *stored_urls,
-    const mpd_dash_compact_list_workspace *compact, int32_t first_number,
-    int32_t first, int32_t count, uint8_t *output, int32_t capacity,
+    const mpd_dash_compact_list_workspace *compact, const mpd_dash_dictionary_list_workspace *dictionary,
+    int32_t url_count, int32_t first_number, int32_t first, int32_t count, uint8_t *output, int32_t capacity,
     mpd_dash_segment_visitor visitor, void *context)
 {
     if (!valid_packed_list(plan, stored_urls) || !visitor || segment_capacity < 0 ||
         plan->track.segment_count < 0 || plan->track.segment_count > segment_capacity ||
         first < 0 || first > plan->track.segment_count || count < 0 || count > plan->track.segment_count - first ||
-        (count && !segments && !compact) || capacity < 0 || (!output && capacity))
+        (count && !segments && !compact && !dictionary) || capacity < 0 || (!output && capacity))
         return MPD_DASH_INVALID;
-    const int32_t range_stride = compact ? dash_range_stride(plan->prefix.reserved) : dash_range_stride_full;
+    const int32_t range_stride = compact || dictionary ? dash_range_stride(plan->prefix.reserved) : dash_range_stride_full;
     if (!range_stride)
         return MPD_DASH_INVALID;
     int32_t filled = 0, filled_anchor = -1;
@@ -4310,8 +4417,17 @@ static int32_t visit_list_segments(const mpd_dash_packed_list_plan *plan,
     dash_base64url_unpack_fn unpack = nullptr;
     for (int32_t i = 0; i < count; ++i) {
         const int32_t position = first + i;
-        mpd_dash_plan_segment segment = compact ? project_list_row(compact, position, first_number, range_stride) :
-            segments[position];
+        mpd_dash_plan_segment segment;
+        if (dictionary) {
+            const int32_t status = project_dictionary_list_row(dictionary, url_count, position,
+                first_number, range_stride, &segment);
+            if (status < 0)
+                return status;
+        } else if (compact) {
+            segment = project_list_url(compact->rows[position], compact->ranges, position, first_number, range_stride);
+        } else {
+            segment = segments[position];
+        }
         const uint8_t *url;
         int32_t length;
         const mpd_dash_location resource = segment.resource;
@@ -4382,7 +4498,7 @@ int32_t mpd_dash_visit_packed_list_segments_utf8(const mpd_dash_packed_list_plan
     int32_t first, int32_t count, uint8_t *output, int32_t capacity,
     mpd_dash_segment_visitor visitor, void *context)
 {
-    return visit_list_segments(plan, segments, segment_capacity, stored_urls, NULL, 0,
+    return visit_list_segments(plan, segments, segment_capacity, stored_urls, NULL, NULL, 0, 0,
         first, count, output, capacity, visitor, context);
 }
 
@@ -4393,8 +4509,20 @@ int32_t mpd_dash_visit_compact_list_segments_utf8(const mpd_dash_compact_list_pl
 {
     if (!plan || plan->first_number <= 0 || !valid_compact_list_rows(saved))
         return MPD_DASH_INVALID;
-    return visit_list_segments(&plan->packed, NULL, saved->row_capacity, stored_urls, saved, plan->first_number,
+    return visit_list_segments(&plan->packed, NULL, saved->row_capacity, stored_urls, saved, NULL, 0, plan->first_number,
         first, count, output, capacity, visitor, context);
+}
+
+int32_t mpd_dash_visit_dictionary_list_segments_utf8(const mpd_dash_dictionary_list_plan *plan,
+    const mpd_dash_dictionary_list_workspace *saved, const uint8_t *stored_urls,
+    int32_t first, int32_t count, uint8_t *output, int32_t capacity,
+    mpd_dash_segment_visitor visitor, void *context)
+{
+    if (!plan || !valid_dictionary_list_rows(saved) || plan->list.first_number <= 0 ||
+        plan->url_count < 0 || plan->url_count > saved->url_capacity)
+        return MPD_DASH_INVALID;
+    return visit_list_segments(&plan->list.packed, NULL, saved->row_capacity, stored_urls, NULL, saved, plan->url_count,
+        plan->list.first_number, first, count, output, capacity, visitor, context);
 }
 
 static int32_t plan_compact_snapshot_track(const mpd_dash_snapshot *snapshot, int32_t ordinal,
