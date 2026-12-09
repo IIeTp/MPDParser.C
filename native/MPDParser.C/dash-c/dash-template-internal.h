@@ -42,6 +42,12 @@ int32_t dash_render_compact_time_span(const dash_bound_template *bound, int64_t 
     int32_t count, uint8_t *destination, int32_t offset, int32_t available, int32_t *ends);
 int32_t dash_render_expanded_time_span(const dash_bound_template *bound, int64_t number, int64_t time, int64_t duration,
     int32_t count, uint8_t *destination, int32_t offset, int32_t available, mpd_dash_plan_segment *segments);
+// As above, with nonnegative time and positive duration both divisible by 100.
+int32_t dash_render_compact_scaled_time_span(const dash_bound_template *bound, int64_t time, int64_t duration,
+    int32_t count, uint8_t *destination, int32_t offset, int32_t available, int32_t *ends);
+int32_t dash_render_expanded_scaled_time_span(const dash_bound_template *bound, int64_t number, int64_t time,
+    int64_t duration, int32_t count, uint8_t *destination, int32_t offset, int32_t available,
+    mpd_dash_plan_segment *segments);
 // For a bound decimal Number with positive width and at least two rows.
 // Returns bytes written, or zero without writes if the whole span cannot use fixed slots.
 int32_t dash_render_fixed_number_span(const dash_bound_template *bound, int64_t first_number, int32_t count,

@@ -8,7 +8,8 @@
 enum { dash_stream_snapshot_tag = 2u };
 
 int32_t dash_read_projected_xml_snapshot(const uint8_t *source, int32_t length, int32_t max_items,
-    const mpd_dash_workspace *workspace, const dash_xml_projection *projection, mpd_dash_snapshot *result);
+    const mpd_dash_workspace *workspace, const dash_xml_projection *projection, bool *characters_valid,
+    mpd_dash_snapshot *result);
 int32_t dash_read_buffered_source_snapshot(const uint8_t *source, int32_t length, int32_t max_items,
     const mpd_dash_workspace *workspace, bool sparse, bool *characters_valid, mpd_dash_snapshot *result);
 

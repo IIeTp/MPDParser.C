@@ -35,7 +35,10 @@ typedef struct {
 } stream_writer;
 
 static constexpr int32_t minimum_sparse_timeline_bytes = 4096;
-enum { buffered_hint_known = 1u, buffered_sparse_hint = 2u, buffered_characters_valid = 4u };
+enum {
+    buffered_hint_known = 1u, buffered_sparse_hint = 2u, buffered_characters_valid = 4u,
+    projected_characters_valid = 8u
+};
 
 static inline bool match(const uint8_t *value, int32_t length, const char *literal, int32_t width)
 {
@@ -398,7 +401,8 @@ static int32_t seek_projected_marker(const mpd_xml_token *tokens, int32_t first,
 
 static int32_t read_projected_snapshot(const mpd_dash_source *source, int32_t max_items,
     const mpd_dash_stream_workspace *stream, const mpd_dash_workspace *workspace,
-    int32_t length, int32_t count, bool has_timeline, bool has_repeated_timeline, mpd_dash_stream_snapshot *result)
+    int32_t length, int32_t count, bool has_timeline, bool has_repeated_timeline, bool *characters_valid,
+    mpd_dash_stream_snapshot *result)
 {
     mpd_dash_stream_snapshot snapshot;
     dash_xml_projection projection = {.sparse = length >= minimum_sparse_timeline_bytes && has_timeline};
@@ -415,7 +419,7 @@ static int32_t read_projected_snapshot(const mpd_dash_source *source, int32_t ma
         }
     }
     const int32_t status = dash_read_projected_xml_snapshot(stream->xml, length, max_items, workspace,
-        &projection, &snapshot.snapshot);
+        &projection, characters_valid, &snapshot.snapshot);
     if (status == dash_xml_needs_cleaning)
         return MPD_DASH_COMPACT_UNSUPPORTED;
     if (status < 0)
@@ -479,7 +483,7 @@ static int32_t read_stream_snapshot(const mpd_dash_source *source, int32_t max_i
     if (length <= 0)
         return length < 0 ? length : MPD_DASH_INVALID;
     return read_projected_snapshot(source, max_items, stream, workspace, length, count, has_timeline,
-        has_repeated_timeline, result);
+        has_repeated_timeline, NULL, result);
 }
 
 int32_t mpd_dash_read_stream_snapshot_utf8(const mpd_dash_source *source, int32_t max_items,
@@ -539,6 +543,7 @@ int32_t mpd_dash_read_source_snapshot_utf8(const mpd_dash_source *source, int32_
         if (stream->input_capacity != MPD_DASH_STREAM_INITIAL_INPUT && stream->input_capacity != MPD_DASH_STREAM_MAX_INPUT)
             return MPD_DASH_INVALID;
         if (storage->projected_length == 0) {
+            storage->buffered_parse_flags &= ~projected_characters_valid;
             int32_t count;
             bool has_timeline, has_repeated_timeline;
             const int32_t length = dash_project_stream(source, stream, grow_input, grow_context, &count, &has_timeline,
@@ -553,15 +558,19 @@ int32_t mpd_dash_read_source_snapshot_utf8(const mpd_dash_source *source, int32_
             }
         }
         if (storage->projected_length) {
+            bool characters_valid = (storage->buffered_parse_flags & projected_characters_valid) != 0;
             const int32_t status = read_projected_snapshot(source, max_items, stream, workspace,
                 storage->projected_length, storage->projected_run_count, storage->projected_has_timeline,
-                storage->projected_has_repeated_timeline, result);
+                storage->projected_has_repeated_timeline, &characters_valid, result);
+            if (characters_valid)
+                storage->buffered_parse_flags |= projected_characters_valid;
             if (status != MPD_DASH_COMPACT_UNSUPPORTED)
                 return status;
         }
     }
 
     storage->buffered = true;
+    storage->buffered_parse_flags &= ~projected_characters_valid;
     storage->projected_has_timeline = false;
     storage->projected_has_repeated_timeline = false;
     storage->projected_length = storage->projected_run_count = 0;

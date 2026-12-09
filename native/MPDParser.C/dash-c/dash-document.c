@@ -4,7 +4,7 @@
 int32_t mpd_scan_dash_xml_sparse_document_utf8(const uint8_t *source, int32_t length,
     mpd_xml_token *output, int32_t capacity);
 int32_t dash_scan_sparse_timeline_document(const uint8_t *source, int32_t length,
-    mpd_xml_token *output, int32_t capacity, const dash_xml_projection *projection);
+    mpd_xml_token *output, int32_t capacity, const dash_xml_projection *projection, bool characters_valid);
 int32_t dash_scan_buffered_sparse_document(const uint8_t *source, int32_t length,
     mpd_xml_token *output, int32_t capacity);
 int32_t dash_scan_valid_buffered_document(const uint8_t *source, int32_t length,
@@ -33,18 +33,19 @@ static int32_t read_document(const uint8_t *source, int32_t length, int32_t max_
         return MPD_DASH_INVALID;
 
     int32_t count;
+    const bool validated = characters_valid && *characters_valid;
     if (projection && projection->sparse) {
         count = dash_scan_sparse_timeline_document(source, length, workspace->tokens,
-            workspace->token_capacity, projection);
-    } else if (characters_valid && *characters_valid) {
+            workspace->token_capacity, projection, validated);
+    } else if (validated) {
         count = dash_scan_valid_buffered_document(source, length, workspace->tokens,
             workspace->token_capacity, scan == dash_scan_buffered_sparse_document);
     } else {
         count = scan(source, length, workspace->tokens, workspace->token_capacity);
-        // Character validation precedes token output, even for an exhausted array.
-        if (characters_valid && (count >= 0 || count == MPD_DASH_CAPACITY))
-            *characters_valid = true;
     }
+    // Character validation precedes token output, even for an exhausted array.
+    if (characters_valid && (count >= 0 || count == MPD_DASH_CAPACITY))
+        *characters_valid = true;
     const int32_t first_control = count == MPD_DASH_INVALID ? mpd_find_dash_xml_control_utf8(source, length) : length;
     if (first_control < length) {
         if (projection)

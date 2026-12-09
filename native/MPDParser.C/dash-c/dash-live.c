@@ -389,10 +389,11 @@ int32_t mpd_dash_read_sparse_snapshot_utf8(const uint8_t *source, int32_t length
 }
 
 int32_t dash_read_projected_xml_snapshot(const uint8_t *source, int32_t length, int32_t max_items,
-    const mpd_dash_workspace *workspace, const dash_xml_projection *projection, mpd_dash_snapshot *result)
+    const mpd_dash_workspace *workspace, const dash_xml_projection *projection, bool *characters_valid,
+    mpd_dash_snapshot *result)
 {
     return read_snapshot(source, length, max_items, workspace, NULL,
-        projection->sparse ? timeline_snapshot_tag : 0, projection, NULL, result);
+        projection->sparse ? timeline_snapshot_tag : 0, projection, characters_valid, result);
 }
 
 int32_t dash_read_buffered_source_snapshot(const uint8_t *source, int32_t length, int32_t max_items,

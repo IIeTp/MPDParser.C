@@ -2603,6 +2603,11 @@ static inline bool disjoint_time_output(const mpd_dash_plan_workspace *workspace
                       !buffers_overlap(rows, row_bytes, compact, sizeof(*compact))));
 }
 
+static inline bool can_scale_time_digits(int64_t time, int64_t duration)
+{
+    return time >= 0 && duration > 0 && ((time | duration) & 3) == 0 && time % 100 == 0 && duration % 100 == 0;
+}
+
 [[gnu::noinline]] static int32_t render_compact_bound_time_span(plan *p, const dash_bound_template *bound,
     int32_t first, int32_t end, int64_t time, int64_t duration)
 {
@@ -2616,7 +2621,9 @@ static inline bool disjoint_time_output(const mpd_dash_plan_workspace *workspace
     uint8_t *urls = workspace->urls + start;
     int32_t *ends = compact->url_ends + first;
     if (disjoint_time_output(workspace, compact, urls, (size_t)available, ends, (size_t)(end - first) * sizeof(*ends))) {
-        const int32_t bytes = dash_render_compact_time_span(bound, time, duration, end - first, urls, start, available, ends);
+        const int32_t bytes = can_scale_time_digits(time, duration) ?
+            dash_render_compact_scaled_time_span(bound, time, duration, end - first, urls, start, available, ends) :
+            dash_render_compact_time_span(bound, time, duration, end - first, urls, start, available, ends);
         if (bytes < 0)
             return bytes;
         p->result.url_bytes = start + bytes;
@@ -2811,7 +2818,9 @@ static int32_t write_expanded_time_span(const plan *p, const dash_bound_template
     if (!disjoint_time_output(work, NULL, urls, (size_t)available, segments, (size_t)(end - first) * sizeof(*segments)))
         return 0;
 
-    return dash_render_expanded_time_span(bound, number, time, duration, end - first, urls, offset, available, segments);
+    return can_scale_time_digits(time, duration) ?
+        dash_render_expanded_scaled_time_span(bound, number, time, duration, end - first, urls, offset, available, segments) :
+        dash_render_expanded_time_span(bound, number, time, duration, end - first, urls, offset, available, segments);
 }
 
 static int32_t write_expanded_template(plan *p, const template_window *window, const mpd_dash_render_request *request,

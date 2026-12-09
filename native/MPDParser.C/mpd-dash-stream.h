@@ -92,7 +92,7 @@ typedef struct {
     bool buffered;
     bool projected_has_timeline;
     bool projected_has_repeated_timeline;
-    uint8_t buffered_parse_flags; // Private cache for buffered_length bytes.
+    uint8_t buffered_parse_flags; // Private cache for the active XML buffer.
     int32_t buffered_length;
     int32_t projected_length, projected_run_count;
 } mpd_dash_source_workspace;

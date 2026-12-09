@@ -1160,9 +1160,10 @@ int32_t dash_scan_valid_buffered_document(const uint8_t *source, int32_t length,
 }
 
 int32_t dash_scan_sparse_timeline_document(const uint8_t *source, int32_t length, mpd_xml_token *output,
-    int32_t capacity, const dash_xml_projection *projection)
+    int32_t capacity, const dash_xml_projection *projection, bool characters_valid)
 {
-    return scan_xml_impl(source, length, output, capacity, 0, NULL, true, true, false,
+    const uint32_t resume = characters_valid ? UINT32_C(0x80000000) : 0;
+    return scan_xml_impl(source, length, output, capacity, resume, NULL, true, true, false,
         projection->repeat_records, projection->repeat_count);
 }
 

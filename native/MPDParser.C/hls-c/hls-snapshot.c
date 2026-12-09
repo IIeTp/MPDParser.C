@@ -1,4 +1,5 @@
 #include "mpd_hls.h"
+#include "../mpd-bytes.h"
 
 enum {
     SNAPSHOT_NONE,
@@ -87,14 +88,46 @@ static int32_t yes_flag(const uint8_t *attributes, mpd_hls_line field, int32_t f
     return mpd_match_ascii_prefix(text, 3, "yes", 3, true) ? flag : 0;
 }
 
+static const uint8_t *read_part_leading_fields(const uint8_t *attributes, const uint8_t *end,
+    hls_snapshot_tag *output)
+{
+    static const char duration_key[] = "DURATION=";
+    static const char uri_key[] = "URI=\"";
+    if ((size_t)(end - attributes) < sizeof duration_key - 1 ||
+        !mpd_bytes_equal(attributes, (const uint8_t *)duration_key, sizeof duration_key - 1))
+        return attributes;
+
+    const uint8_t *duration = attributes + sizeof duration_key - 1;
+    const uint8_t *separator = mpd_find_either_byte(duration, end, ',', '"');
+    if (separator == duration || separator == end || *separator != ',')
+        return attributes;
+    const uint8_t *uri_field = separator + 1;
+    if ((size_t)(end - uri_field) < sizeof uri_key - 1 ||
+        !mpd_bytes_equal(uri_field, (const uint8_t *)uri_key, sizeof uri_key - 1))
+        return attributes;
+
+    const uint8_t *uri = uri_field + sizeof uri_key - 1;
+    const uint8_t *quote = mpd_find_either_byte(uri, end, '"', '"');
+    if (quote == uri || quote == end)
+        return attributes;
+    const uint8_t *delimiter = quote + 1;
+    if (delimiter != end && *delimiter != ',')
+        return attributes;
+
+    output->raw_duration = (mpd_hls_line){(int32_t)(duration - attributes), (int32_t)(separator - duration)};
+    output->uri = (mpd_hls_line){(int32_t)(uri - attributes), (int32_t)(quote - uri)};
+    return delimiter == end ? end : delimiter + 1;
+}
+
 static void read_part(const uint8_t *attributes, int32_t length, hls_snapshot_tag *output, hls_decimal *decimal,
     bool stable_input)
 {
     mpd_hls_line independent = {0};
     mpd_hls_line gap = {0};
-    const uint8_t *cursor = attributes;
-    const uint8_t *unchecked = attributes;
     const uint8_t *end = attributes + length;
+    // A proven leading pair follows the same delimiter rules as the general lexer.
+    const uint8_t *cursor = stable_input ? read_part_leading_fields(attributes, end, output) : attributes;
+    const uint8_t *unchecked = cursor;
     mpd_hls_attribute record;
     while (mpd_hls_next_attribute(attributes, end, &cursor, &record)) {
         const uint8_t *key = attributes + record.key_start;
