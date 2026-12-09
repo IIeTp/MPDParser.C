@@ -1425,9 +1425,9 @@ static inline int32_t decode_canonical_query_tail(slice media, int32_t literal, 
 
     const int32_t offset = p->result.url_bytes;
     const int32_t available = p->work->url_capacity - offset;
-    if (tail.length > available)
+    if (tail.length >= available)
         return MPD_DASH_CAPACITY;
-    uint8_t *const destination = available ? p->work->urls + offset : NULL;
+    uint8_t *const destination = p->work->urls + offset;
     const int32_t stored = dash_url_store_entropy_with(media.text, literal, buffer(p, 0), 3 * p->size,
         destination, available - tail.length, pack);
     if (stored <= 0)
