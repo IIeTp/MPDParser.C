@@ -416,6 +416,13 @@ static int32_t read_seekable_media_events(live_state *state, const mpd_hls_seeka
 {
     mpd_hls_live_text key = {measure->last_key.bytes, measure->last_key.length};
     mpd_hls_live_text map = {measure->last_map.bytes, measure->last_map.length};
+    const int32_t available = reader->source->retained_capacity - reader->retained;
+    // Dropping a raw tag comparison only makes the sizing pass count a
+    // repeated declaration again. A wide ignored attribute needs no copy.
+    if (key.length > available)
+        key.bytes = NULL;
+    if (map.length > available)
+        map.bytes = NULL;
     mpd_hls_live_text *slots[borrowed_reference_limit];
     for (int32_t i = 0; i < compact_url_cache; ++i)
         slots[i] = measure->references.entries + i;

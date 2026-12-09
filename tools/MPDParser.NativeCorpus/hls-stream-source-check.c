@@ -121,6 +121,45 @@ static void check_repeated_metadata(void)
         result.map_count == 1 && result.key_count == 1 && result.bytes_used < 128);
 }
 
+static void check_wide_ignored_metadata(void)
+{
+    static const char header[] = "#EXTM3U\n#EXT-X-TARGETDURATION:4\n";
+    static const char group[] =
+        "#EXT-X-KEY:METHOD=AES-128,URI=\"current.key\",IV=0x1,OTHER=\"%s\"\n"
+        "#EXT-X-MAP:URI=\"init.mp4\",OTHER=\"%s\"\n"
+        "#EXTINF:4,\nclip.mp4\n";
+    static const uint8_t base[] = "https://example.test/a/media.m3u8";
+    char filler[601];
+    uint8_t text[4096];
+    memcpy(text, header, sizeof header - 1);
+    int32_t length = sizeof header - 1;
+    for (int32_t row = 0; row < 3; ++row) {
+        memset(filler, 'a' + row, sizeof filler - 1);
+        filler[sizeof filler - 1] = '\0';
+        const int32_t bytes = snprintf((char *)text + length, sizeof text - (size_t)length, group, filler, filler);
+        assert(bytes > 0 && (size_t)bytes < sizeof text - (size_t)length);
+        length += bytes;
+    }
+
+    fixture_source fixture = {text, length};
+    uint8_t window[1024], retained[128], pending[64], metadata[256], segment_urls[2][url_capacity];
+    const mpd_hls_seekable_source input = {.read_at = read_at, .context = &fixture, .length = length,
+        .window = window, .retained = retained, .pending = pending, .window_capacity = sizeof window,
+        .retained_capacity = sizeof retained, .pending_capacity = sizeof pending};
+    mpd_hls_prepared_media_source prepared;
+    assert(mpd_hls_prepare_media_source_utf8(&input, base, sizeof base - 1, &prepared) == 0);
+    mpd_hls_live_map map;
+    mpd_hls_live_key key;
+    const mpd_hls_live_workspace work = {.maps = &map, .map_capacity = 1, .keys = &key, .key_capacity = 1,
+        .bytes = metadata, .byte_capacity = sizeof metadata};
+    const mpd_hls_stream_row_workspace rows = {.segment_urls = {segment_urls[0], segment_urls[1]},
+        .url_capacity = url_capacity};
+    int32_t seen = 0;
+    mpd_hls_live_snapshot result;
+    assert(mpd_hls_visit_prepared_media_source_utf8(&prepared, &work, &rows, check_repeated_row, &seen, &result) == 0);
+    assert(seen == 3 && result.segment_count == 3 && result.map_count == 1 && result.key_count == 1);
+}
+
 int main(void)
 {
     static const uint8_t playlist[] =
@@ -211,5 +250,6 @@ int main(void)
     assert(mpd_hls_visit_prepared_media_source_utf8(&prepared, &work, &rows, check_row, &state, &result) == MPD_HLS_CAPACITY);
     assert(result.segment_count == 0 && result.part_count == 0);
     check_repeated_metadata();
+    check_wide_ignored_metadata();
     puts("HLS source visitor preserves segments, finalized parts, ranges, keys, maps, and reports.");
 }
