@@ -217,6 +217,55 @@ static void check_auxiliary_order(void)
     free(bytes);
 }
 
+static void check_first_url_prefix(void)
+{
+    static const uint8_t base[] = "https://cdn.test/live/master.m3u8";
+    static const char directory[] = "https://cdn.test/live/";
+    static const uint8_t next_url[] = "https://cdn.test/live/b.m3u8";
+    const struct {
+        const char *reference, *expected;
+        bool second, reuse;
+    } cases[] = {
+        {"a.m3u8", "https://cdn.test/live/a.m3u8", false, false},
+        {"sub/a.m3u8", "https://cdn.test/live/sub/a.m3u8", true, true},
+        {"sub/%61.m3u8?x=%61", "https://cdn.test/live/sub/a.m3u8?x=%61", true, true},
+        {"https://foreign.test/a.m3u8", "https://foreign.test/a.m3u8", true, false},
+        {"https://cdn.test/live/a.m3u8", "https://cdn.test/live/a.m3u8", true, true},
+        {"../a.m3u8", "https://cdn.test/a.m3u8", true, false}
+    };
+    for (size_t i = 0; i < sizeof cases / sizeof *cases; ++i) {
+        uint8_t input[256];
+        const int32_t length = sprintf((char *)input, "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\n%s\n%s",
+            cases[i].reference, cases[i].second ? "#EXT-X-STREAM-INF:BANDWIDTH=2\nb.m3u8\n" : "");
+        const int32_t first_size = (int32_t)strlen(cases[i].expected);
+        const int32_t tail_size = cases[i].second ? (int32_t)(sizeof next_url - sizeof directory) : 0;
+        const int32_t own_prefix = cases[i].second && !cases[i].reuse ? (int32_t)sizeof directory - 1 : 0;
+        mpd_hls_master_storage plan;
+        assert(measure(input, length, base, sizeof base - 1, &plan) == 0);
+        assert(plan.text_bytes == first_size + tail_size + own_prefix);
+        assert(plan.tracks == 1 + cases[i].second && plan.urls == plan.tracks);
+        mpd_hls_streamed_master_ref tracks[2];
+        mpd_hls_resolved_url rows[2];
+        uint8_t owned[128];
+        mpd_hls_url_workspace work = {.rows = rows, .row_capacity = plan.urls,
+            .bytes = owned, .byte_capacity = plan.text_bytes};
+        mpd_hls_streamed_master view;
+        --work.byte_capacity;
+        assert(read_streamed(input, length, base, sizeof base - 1, tracks, plan.tracks, &work, &view) == MPD_HLS_CAPACITY);
+        ++work.byte_capacity;
+        assert(read_streamed(input, length, base, sizeof base - 1, tracks, plan.tracks, &work, &view) == 0);
+        assert(view.document.url_bytes == plan.text_bytes);
+        check_url(&view, &work, 0, MPD_HLS_URL_TRACK, 0, (const uint8_t *)cases[i].expected, first_size);
+        if (cases[i].second) {
+            assert(view.url_prefix.length == (int32_t)sizeof directory - 1 &&
+                view.url_prefix.bytes == owned + (cases[i].reuse ? 0 : first_size + tail_size));
+            check_url(&view, &work, 1, MPD_HLS_URL_TRACK, 1, next_url, sizeof next_url - 1);
+        } else {
+            assert(view.url_prefix.bytes == NULL && view.url_prefix.length == 0);
+        }
+    }
+}
+
 int test_main(int argc, test_path_char **argv)
 {
     if (argc != 2)
@@ -234,6 +283,7 @@ int test_main(int argc, test_path_char **argv)
         fputs("Streamed master API unavailable.\n", stderr);
         return 1;
     }
+    check_first_url_prefix();
 
     static const char header[] = "\xef\xbb\xbf#EXTM3U\r\n"
         "#EXT-X-SESSION-DATA:DATA-ID=\"x\",URI=\"a.m3u8\"\r\n";

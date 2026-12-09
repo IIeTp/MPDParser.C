@@ -727,21 +727,25 @@ static int32_t resolve(const mpd_url_base *base, url_span raw_base, const uint8_
 }
 
 
-static int32_t write_escaped_tail(url_span path, size_t first_escape, const uint8_t *end, uint8_t *out, int32_t cap)
+[[clang::always_inline]] static inline int32_t write_escaped_tail(url_span prefix, url_span path,
+    size_t first_escape, const uint8_t *end, uint8_t *out, int32_t cap)
 {
     const uint8_t *suffix = path.bytes + path.length;
     const url_span remainder = {suffix, (size_t)(end - suffix)};
     // Decoding shrinks the reference. Measure first only when the undecoded tail cannot fit.
-    if (!out || end - path.bytes > cap) {
-        const size_t needed = path_segment_from_escape(path, first_escape, NULL) + remainder.length;
+    if (!out || prefix.length + (size_t)(end - path.bytes) > (size_t)cap) {
+        const size_t needed = prefix.length + path_segment_from_escape(path, first_escape, NULL) + remainder.length;
+        if (needed > INT32_MAX)
+            return MPD_URL_INVALID;
         if (!out)
             return (int32_t)needed;
         if (needed > (size_t)cap)
             return MPD_URL_CAPACITY;
     }
-    const size_t written = path_segment_from_escape(path, first_escape, out);
-    write_span(out + written, remainder);
-    return (int32_t)(written + remainder.length);
+    uint8_t *tail = write_span(out, prefix);
+    const size_t written = path_segment_from_escape(path, first_escape, tail);
+    write_span(tail + written, remainder);
+    return (int32_t)(prefix.length + written + remainder.length);
 }
 
 __attribute__((noinline))
@@ -758,8 +762,9 @@ mpd_url_span mpd_url_shared_directory(const mpd_url_base *base)
     return (url_span){base->origin.bytes, base->origin.length + base->directory.length};
 }
 
-int32_t mpd_url_resolve_from_base_shared(const mpd_url_base *base, url_span shared, const uint8_t *reference,
-    int32_t reference_length, uint8_t *output, int32_t capacity, bool *uses_shared)
+[[clang::always_inline]] static inline int32_t resolve_from_base_shared(const mpd_url_base *base, url_span shared,
+    const uint8_t *reference, int32_t reference_length, uint8_t *output, int32_t capacity,
+    bool keep_shared, bool *uses_shared)
 {
     if (!valid_reference(reference, reference_length, MPD_URL_HLS, output, capacity)) {
         *uses_shared = false;
@@ -768,19 +773,20 @@ int32_t mpd_url_resolve_from_base_shared(const mpd_url_base *base, url_span shar
 
     if (shared.length != 0) {
         const url_span blank = {empty, 0};
+        const url_span prefix = keep_shared ? shared : blank;
         url_span text = trim((url_span){reference ? reference : empty, (size_t)reference_length});
         const uint8_t *rejected_at = NULL;
         const url_span flat = mpd_url_flat_relative_tail_scan(text, &rejected_at);
         if (flat.bytes) {
             *uses_shared = true;
-            return write_literal(blank, false, flat, output, capacity);
+            return write_literal(prefix, false, flat, output, capacity);
         }
         // A path delimiter before any colon rules out a scheme.
         if (rejected_at && *rejected_at == ':' && scheme_length(text) != 0) {
             const bool matches = text.length >= shared.length &&
                 mpd_matching_prefix(text.bytes, shared.bytes, shared.length) == shared.length;
             *uses_shared = matches;
-            if (matches) {
+            if (matches && !keep_shared) {
                 text.bytes += shared.length;
                 text.length -= shared.length;
             }
@@ -815,16 +821,29 @@ int32_t mpd_url_resolve_from_base_shared(const mpd_url_base *base, url_span shar
         if (path.prefix.length == base->directory.length && !(features & PATH_DOTS)) {
             *uses_shared = true;
             if (features & PATH_ESCAPES)
-                return write_escaped_tail(path.tail, (size_t)(unchecked.bytes - path.tail.bytes) + first_escape,
+                return write_escaped_tail(prefix, path.tail, (size_t)(unchecked.bytes - path.tail.bytes) + first_escape,
                     end, output, capacity);
             const url_span tail = {path.tail.bytes, (size_t)(end - path.tail.bytes)};
-            return write_literal(blank, false, tail, output, capacity);
+            return write_literal(prefix, false, tail, output, capacity);
         }
     }
 full_resolution:
     *uses_shared = false;
     return resolve(base, base->raw, reference, reference_length, MPD_URL_HLS, output, capacity);
 }
+
+int32_t mpd_url_resolve_from_base_shared(const mpd_url_base *base, url_span shared, const uint8_t *reference,
+    int32_t reference_length, uint8_t *output, int32_t capacity, bool *uses_shared)
+{
+    return resolve_from_base_shared(base, shared, reference, reference_length, output, capacity, false, uses_shared);
+}
+
+int32_t mpd_url_resolve_first_from_base_shared(const mpd_url_base *base, url_span shared, const uint8_t *reference,
+    int32_t reference_length, uint8_t *output, int32_t capacity, bool *has_shared)
+{
+    return resolve_from_base_shared(base, shared, reference, reference_length, output, capacity, true, has_shared);
+}
+
 int32_t mpd_resolve_url_utf8(const uint8_t *base, int32_t base_length, const uint8_t *reference,
                              int32_t reference_length, int32_t mode, uint8_t *output, int32_t capacity)
 {

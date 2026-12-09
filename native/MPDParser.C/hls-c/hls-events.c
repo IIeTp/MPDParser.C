@@ -121,31 +121,41 @@ static inline uint64_t pack_events(int32_t count, uint32_t state)
     return HLS_OTHER;
 }
 
-static inline void classify_line(const uint8_t *source, mpd_hls_line line,
-                                  hls_event_state *state, mpd_hls_event *event)
+static inline int32_t classify_event(const uint8_t *text, int32_t length, hls_event_state *state, int32_t *prefix)
 {
-    const uint8_t *text = source + line.start;
-    int32_t prefix = 0;
-    int32_t kind;
     if (*text == '#') {
-        prefix = line.length;
-        kind = tag_kind(text, (size_t)line.length, &prefix);
+        const int32_t kind = tag_kind(text, (size_t)length, prefix);
         if (!state->master && (kind == HLS_EXTINF || kind == HLS_BYTERANGE))
             state->pending_uri = true;
-    } else if (state->master) {
-        kind = HLS_MASTER_URI;
-    } else if (state->pending_uri) {
-        kind = HLS_MEDIA_URI;
-        state->pending_uri = false;
-    } else {
-        kind = HLS_STRAY_URI;
+        return kind;
     }
 
-    event->kind = kind;
+    *prefix = 0;
+    if (state->master)
+        return HLS_MASTER_URI;
+    if (!state->pending_uri)
+        return HLS_STRAY_URI;
+    state->pending_uri = false;
+    return HLS_MEDIA_URI;
+}
+
+static inline void classify_line(const uint8_t *source, mpd_hls_line line,
+    hls_event_state *state, mpd_hls_event *event)
+{
+    int32_t prefix = line.length;
+    event->kind = classify_event(source + line.start, line.length, state, &prefix);
     event->line_start = line.start;
     event->line_length = line.length;
     event->value_start = line.start + prefix;
     event->value_length = line.length - prefix;
+}
+
+static inline void classify_media_line(const uint8_t *source, mpd_hls_line line,
+    hls_event_state *state, hls_media_event *event)
+{
+    int32_t prefix = 0;
+    const int32_t kind = classify_event(source + line.start, line.length, state, &prefix);
+    *event = (hls_media_event){kind, line.start + prefix, line.length - prefix};
 }
 
 static uint64_t scan_events(const uint8_t *source, int32_t length, int32_t start,
@@ -188,25 +198,25 @@ static uint64_t scan_events(const uint8_t *source, int32_t length, int32_t start
 }
 
 int32_t mpd_hls_read_media_event_batch(const uint8_t *source, const uint8_t *end,
-    const uint8_t **cursor, bool *pending_uri, mpd_hls_event *events, int32_t capacity)
+    const uint8_t **cursor, bool *pending_uri, hls_media_event *events, int32_t capacity)
 {
     hls_event_state state = {.pending_uri = *pending_uri};
     int32_t count = 0;
     mpd_hls_line line;
     while (count < capacity && mpd_hls_next_line_utf8(source, end, cursor, &line))
-        classify_line(source, line, &state, events + count++);
+        classify_media_line(source, line, &state, events + count++);
     *pending_uri = state.pending_uri;
     return count;
 }
 
 bool mpd_hls_read_media_event_line(const uint8_t *source, const uint8_t *end,
-    bool *pending_uri, mpd_hls_event *event)
+    bool *pending_uri, hls_media_event *event)
 {
     mpd_hls_line line;
     if (!mpd_hls_trim_line_utf8(source, source, end, &line))
         return false;
     hls_event_state state = {.pending_uri = *pending_uri};
-    classify_line(source, line, &state, event);
+    classify_media_line(source, line, &state, event);
     *pending_uri = state.pending_uri;
     return true;
 }

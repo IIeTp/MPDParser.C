@@ -357,13 +357,13 @@ static int64_t read_date(mpd_hls_live_text text)
     return mpd_hls_program_date_time_utf8(text.bytes, text.length, &date) == 1 ? date : -1;
 }
 
-static int32_t read_header(live_state *state, const uint8_t *source, const mpd_hls_event *events,
+static int32_t read_header(live_state *state, const uint8_t *source, const hls_media_event *events,
     int32_t start, int32_t count)
 {
     for (int32_t i = 0; i < count; ++i) {
-        const mpd_hls_event *event = events + i;
+        const hls_media_event *event = events + i;
         int32_t index = start + i;
-        mpd_hls_live_text value = {source + event->value_start, event->value_length};
+        mpd_hls_live_text value = {source + event->start, event->length};
         if (event->kind == MPD_HLS_EVENT_MEDIA_URI)
             return 1;
 
@@ -379,14 +379,14 @@ static int32_t read_header(live_state *state, const uint8_t *source, const mpd_h
             state->output.discontinuity_sequence = (int32_t)sequence;
             state->discontinuity_event = index;
         } else if (event->kind == MPD_HLS_EVENT_OTHER) {
-            const uint8_t *line = source + event->line_start;
-            size_t length = (size_t)event->line_length;
+            const uint8_t *line = value.bytes;
+            const size_t length = (size_t)value.length;
             if (mpd_match_ascii_prefix(line, length, "#EXT-X-PART:", 12, false))
                 return 1;
             if (mpd_match_ascii_prefix(line, length, "#EXT-X-SKIP:", 12, false)) {
                 hls_snapshot_tag tag;
                 if (state->skip_event >= 0 ||
-                    mpd_read_hls_snapshot_tag_utf8(line, event->line_length, 1, &tag) != MPD_HLS_TAG_SKIP ||
+                    mpd_read_hls_snapshot_tag_utf8(line, value.length, 1, &tag) != MPD_HLS_TAG_SKIP ||
                     tag.skipped < 0)
                     return MPD_HLS_INVALID;
                 state->skip_event = index;
@@ -1703,14 +1703,14 @@ static inline bool read_extinf(mpd_hls_live_text value, double *duration, hls_de
     return read_extinf_fraction(value, duration, decimal);
 }
 
-static int32_t read_events(live_state *state, const uint8_t *source, const mpd_hls_event *events,
+static int32_t read_events(live_state *state, const uint8_t *source, const hls_media_event *events,
     int32_t start, int32_t count)
 {
     hls_decimal *decimal = state->capture_segment_decimal ? &state->duration_decimal : NULL;
     for (int32_t i = 0; i < count; ++i) {
-        const mpd_hls_event *event = events + i;
+        const hls_media_event *event = events + i;
         int32_t index = start + i;
-        mpd_hls_live_text value = {source + event->value_start, event->value_length};
+        mpd_hls_live_text value = {source + event->start, event->length};
         int32_t status = 0;
         switch (event->kind) {
         case MPD_HLS_EVENT_MEDIA_URI:
@@ -1763,7 +1763,7 @@ static int32_t read_events(live_state *state, const uint8_t *source, const mpd_h
             state->output.flags |= MPD_HLS_LIVE_ENDLIST;
             break;
         case MPD_HLS_EVENT_OTHER:
-            status = read_auxiliary(state, (mpd_hls_live_text){source + event->line_start, event->line_length}, index);
+            status = read_auxiliary(state, value, index);
             break;
         default:
             break;
@@ -1835,7 +1835,7 @@ static int32_t read_streamed_events(live_state *state, const uint8_t *source, in
     if (!validated_utf8 && !media_utf8_valid(first, end))
         return MPD_HLS_INVALID;
 
-    mpd_hls_event events[media_event_batch_capacity];
+    hls_media_event events[media_event_batch_capacity];
     const uint8_t *cursor = first;
     bool pending_uri = false;
     int32_t start = 0, count, status;
@@ -1877,7 +1877,7 @@ typedef struct {
 
 typedef struct {
     const uint8_t *source;
-    mpd_hls_event event;
+    hls_media_event event;
     bool scratch_backed;
 } expanded_event;
 
@@ -1909,7 +1909,7 @@ static int32_t playback_expansion_pass(live_state *state, mpd_hls_expansion_line
         int32_t status = next_expanded_event(state->compact_work, &reader, &item);
         if (status <= 0)
             return status;
-        const mpd_hls_event *event = &item.event;
+        const hls_media_event *event = &item.event;
         state->transient_line = item.scratch_backed;
         if (header) {
             status = read_header(state, item.source, event, index, 1);
@@ -1921,7 +1921,7 @@ static int32_t playback_expansion_pass(live_state *state, mpd_hls_expansion_line
                 if (event->kind == MPD_HLS_EVENT_BYTERANGE)
                     status = own_text(state, &state->pending_range);
                 else if (event->kind == MPD_HLS_EVENT_PLAYLIST_TYPE &&
-                    state->output.playlist_type.bytes == item.source + event->value_start)
+                    state->output.playlist_type.bytes == item.source + event->start)
                     status = own_text(state, &state->output.playlist_type);
             }
         }
@@ -2001,7 +2001,7 @@ static int32_t measure_retained_history(const uint8_t *source, int32_t length, c
         // Edited header lines borrow replay scratch. Count every prior range for sizing.
         state.output.removed_date_ranges = (mpd_hls_live_text){0};
     } else {
-        mpd_hls_event events[media_event_batch_capacity];
+        hls_media_event events[media_event_batch_capacity];
         const uint8_t *cursor = mpd_skip_utf8_bom(source, length), *end = source + length;
         bool pending_uri = false;
         int32_t start = 0;
@@ -2591,13 +2591,13 @@ static inline bool count_media_tag(mpd_hls_live_text *previous, mpd_hls_live_tex
 }
 
 // Align the hot event dispatch for packed sizing on x64.
-[[gnu::aligned(32)]] static int32_t measure_media_events(const uint8_t *source, const mpd_hls_event *events, int32_t count,
+[[gnu::aligned(32)]] static int32_t measure_media_events(const uint8_t *source, const hls_media_event *events, int32_t count,
     mpd_hls_media_capacity *counts, media_storage_measure *measure, packed_media_measure *packed, bool transient,
     uint64_t *date_id_filter)
 {
     for (int32_t i = 0; i < count; ++i) {
-        const mpd_hls_event *event = events + i;
-        const mpd_hls_live_text value = {source + event->value_start, event->value_length};
+        const hls_media_event *event = events + i;
+        const mpd_hls_live_text value = {source + event->start, event->length};
         mpd_hls_live_text uri = {0};
         hls_packed_probe *probe = NULL;
         int32_t status;
@@ -2663,13 +2663,13 @@ static inline bool count_media_tag(mpd_hls_live_text *previous, mpd_hls_live_tex
             break;
         case MPD_HLS_EVENT_OTHER: {
             hls_snapshot_tag tag;
-            const uint8_t *line = source + event->line_start;
-            if (LIVE_LIT(((mpd_hls_live_text){line, event->line_length}), "#EXT-X-GAP")) {
+            const uint8_t *line = value.bytes;
+            if (LIVE_LIT(value, "#EXT-X-GAP")) {
                 measure->timing.gap = true;
                 break;
             }
             hls_decimal *fields = measure->timing.parts.durations.decimal_encoding ? &measure->timing.parts.decimal : NULL;
-            int32_t kind = hls_read_snapshot_with_decimal(line, event->line_length, true, &tag, fields);
+            int32_t kind = hls_read_snapshot_with_decimal(line, value.length, true, &tag, fields);
             if (kind > MPD_HLS_TAG_NONE && kind != MPD_HLS_TAG_SKIP && kind != MPD_HLS_TAG_PART)
                 ++counts->declarations;
             if (kind == MPD_HLS_TAG_SKIP) {
@@ -2685,7 +2685,7 @@ static inline bool count_media_tag(mpd_hls_live_text *previous, mpd_hls_live_tex
                 return kind;
             if (kind == MPD_HLS_TAG_DATE_RANGE) {
                 const mpd_hls_live_text attributes = {line + tag.attributes_start,
-                    event->line_length - tag.attributes_start};
+                    value.length - tag.attributes_start};
                 status = measure_date_range(measure, attributes, transient, date_id_filter);
                 if (status < 0)
                     return status;
@@ -2704,12 +2704,12 @@ static inline bool count_media_tag(mpd_hls_live_text *previous, mpd_hls_live_tex
                     measure_distinct_uri(&measure->first_part, &measure->distinct_parts, uri);
             } else if (kind == MPD_HLS_TAG_PRELOAD_HINT || kind == MPD_HLS_TAG_RENDITION_REPORT) {
                 uri = measure_uri_attribute((mpd_hls_live_text){line + tag.attributes_start,
-                    event->line_length - tag.attributes_start});
+                    value.length - tag.attributes_start});
             }
             const bool copy_attributes = kind > MPD_HLS_TAG_NONE && kind != MPD_HLS_TAG_PART &&
                 kind != MPD_HLS_TAG_SKIP && (kind != MPD_HLS_TAG_DATE_RANGE || transient);
             if (copy_attributes &&
-                (status = measure_metadata_text(measure, event->line_length - tag.attributes_start)) < 0)
+                (status = measure_metadata_text(measure, value.length - tag.attributes_start)) < 0)
                 return status;
             break;
         }
@@ -2741,7 +2741,7 @@ static int32_t measure_media_storage(const uint8_t *source, int32_t length, mpd_
         return MPD_HLS_INVALID;
 
     mpd_hls_media_capacity counts = {0};
-    mpd_hls_event events[media_event_batch_capacity];
+    hls_media_event events[media_event_batch_capacity];
     uint64_t date_id_filter[date_id_filter_words];
     bool pending_uri = false;
     while (cursor != end) {

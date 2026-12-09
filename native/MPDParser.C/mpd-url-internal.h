@@ -35,6 +35,9 @@ mpd_url_span mpd_url_shared_directory(const mpd_url_base *base);
 bool mpd_url_has_scheme(mpd_url_span text);
 int32_t mpd_url_resolve_from_base_shared(const mpd_url_base *base, mpd_url_span shared, const uint8_t *reference,
     int32_t reference_length, uint8_t *output, int32_t capacity, bool *uses_shared);
+// The first complete URL may already contain the shared directory.
+int32_t mpd_url_resolve_first_from_base_shared(const mpd_url_base *base, mpd_url_span shared, const uint8_t *reference,
+    int32_t reference_length, uint8_t *output, int32_t capacity, bool *has_shared);
 
 #if defined(__SSE2__)
 const uint8_t *mpd_url_first_path_marker_block(const uint8_t *start, const uint8_t *end);

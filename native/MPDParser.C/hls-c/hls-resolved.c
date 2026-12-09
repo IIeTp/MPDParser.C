@@ -10,17 +10,26 @@ typedef struct {
     mpd_hls_live_text *prefix;
     int32_t count, used;
     mpd_hls_line last_reference, last_url;
+    bool first_shares_directory;
 } url_writer;
 
 static int32_t measure_url(url_writer *writer, const uint8_t *source, int32_t length)
 {
+    const mpd_url_span shared = writer->shared;
+    if (!writer->count) {
+        const int32_t size = mpd_url_resolve_first_from_base_shared(&writer->base, shared, source, length,
+            NULL, 0, &writer->first_shares_directory);
+        if (size < 0)
+            return size;
+        writer->used = size;
+        return 0;
+    }
     bool split;
-    const mpd_url_span shared = hls_url_prefix_after_first(writer->shared, writer->count != 0);
     int32_t size = hls_resolve_stored_url(&writer->base, shared, (mpd_hls_live_text){source, length}, NULL, 0, &split);
     if (size < 0)
         return size;
     if (split) {
-        const hls_url_split_sizes sizes = hls_split_url_sizes(size, shared, writer->prefix->length != 0);
+        const hls_url_split_sizes sizes = hls_split_url_sizes(size, shared, writer->prefix->length != 0 || writer->first_shares_directory);
         if (sizes.full > INT32_MAX)
             return MPD_HLS_INVALID;
         size = (int32_t)sizes.stored;
@@ -29,6 +38,41 @@ static int32_t measure_url(url_writer *writer, const uint8_t *source, int32_t le
     if (size > INT32_MAX - writer->used)
         return MPD_HLS_CAPACITY;
     writer->used += size;
+    return 0;
+}
+
+static int32_t store_master_url(url_writer *writer, mpd_hls_live_text reference)
+{
+    const int32_t start = writer->used;
+    if (!writer->count) {
+        const int32_t capacity = writer->work->byte_capacity;
+        const int32_t size = mpd_url_resolve_first_from_base_shared(&writer->base, writer->shared,
+            reference.bytes, reference.length, capacity ? writer->work->bytes : NULL, capacity,
+            &writer->first_shares_directory);
+        if (size < 0)
+            return size;
+        if (size > capacity)
+            return MPD_HLS_CAPACITY;
+        writer->last_url = (mpd_hls_line){0, size};
+        writer->used = size;
+        return 0;
+    }
+
+    mpd_hls_live_text *prefix = writer->prefix;
+    mpd_hls_live_text owned;
+    if (writer->first_shares_directory && prefix->length == 0) {
+        owned = (mpd_hls_live_text){writer->work->bytes, (int32_t)writer->shared.length};
+        prefix = &owned;
+    }
+    mpd_hls_live_text rendered;
+    const int32_t status = hls_store_url(&writer->base, writer->shared, prefix,
+        writer->work->bytes, writer->work->byte_capacity, &writer->used, reference, &rendered);
+    if (status < 0)
+        return status;
+    // Keep the first URL complete. Publish the shared slice when a later row uses it.
+    if (rendered.length < 0 && prefix == &owned)
+        *writer->prefix = owned;
+    writer->last_url = (mpd_hls_line){start, rendered.length};
     return 0;
 }
 
@@ -42,31 +86,17 @@ static int32_t write_url(url_writer *writer, const uint8_t *source,
         return MPD_HLS_CAPACITY;
 
     const uint8_t *bytes = source + reference.start;
-    mpd_hls_line url = writer->last_url;
     if (writer->last_reference.length != reference.length ||
         !mpd_bytes_equal(bytes, source + writer->last_reference.start, (size_t)reference.length)) {
-        int32_t status;
-        if (writer->work) {
-            const int32_t start = writer->used;
-            mpd_hls_live_text rendered;
-            const mpd_url_span shared = hls_url_prefix_after_first(writer->shared, writer->count != 0);
-            status = hls_store_url(&writer->base, shared, writer->prefix,
-                writer->work->bytes, writer->work->byte_capacity, &writer->used,
-                (mpd_hls_live_text){bytes, reference.length}, &rendered);
-            if (status == 0) {
-                url = (mpd_hls_line){start, rendered.length};
-                writer->last_url = url;
-            }
-        } else {
-            status = measure_url(writer, bytes, reference.length);
-        }
+        const int32_t status = writer->work ? store_master_url(writer, (mpd_hls_live_text){bytes, reference.length})
+            : measure_url(writer, bytes, reference.length);
         if (status < 0)
             return status;
         writer->last_reference = reference;
     }
 
     if (writer->work)
-        writer->work->rows[writer->count] = (mpd_hls_resolved_url){kind, index, url};
+        writer->work->rows[writer->count] = (mpd_hls_resolved_url){kind, index, writer->last_url};
     ++writer->count;
     return 0;
 }

@@ -221,6 +221,9 @@ typedef struct {
     void *grow_context;
     dash_stream_cursor cursor;
     int32_t written, run_count, timeline_runs;
+#if defined(__clang__) && defined(__x86_64__)
+    enum dash_x86_vector_level comment_vectors;
+#endif
 } projection;
 
 static int32_t timeline_trailer_bytes(int32_t runs)
@@ -402,7 +405,7 @@ static const uint8_t *comment_literal_prefix(const uint8_t *text, const uint8_t 
 }
 #endif
 
-// After a lone dash, validate ASCII and locate the first double dash together.
+// After a lone dash or XML whitespace, validate ASCII and locate a double dash together.
 static const uint8_t *comment_literal_with_dashes(const uint8_t *text, const uint8_t *end)
 {
 #if defined(__SSE2__)
@@ -412,24 +415,55 @@ static const uint8_t *comment_literal_with_dashes(const uint8_t *text, const uin
         const __m128i bytes = _mm_loadu_si128((const __m128i_u *)text);
         const unsigned dashes = (unsigned)_mm_movemask_epi8(_mm_cmpeq_epi8(bytes, hyphens));
         const unsigned pairs = dashes & ((dashes >> 1) | ((unsigned)(text[16] == '-') << 15));
-        const unsigned exceptions = pairs | (unsigned)_mm_movemask_epi8(_mm_cmplt_epi8(bytes, minimum));
+        unsigned invalid = (unsigned)_mm_movemask_epi8(_mm_cmplt_epi8(bytes, minimum));
+        if (invalid) {
+            const __m128i whitespace = _mm_or_si128(_mm_cmpeq_epi8(bytes, _mm_set1_epi8(9)),
+                _mm_or_si128(_mm_cmpeq_epi8(bytes, _mm_set1_epi8(10)), _mm_cmpeq_epi8(bytes, _mm_set1_epi8(13))));
+            invalid &= ~(unsigned)_mm_movemask_epi8(whitespace);
+        }
+        const unsigned exceptions = pairs | invalid;
         if (exceptions)
             return text + __builtin_ctz(exceptions);
         text += 16;
     }
 #endif
-    while (text < end && *text >= 32 && *text < 0x80 &&
+    while (text < end && ((*text >= 32 && *text < 0x80) || mpd_xml_space(*text)) &&
         (*text != '-' || (end - text >= 3 && text[1] != '-')))
         ++text;
     return text;
 }
+
+#if defined(__clang__) && defined(__x86_64__)
+[[gnu::target("avx2")]] static const uint8_t *comment_literal_with_dashes_avx2(const uint8_t *text, const uint8_t *end)
+{
+    const __m256i minimum = _mm256_set1_epi8(32);
+    const __m256i hyphens = _mm256_set1_epi8('-');
+    while (end - text >= 34) {
+        const __m256i bytes = _mm256_loadu_si256((const __m256i_u *)text);
+        const unsigned dashes = (unsigned)_mm256_movemask_epi8(_mm256_cmpeq_epi8(bytes, hyphens));
+        const unsigned pairs = dashes & ((dashes >> 1) | ((unsigned)(text[32] == '-') << 31));
+        unsigned invalid = (unsigned)_mm256_movemask_epi8(_mm256_cmpgt_epi8(minimum, bytes));
+        if (invalid) {
+            const __m256i whitespace = _mm256_or_si256(_mm256_cmpeq_epi8(bytes, _mm256_set1_epi8(9)),
+                _mm256_or_si256(_mm256_cmpeq_epi8(bytes, _mm256_set1_epi8(10)),
+                    _mm256_cmpeq_epi8(bytes, _mm256_set1_epi8(13))));
+            invalid &= ~(unsigned)_mm256_movemask_epi8(whitespace);
+        }
+        const unsigned exceptions = pairs | invalid;
+        if (exceptions)
+            return text + __builtin_ctz(exceptions);
+        text += 32;
+    }
+    return comment_literal_with_dashes(text, end);
+}
+#endif
 
 static int32_t project_comment(projection *p)
 {
     static const char empty_comment[] = "<!---->";
     uint8_t *input = p->work->input;
 #if defined(__clang__) && defined(__x86_64__)
-    bool check_avx2 = true, use_avx2 = false;
+    enum dash_x86_vector_level vectors = p->comment_vectors;
 #endif
     p->cursor.position += 4;
     while (p->cursor.position < p->source->length) {
@@ -440,20 +474,25 @@ static int32_t project_comment(projection *p)
         const uint8_t *end = text + available;
         const uint8_t *unchecked =
 #if defined(__clang__) && defined(__x86_64__)
-            use_avx2 ? comment_literal_prefix_avx2(text, end) :
+            vectors == dash_x86_vector_avx2 ? comment_literal_prefix_avx2(text, end) :
 #endif
             comment_literal_prefix(text, end);
-        if (end - unchecked >= 3 && *unchecked == '-' && unchecked[1] != '-')
-            unchecked = comment_literal_with_dashes(unchecked + 1, end);
+        if (unchecked != end && (mpd_xml_space(*unchecked) ||
+            (end - unchecked >= 3 && *unchecked == '-' && unchecked[1] != '-')))
+            unchecked =
+#if defined(__clang__) && defined(__x86_64__)
+                vectors == dash_x86_vector_avx2 ? comment_literal_with_dashes_avx2(unchecked + 1, end) :
+#endif
+                comment_literal_with_dashes(unchecked + 1, end);
         const bool at_eof = available == p->source->length - p->cursor.position;
         if (unchecked == end) {
             if (at_eof)
                 return MPD_DASH_INVALID;
 #if defined(__clang__) && defined(__x86_64__)
-            // Detect once, after observing a long literal block that needs another read.
-            if (check_avx2 && available >= 1024) {
-                use_avx2 = dash_x86_vectors() == dash_x86_vector_avx2;
-                check_avx2 = false;
+            // Detect once per projection, after observing a long literal block that needs another read.
+            if (!vectors && available >= 1024) {
+                vectors = dash_x86_vectors();
+                p->comment_vectors = vectors;
             }
 #endif
             p->cursor.position += available;

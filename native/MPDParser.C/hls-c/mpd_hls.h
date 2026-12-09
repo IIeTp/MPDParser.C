@@ -22,10 +22,15 @@ static_assert(sizeof(mpd_hls_byte_range) == 16, "HLS range ABI");
 enum { HLS_PLAYLIST_HAS_TARGET = 4 };
 int32_t mpd_hls_playlist_markers(const uint8_t *source, int32_t length);
 
+// Known events keep their value span. Other tags keep the full trimmed line.
+typedef struct {
+    int32_t kind, start, length;
+} hls_media_event;
+
 int32_t mpd_hls_read_media_event_batch(const uint8_t *source, const uint8_t *end,
-    const uint8_t **cursor, bool *pending_uri, mpd_hls_event *events, int32_t capacity);
+    const uint8_t **cursor, bool *pending_uri, hls_media_event *events, int32_t capacity);
 bool mpd_hls_read_media_event_line(const uint8_t *source, const uint8_t *end,
-    bool *pending_uri, mpd_hls_event *event);
+    bool *pending_uri, hls_media_event *event);
 
 int32_t mpd_hls_read_master_event_batch(const uint8_t *source, const uint8_t *end,
     const uint8_t **cursor, mpd_hls_event *events, int32_t capacity);
