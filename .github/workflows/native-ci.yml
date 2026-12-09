@@ -124,13 +124,9 @@ jobs:
       - name: Test DASH and HLS manifest corpus
         run: |
           $work = Join-Path $env:RUNNER_TEMP 'mpdparser-c-corpus'
-          $historical = Join-Path $work 'historical'
-          $python = if ($IsWindows) { 'python' } else { 'python3' }
-          & $python tools/MPDParser.NativeCorpus/materialize_historical_corpus.py --output $historical
-          if ($LASTEXITCODE -ne 0) { throw 'Historical DASH and HLS fixture preparation failed.' }
           $performance = @{}
           if ($env:MEASURE_PERFORMANCE -eq 'true') { $performance.SpeedCsv = Join-Path $work 'speed.csv' }
-          ./tools/MPDParser.NativeCorpus/Invoke-Utf8Corpus.ps1 -Compiler $env:NATIVE_COMPILER -WorkDirectory $work -Candidate $env:NATIVE_LIBRARY -HistoricalFixtures (Join-Path $historical 'additional.tsv') -MemoryCsv (Join-Path $work 'memory.csv') -ProcessMemoryCsv (Join-Path $work 'process-memory.csv') @performance
+          ./tools/MPDParser.NativeCorpus/Invoke-Utf8Corpus.ps1 -Compiler $env:NATIVE_COMPILER -WorkDirectory $work -Candidate $env:NATIVE_LIBRARY -MemoryCsv (Join-Path $work 'memory.csv') -ProcessMemoryCsv (Join-Path $work 'process-memory.csv') @performance
 
       - name: Record benchmark runner
         if: env.MEASURE_PERFORMANCE == 'true'

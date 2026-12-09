@@ -83,3 +83,4 @@ archive/hls/media-profile/shuffled-affine-prefix-32k.m3u8,shuffled-affine-prefix
 archive/hls/media-profile/dates-sorted-4096.m3u8,dates-sorted-4096.m3u8,397462,2693910f01fab100bb263525d0803a6aa0b581063da4df7a4759daeaa1500ec0,generate,historical native HLS media benchmark,
 archive/hls/media-profile/dates-sorted-update-4096.m3u8,dates-sorted-update-4096.m3u8,397527,1ac711b9e395cb9c38c1629d83122243002fcdadeeea66216764128e898007ac,generate,historical native HLS media benchmark,
 archive/hls/media-profile/dates-shuffled-update-4096.m3u8,dates-shuffled-update-4096.m3u8,397527,6cfa4eb3f2ebff3eea0cafd26635bea992347e944aa3cb9b92697eee7bf52ab3,generate,historical native HLS media benchmark,
+archive/original-lf/hls/hls_signed.m3u8,tests/fixtures/BenchmarkManifests/hls/hls_signed.m3u8,289,223d4e0d4cf788a3acf75d6d54c116b81eb6ebc0a6efa14ca0922ad2de37c098,normalize-lf,MPDParser C# 4f5b30d LF original,

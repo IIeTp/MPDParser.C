@@ -57,6 +57,8 @@ static struct {
     typeof(&mpd_hls_read_compact_media_utf8) hls_compact_media;
     typeof(&mpd_hls_measure_packed_media_utf8) hls_measure_packed;
     typeof(&mpd_hls_read_packed_media_utf8) hls_packed_media;
+    typeof(&mpd_hls_prepare_packed_media_source_utf8) hls_prepare_source;
+    typeof(&mpd_hls_read_prepared_packed_media_source_utf8) hls_read_source;
     typeof(&mpd_hls_write_compact_media_row_utf8) hls_write_row;
     typeof(&mpd_dash_read_utf8) dash_read;
     typeof(&mpd_find_dash_xml_control_utf8) find_control;
@@ -126,6 +128,12 @@ static void load_api(const test_path_char *candidate_path)
     api.hls_compact_media = (typeof(api.hls_compact_media))get_export(candidate, "mpd_hls_read_compact_media_utf8");
     api.hls_measure_packed = (typeof(api.hls_measure_packed))get_export(candidate, "mpd_hls_measure_packed_media_utf8");
     api.hls_packed_media = (typeof(api.hls_packed_media))get_export(candidate, "mpd_hls_read_packed_media_utf8");
+    api.hls_prepare_source = (typeof(api.hls_prepare_source))test_library_symbol(candidate,
+        "mpd_hls_prepare_packed_media_source_utf8");
+    api.hls_read_source = (typeof(api.hls_read_source))test_library_symbol(candidate,
+        "mpd_hls_read_prepared_packed_media_source_utf8");
+    if ((api.hls_prepare_source == NULL) != (api.hls_read_source == NULL))
+        fail("The parsing library exposes an incomplete HLS packed source interface.");
     api.hls_write_row = (typeof(api.hls_write_row))get_export(candidate, "mpd_hls_write_compact_media_row_utf8");
     api.dash_read = (typeof(api.dash_read))get_export(candidate, "mpd_dash_read_utf8");
     api.find_control = (typeof(api.find_control))get_export(candidate, "mpd_find_dash_xml_control_utf8");
@@ -175,11 +183,11 @@ static uint8_t *read_file(const char *path, int32_t *length)
 typedef struct {
     FILE *file;
     int32_t position;
-} dash_file;
+} fixture_file;
 
-static int32_t read_dash_at(void *context, int32_t offset, uint8_t *output, int32_t length)
+static int32_t read_fixture_at(void *context, int32_t offset, uint8_t *output, int32_t length)
 {
-    dash_file *input = context;
+    fixture_file *input = context;
     if (offset != input->position && fseek(input->file, offset, SEEK_SET) != 0)
         return -1;
     const size_t read = fread(output, 1, (size_t)length, input->file);
@@ -1266,8 +1274,8 @@ static bool check_native_dash_file(const char *path, FILE *file, int32_t length,
     uint64_t *segments, uint64_t *urls)
 {
     corpus_heap.phase = "dash-source-snapshot";
-    dash_file input = {.file = file};
-    const mpd_dash_source source = {.read_at = read_dash_at, .context = &input, .length = length};
+    fixture_file input = {.file = file};
+    const mpd_dash_source source = {.read_at = read_fixture_at, .context = &input, .length = length};
     const int32_t xml_capacity = length <= MPD_DASH_STREAM_MAX_INPUT ? 0 : 65536;
     const int32_t run_capacity = xml_capacity ? 64 : 0;
     mpd_dash_source_workspace storage = {
@@ -1323,7 +1331,7 @@ static bool check_native_dash_file(const char *path, FILE *file, int32_t length,
                 if (!original) {
                     copy = array_malloc((size_t)length, 1);
                     original = copy;
-                    ok = read_dash_at(&input, 0, copy, length) == length;
+                    ok = read_fixture_at(&input, 0, copy, length) == length;
                 }
                 ok = ok && check_stream_timeline(path, original, length, &parse, *projected, *segments, *urls);
                 release_corpus_heap(copy);
@@ -1355,6 +1363,23 @@ static bool check_native_dash_file(const char *path, FILE *file, int32_t length,
 
 static const uint8_t hls_base[] = "https://example.test/a/b/playlist.m3u8?token=t%2Fx#position";
 enum { hls_base_length = sizeof hls_base - 1 };
+static const mpd_hls_variable_options hls_fixture_variables = {
+    .effective_url = hls_base, .effective_url_length = hls_base_length
+};
+
+static bool uses_hls_variables(const uint8_t *source, int32_t length)
+{
+    const uint8_t *end = source + length;
+    for (const uint8_t *at = source; (at = mpd_find_either_byte(at, end, '#', '{')) < end; ++at) {
+        if (*at == '#') {
+            if (mpd_match_ascii_prefix(at, (size_t)(end - at), "#EXT-X-DEFINE:", 14, false))
+                return true;
+        } else if (end - at >= 2 && at[1] == '$') {
+            return true;
+        }
+    }
+    return false;
+}
 
 static mpd_hls_url_workspace master_test_urls(const mpd_hls_master_storage *size)
 {
@@ -1661,6 +1686,51 @@ static mpd_hls_compact_workspace delta_media_workspace(const mpd_hls_media_stora
     return workspace;
 }
 
+static int32_t prepare_hls_delta_seed(const char *path, const mpd_hls_compact_workspace *expansion,
+    hls_delta_case *work)
+{
+    corpus_heap.phase = "hls-delta-seed";
+    int32_t previous_length;
+    if (api.hls_prepare_source) {
+        enum { window = 4096, retained = 8192, pending = 32 };
+        fixture_file previous = {.file = open_fixture(path, &previous_length)};
+        uint8_t *scratch = resize_corpus_heap(NULL, window + retained + pending, corpus_source);
+        if (!scratch)
+            fail("HLS source buffer allocation failed.");
+        const mpd_hls_seekable_source source = {
+            .read_at = read_fixture_at, .context = &previous, .length = previous_length,
+            .window = scratch, .window_capacity = window,
+            .retained = scratch + window, .retained_capacity = retained,
+            .pending = scratch + window + retained, .pending_capacity = pending
+        };
+        mpd_hls_prepared_packed_media_source prepared;
+        const int32_t measured = api.hls_prepare_source(&source, hls_base, hls_base_length, &prepared);
+        int32_t status = measured;
+        if (measured == 0) {
+            work->seed = media_test_workspace(&prepared.storage.media);
+            status = api.hls_read_source(&prepared, &work->seed, &work->previous);
+            work->seed.storage = NULL;
+        }
+        fclose(previous.file);
+        release_corpus_heap(scratch);
+        if (measured != MPD_HLS_MEDIA_UNSUPPORTED && measured != MPD_HLS_CAPACITY)
+            return status;
+    }
+
+    uint8_t *previous = read_file(path, &previous_length);
+    mpd_hls_packed_media_storage seed_storage;
+    int32_t status = api.hls_measure_packed(previous, previous_length, hls_base, hls_base_length,
+        NULL, expansion, &seed_storage);
+    if (status == 0) {
+        work->seed = delta_media_workspace(&seed_storage.media, expansion);
+        status = api.hls_packed_media(previous, previous_length, hls_base, hls_base_length,
+            NULL, &work->seed, &seed_storage, &work->previous);
+        work->seed.storage = NULL;
+    }
+    release_corpus_heap(previous);
+    return status;
+}
+
 static int32_t prepare_hls_delta(const char *previous_path, const uint8_t *input, int32_t length,
     hls_delta_case *work)
 {
@@ -1670,19 +1740,7 @@ static int32_t prepare_hls_delta(const char *previous_path, const uint8_t *input
     const mpd_hls_compact_workspace expansion = {
         .expansion = &work->expansion, .line = work->expanded_line, .line_capacity = sizeof work->expanded_line
     };
-    corpus_heap.phase = "hls-delta-seed";
-    int32_t previous_length;
-    const uint8_t *previous = read_file(previous_path, &previous_length);
-    mpd_hls_packed_media_storage seed_storage;
-    int32_t status = api.hls_measure_packed(previous, previous_length, hls_base, hls_base_length,
-        NULL, &expansion, &seed_storage);
-    if (status == 0) {
-        work->seed = delta_media_workspace(&seed_storage.media, &expansion);
-        status = api.hls_packed_media(previous, previous_length, hls_base, hls_base_length,
-            NULL, &work->seed, &seed_storage, &work->previous);
-        work->seed.storage = NULL;
-    }
-    release_corpus_heap((void *)previous);
+    int32_t status = prepare_hls_delta_seed(previous_path, &expansion, work);
     if (status != 0)
         return status;
 
@@ -1751,15 +1809,98 @@ static bool check_native_media(const char *path, const uint8_t *bytes, int32_t l
     return ok;
 }
 
+typedef struct {
+    mpd_hls_packed_media_storage storage;
+    mpd_hls_compact_workspace workspace;
+    mpd_hls_variable_workspace expansion;
+    // The corpus bounds expanded event lines independently of manifest length.
+    uint8_t line[4096];
+} hls_defined_media;
+
+static int32_t prepare_hls_defined_media(const uint8_t *source, int32_t length, hls_defined_media *work)
+{
+    mpd_hls_variable scratch[4];
+    mpd_hls_expansion_requirements required;
+    const int32_t inline_count = sizeof scratch / sizeof *scratch;
+    int32_t status = api.hls_measure_expansion(source, length, &hls_fixture_variables, scratch, inline_count, &required);
+    if (status == MPD_HLS_CAPACITY && required.variables > inline_count) {
+        const int32_t count = required.variables;
+        work->expansion.variables = array_malloc((size_t)count, sizeof(mpd_hls_variable));
+        status = api.hls_measure_expansion(source, length, &hls_fixture_variables, work->expansion.variables,
+            count, &required);
+    }
+    if (status != 0)
+        return status;
+    if (!work->expansion.variables)
+        work->expansion.variables = array_malloc((size_t)required.variables, sizeof(mpd_hls_variable));
+    work->expansion.variable_capacity = required.variables;
+    work->expansion.query_values = array_malloc((size_t)required.query_bytes, 1);
+    work->expansion.query_capacity = required.query_bytes;
+    const mpd_hls_compact_workspace expansion = {
+        .variables = &hls_fixture_variables, .expansion = &work->expansion,
+        .line = work->line, .line_capacity = sizeof work->line
+    };
+    status = api.hls_measure_packed(source, length, hls_base, hls_base_length, NULL, &expansion, &work->storage);
+    if (status == 0) {
+        work->workspace = media_test_workspace(&work->storage.media);
+        work->workspace.variables = expansion.variables;
+        work->workspace.expansion = expansion.expansion;
+        work->workspace.line = expansion.line;
+        work->workspace.line_capacity = expansion.line_capacity;
+    }
+    return status;
+}
+
+static int32_t read_hls_defined_media(const uint8_t *source, int32_t length, const hls_defined_media *work,
+    mpd_hls_compact_snapshot *view)
+{
+    return api.hls_packed_media(source, length, hls_base, hls_base_length, NULL, &work->workspace, &work->storage, view);
+}
+
+static void free_hls_defined_media(const hls_defined_media *work)
+{
+    free_media_workspace(work->workspace);
+    release_corpus_heap(work->expansion.variables);
+    release_corpus_heap(work->expansion.query_values);
+}
+
+static bool check_defined_media(const char *path, const uint8_t *bytes, int32_t length,
+    int32_t *projected, uint64_t *segments, uint64_t *url_bytes)
+{
+    corpus_heap.phase = "hls-packed-context";
+    hls_defined_media work = {0};
+    mpd_hls_compact_snapshot view;
+    int32_t status = prepare_hls_defined_media(bytes, length, &work);
+    if (status == 0)
+        status = read_hls_defined_media(bytes, length, &work, &view);
+    bool ok = status == 0;
+    if (ok) {
+        corpus_heap.phase = "hls-url-comparison";
+        hls_test_url_buffers buffers = {0};
+        const mpd_hls_media_storage *storage = &work.storage.media;
+        *projected = view.media.segment_count + view.media.map_count;
+        *segments = (uint64_t)*projected;
+        *url_bytes = (uint64_t)(view.media.bytes_used - storage->segment_durations.bytes - storage->part_durations.bytes);
+        ok = check_compact_snapshot(&view, &view, &buffers);
+        free_hls_test_urls(&buffers);
+    }
+    if (!ok)
+        fprintf(stderr, "%s expanded packed media verification failed (%d).\n", path, status);
+    free_hls_defined_media(&work);
+    return ok;
+}
+
 static bool check_native_hls(const char *path, const uint8_t *bytes, int32_t length, int32_t *projected,
     uint64_t *segments, uint64_t *url_bytes)
 {
     const int32_t kind = api.hls_classify(bytes, length, MPD_HLS_CLASSIFY_HEADER | MPD_HLS_CLASSIFY_MASTER);
     if ((kind & MPD_HLS_CLASSIFY_HEADER) == 0)
         return false;
-    return kind & MPD_HLS_CLASSIFY_MASTER
-        ? check_native_master(bytes, length, projected, url_bytes)
-        : check_native_media(path, bytes, length, projected, segments, url_bytes);
+    if (kind & MPD_HLS_CLASSIFY_MASTER)
+        return check_native_master(bytes, length, projected, url_bytes);
+    if (uses_hls_variables(bytes, length))
+        return check_defined_media(path, bytes, length, projected, segments, url_bytes);
+    return check_native_media(path, bytes, length, projected, segments, url_bytes);
 }
 
 static bool report_native_case(const char *path, bool dash, int32_t length, int32_t projected,

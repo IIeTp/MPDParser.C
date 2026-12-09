@@ -11,7 +11,7 @@ Every manifest has a content fingerprint in [expected-content.csv](expected-cont
 ./Invoke-StandaloneChecks.ps1 -LlvmBin $llvm -BuildDirectory "$work/native" -WorkDirectory "$work/checks"
 ~~~
 
-Check the manifest fingerprints from a local corpus run with `python ../summarize-native-corpus.py --check-content "$work/corpus/corpus-native.csv"`. Native CI runs this check on the shared report and compares the full results from all four platforms.
+Running `Invoke-Utf8Corpus.ps1` prepares the full historical DASH and HLS corpus and verifies the content fingerprints. It uses Python 3 and downloads the pinned examples during preparation. Pass `-Python` to select a Python executable or `-Quick` to verify only checked-in and built-in synthetic fixtures. Native CI runs the same command and compares all four platform reports.
 
 On Linux and macOS, build both CMake targets `mpdparser_c` and `mpdparser_c_test`. Set `$library` to the built `libmpdparser_c.so` or `libmpdparser_c.dylib` and `$clang` to the same Clang executable used to build the library.
 
@@ -31,10 +31,11 @@ The [DASH catalog](historical-dash.csv) and [HLS catalog](historical-hls.csv) re
 ~~~powershell
 python ./materialize_historical_corpus.py --output "$work/historical"
 ./Invoke-Utf8Corpus.ps1 -Compiler $clang -WorkDirectory "$work/corpus" -Candidate $library -HistoricalFixtures "$work/historical/additional.tsv"
-python ../summarize-native-corpus.py --check-content "$work/corpus/corpus-native.csv" --historical
 ~~~
 
 For an offline run, supply `--mpeg-source` with the pinned MPEG example files and `--hls-source` with the archived official HLS playlists. Both directories use the original filenames and the same SHA-256 checks.
+
+The historical catalogs include original LF versions of fixtures also checked in with CRLF. For HLS delta cases, the runner uses a bounded file window to prepare the previous snapshot when the source API supports it. The window is released before the update is parsed.
 
 The Windows and Linux x64 jobs also check the emitted Release code for `find_pair`. The check rejects a per-candidate scalar bit scan inside the SIMD loop and an extra remaining-byte counter updated on each block. It follows control flow in the object, so ordinary register allocation and block layout changes can pass. Run `python ../check-native-disassembly.py --objdump <llvm-objdump> <dash-xml Release object>` to check a local x64 build.
 

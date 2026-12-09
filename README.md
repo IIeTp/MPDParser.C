@@ -19,7 +19,7 @@ The same `.nupkg` is attached to each GitHub release. [.NET usage](packaging/NuG
 
 ## Build and verify on Windows
 
-Use Clang and LLD with the Win64 target. Supply the LLVM path and your output directory to the build script.
+Use Clang and LLD with the Win64 target. Supply the LLVM path and your output directory to the build script. The corpus test uses Python 3 to prepare the historical DASH and HLS fixtures and verify the results.
 
 ~~~powershell
 $llvm = 'C:/llvm-mingw/bin'

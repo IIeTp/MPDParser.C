@@ -30,7 +30,7 @@ RUNNER_FIELDS = ["runtime", "runner_os", "runner_arch", "image_os", "image_versi
 TIMING_SAMPLES = 7
 WORKLOADS = {
     "DASH": {"dash_snapshot"},
-    "HLS": {"hls_streamed_master", "hls_compact_media", "hls_packed_delta"},
+    "HLS": {"hls_streamed_master", "hls_compact_media", "hls_packed_media_context", "hls_packed_delta"},
 }
 
 

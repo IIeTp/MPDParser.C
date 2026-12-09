@@ -13,6 +13,8 @@ from generate_historical_dash import GENERATORS as DASH_GENERATORS
 from generate_historical_hls import GENERATORS as HLS_GENERATORS
 
 CORPUS = Path(__file__).parent
+REPOSITORY = CORPUS.parents[1].resolve()
+FIXTURES = REPOSITORY / 'tests' / 'fixtures'
 DASH_PAYLOAD = CORPUS / 'historical-dash-inputs.zip'
 HLS_PAYLOAD = CORPUS / 'historical-hls-inputs.zip'
 GENERATORS = DASH_GENERATORS | HLS_GENERATORS
@@ -25,6 +27,12 @@ def load_bytes(row, payloads, mpeg_source, hls_source, documents):
     limit = int(row['bytes']) + 1
     if row['source'] == 'generate':
         return GENERATORS[filename]().encode('ascii')
+    if row['source'] == 'normalize-lf':
+        fixture = (REPOSITORY / row['archive_name']).resolve()
+        if not fixture.is_relative_to(FIXTURES) or fixture.suffix != PurePosixPath(row['fixture']).suffix:
+            raise ValueError(f"{row['fixture']} must reference a local manifest fixture of the same type")
+        with fixture.open('rb') as stream:
+            return stream.read(2 * limit).replace(b'\r\n', b'\n')
     if row['source'] == 'mpeg':
         name = filename.removeprefix('mpeg-')
         if mpeg_source is not None:

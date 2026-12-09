@@ -13,6 +13,8 @@ param(
     [string] $ProcessMemoryCsv,
     [string] $SpeedCsv,
     [string] $HistoricalFixtures,
+    [string] $Python,
+    [switch] $Quick,
     [switch] $NoBuild
 )
 
@@ -51,6 +53,17 @@ if (-not $NoBuild) {
 if ($Mode -eq 'Build') { return }
 if (!$Candidate) { throw 'A candidate library is required.' }
 $new = (Resolve-Path -LiteralPath $Candidate).Path
+if ($Quick -and $HistoricalFixtures) { throw '-Quick cannot be combined with -HistoricalFixtures.' }
+if (!$Python) {
+    $Python = if ($windows) { 'python' } else { 'python3' }
+}
+if (!$Quick -and !$HistoricalFixtures) {
+    $historical = Join-Path $work 'historical'
+    & $Python -B (Join-Path $PSScriptRoot 'materialize_historical_corpus.py') --output $historical
+    if ($LASTEXITCODE -ne 0) { throw 'Historical DASH and HLS fixture preparation failed.' }
+    $HistoricalFixtures = Join-Path $historical 'additional.tsv'
+}
+
 $paths = @(git -c "safe.directory=$productPath" -c core.quotepath=false -C $productPath ls-files -- '*.mpd' '*.m3u8')
 if ($LASTEXITCODE -ne 0 -or $paths.Count -eq 0) { throw 'No tracked manifest fixtures were found.' }
 
@@ -177,6 +190,9 @@ if ($MemoryCsv) {
 }
 & $runner @arguments | Set-Content -LiteralPath $Csv -Encoding utf8
 if ($LASTEXITCODE -ne 0) { throw "Native corpus verification failed. See $Csv." }
+$contentOptions = @(if (!$Quick) { '--historical' })
+& $Python -B (Join-Path $PSScriptRoot '../summarize-native-corpus.py') --check-content $Csv @contentOptions
+if ($LASTEXITCODE -ne 0) { throw "Manifest content verification failed. See $Csv." }
 if ($SpeedCsv) {
     & $runner $new $list --speed-csv $SpeedCsv
     if ($LASTEXITCODE -ne 0) { throw "Native benchmark failed. See $SpeedCsv." }

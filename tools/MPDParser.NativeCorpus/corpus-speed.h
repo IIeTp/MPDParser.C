@@ -172,6 +172,21 @@ static void measure_media_speed(FILE *csv, const corpus_speed_fixture *fixture)
     free_media_workspace(workspace);
 }
 
+static int32_t speed_hls_defined_media(const corpus_speed_fixture *fixture, const void *workspace)
+{
+    mpd_hls_compact_snapshot snapshot;
+    return read_hls_defined_media(fixture->input, fixture->length, workspace, &snapshot);
+}
+
+static void measure_defined_media_speed(FILE *csv, const corpus_speed_fixture *fixture)
+{
+    hls_defined_media work = {0};
+    const int32_t status = prepare_hls_defined_media(fixture->input, fixture->length, &work);
+    require_speed_status(fixture, "hls_packed_media_context sizing", status);
+    measure_speed(csv, fixture, "hls_packed_media_context", speed_hls_defined_media, &work);
+    free_hls_defined_media(&work);
+}
+
 static int32_t speed_hls_delta(const corpus_speed_fixture *fixture, const void *workspace)
 {
     mpd_hls_compact_snapshot snapshot;
@@ -200,6 +215,8 @@ static void measure_fixture_speed(FILE *csv, const corpus_speed_fixture *fixture
             require_speed_status(fixture, "hls_classify", MPD_HLS_INVALID);
         if (kind & MPD_HLS_CLASSIFY_MASTER)
             measure_master_speed(csv, fixture);
+        else if (uses_hls_variables(fixture->input, fixture->length))
+            measure_defined_media_speed(csv, fixture);
         else
             measure_media_speed(csv, fixture);
     }
