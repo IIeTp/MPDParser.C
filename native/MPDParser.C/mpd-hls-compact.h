@@ -99,7 +99,7 @@ int32_t mpd_hls_read_compact_media_utf8(const uint8_t *source, int32_t length,
 // current KEY and MAP attributes, and declarations and playlist type values
 // needed through the end of the read. Declarations with no attribute updates
 // may instead be stored directly in the output. Ignored comments need no retained space.
-// Pending preserves a BYTERANGE until its following media event.
+// pending and pending_capacity are reserved for ABI compatibility.
 // A short buffer returns MPD_HLS_CAPACITY. Variable expansion and delta
 // history use the contiguous interfaces; this route returns
 // MPD_HLS_MEDIA_UNSUPPORTED for those inputs, before writing row or URL
@@ -148,6 +148,9 @@ typedef struct {
 // once their superseded state is known. Supply two segment URL buffers and
 // space for pending parts and their URL buffers. Each URL buffer has
 // url_capacity bytes. part_urls contains part_capacity consecutive buffers.
+// A literal URL can borrow the current input window when no byte range
+// needs it after the callback. Borrowed URLs can exceed url_capacity.
+// Pending parts that outlive the window still need space in part_urls.
 // The workspace holds playlist metadata with complete URLs. Row data lasts
 // one callback.
 // Keep the source, prepared data, and disjoint workspace spans unchanged during

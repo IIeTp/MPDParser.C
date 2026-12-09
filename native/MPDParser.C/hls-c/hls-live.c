@@ -71,6 +71,11 @@ typedef struct {
 } live_media_visit;
 
 typedef struct {
+    int64_t implicit_size;
+    uint32_t flags;
+} hls_range_result;
+
+typedef struct {
     const mpd_hls_live_workspace *work;
     hls_url_reference_cache references;
     mpd_hls_live_text cached_urls[compact_url_cache];
@@ -88,7 +93,9 @@ typedef struct {
     mpd_url_span shared;
     mpd_hls_live_text *url_prefix, previous_prefix;
     mpd_hls_live_snapshot output;
-    mpd_hls_live_text pending_range, transient_url;
+    mpd_hls_live_text transient_url;
+    mpd_hls_byte_range pending_range;
+    hls_range_result pending_range_result;
     uint8_t *map_remap, *key_remap;
     int32_t map_slots, key_slots, remap_bytes;
     int64_t sequence, program_date_time;
@@ -1109,11 +1116,13 @@ static inline mpd_url_span row_reference_text(mpd_hls_live_text uri, bool trimme
 }
 
 static int32_t resolve_row_full(const mpd_url_base *base, mpd_url_span shared, mpd_hls_live_text uri,
-    bool trimmed, uint8_t *bytes, int32_t capacity, mpd_url_span *verbatim_tail)
+    bool trimmed, uint8_t *bytes, int32_t capacity, mpd_url_span *verbatim_tail, const uint8_t **borrowed)
 {
-    if (shared.length) {
+    if (shared.length || borrowed) {
         const mpd_url_span text = row_reference_text(uri, trimmed);
-        const mpd_url_span tail = text.length ? mpd_url_flat_relative_tail(text) : (mpd_url_span){0};
+        const uint8_t *rejected = NULL;
+        const mpd_url_span tail = shared.length && text.length
+            ? mpd_url_flat_relative_tail_scan(text, borrowed ? &rejected : NULL) : (mpd_url_span){0};
         if (tail.bytes) {
             int32_t size;
             if (ckd_add(&size, shared.length, tail.length))
@@ -1127,6 +1136,13 @@ static int32_t resolve_row_full(const mpd_url_base *base, mpd_url_span shared, m
             __builtin_memcpy(bytes, shared.bytes, shared.length);
             __builtin_memcpy(bytes + shared.length, tail.bytes, tail.length);
             return size;
+        }
+        // The resolver keeps a scheme-bearing HLS URI verbatim. It also
+        // keeps the raw URI when it has no usable base.
+        if (borrowed && (!shared.length || (rejected && *rejected == ':')) &&
+            ((!base->usable && trimmed) || mpd_url_has_scheme(text))) {
+            *borrowed = text.bytes;
+            return (int32_t)text.length;
         }
     }
     return mpd_url_resolve_from_base(base, uri.bytes, uri.length, MPD_URL_HLS, bytes, capacity);
@@ -1182,7 +1198,7 @@ static int32_t resolve_packed_row(live_state *state, bool part, int32_t mode, bo
     const mpd_hls_compact_rows *rows = part ? &state->compact->parts : &state->compact->segments;
     const int32_t size = recipe_only
         ? hls_packed_write(rows, rows->count, state->row_url, hls_packed_affix_bytes)
-        : resolve_row_full(&state->base, state->shared, reference, !part, state->row_url, hls_packed_affix_bytes, NULL);
+        : resolve_row_full(&state->base, state->shared, reference, !part, state->row_url, hls_packed_affix_bytes, NULL, NULL);
     if (size <= 0)
         return size < 0 ? size : MPD_HLS_INVALID;
     *url = (mpd_hls_live_text){state->row_url, size};
@@ -1190,7 +1206,7 @@ static int32_t resolve_packed_row(live_state *state, bool part, int32_t mode, bo
 }
 
 __attribute__((always_inline))
-static inline int32_t resolve_row(live_state *state, bool part, bool comparison, mpd_hls_live_text reference,
+static inline int32_t resolve_row(live_state *state, bool part, bool comparison, bool borrow_url, mpd_hls_live_text reference,
     mpd_hls_live_text *url)
 {
     if (state->visit) {
@@ -1198,10 +1214,12 @@ static inline int32_t resolve_row(live_state *state, bool part, bool comparison,
         const mpd_hls_stream_row_workspace *rows = visit->rows;
         uint8_t *bytes = part ? rows->part_urls + (size_t)visit->pending * (size_t)rows->url_capacity :
             rows->segment_urls[state->output.segment_count & 1];
-        const int32_t size = resolve_row_full(&state->base, state->shared, reference, !part, bytes, rows->url_capacity, NULL);
-        if (size <= 0 || size > rows->url_capacity)
+        const uint8_t *resolved = bytes;
+        const int32_t size = resolve_row_full(&state->base, state->shared, reference, !part, bytes, rows->url_capacity,
+            NULL, borrow_url ? &resolved : NULL);
+        if (size <= 0 || (resolved == bytes && size > rows->url_capacity))
             return size < 0 ? size : size ? MPD_HLS_CAPACITY : MPD_HLS_INVALID;
-        *url = (mpd_hls_live_text){bytes, size};
+        *url = (mpd_hls_live_text){resolved, size};
         return 0;
     }
     const int32_t mode = part ? state->part_url_mode : state->segment_url_mode;
@@ -1227,7 +1245,14 @@ static int32_t append_compact_row(const live_state *state, bool part, mpd_hls_li
             ++visit->pending;
         } else {
             visit->callback(visit->context, false, state->output.segment_count, row);
-            visit->previous_segment = *row;
+            if (row->flags & MPD_HLS_LIVE_HAS_RANGE) {
+                visit->previous_segment = *row;
+            } else {
+                // Only report coordinates are needed. A borrowed URL may
+                // stop being valid as soon as the source window moves.
+                visit->previous_segment.sequence = row->sequence;
+                visit->previous_segment.flags = 0;
+            }
             if (visit->segment_first)
                 flush_live_parts(state);
         }
@@ -1273,11 +1298,6 @@ static bool previous_url_matches(const live_state *state, const mpd_hls_compact_
     const int32_t size = hls_compact_write_row_url(rows, ordinal, bytes, sizeof bytes);
     return size > 0 && hls_equal_urls(&prefix, (mpd_hls_live_text){bytes, size}, url);
 }
-
-typedef struct {
-    int64_t implicit_size;
-    uint32_t flags;
-} hls_range_result;
 
 // Every result replaces the previous range, even when the new tag is empty.
 static inline hls_range_result read_range(mpd_hls_byte_range *range, mpd_hls_live_text text)
@@ -1504,7 +1524,8 @@ static int32_t append_part(live_state *state, const uint8_t *attrs, const hls_sn
     int32_t status = read_part_fields(attrs, tag, part, &implicit_size, decimal);
     if (status < 0)
         return status;
-    status = resolve_row(state, true, implicit_size != 0, slice(attrs, tag->uri), &part->url);
+    const bool borrow_url = implicit_size == 0 && !(part->flags & MPD_HLS_LIVE_HAS_RANGE);
+    status = resolve_row(state, true, implicit_size != 0, borrow_url, slice(attrs, tag->uri), &part->url);
     if (status < 0)
         return status;
     if (implicit_size)
@@ -1555,14 +1576,16 @@ static int32_t supersede_parts(const live_state *state, int32_t map)
         return MPD_HLS_INVALID;
 
     mpd_hls_live_segment segment = {
+        .range = state->pending_range,
         .duration = state->duration, .sequence = state->sequence, .program_date_time = state->program_date_time,
         .discontinuity = state->discontinuity, .part_index = -1, .map = state->map, .key = state->key,
         .flags = state->duration_valid ? MPD_HLS_LIVE_DURATION_VALID : 0
     };
-    const hls_range_result range = read_range(&segment.range, state->pending_range);
+    const hls_range_result range = state->pending_range_result;
     const int64_t implicit_size = range.implicit_size;
     segment.flags |= range.flags;
-    int32_t status = resolve_row(state, false, implicit_size != 0, uri, &segment.url);
+    const bool borrow_url = implicit_size == 0 && !(range.flags & MPD_HLS_LIVE_HAS_RANGE);
+    int32_t status = resolve_row(state, false, implicit_size != 0, borrow_url, uri, &segment.url);
     if (status < 0)
         return status;
 
@@ -1586,7 +1609,8 @@ static int32_t supersede_parts(const live_state *state, int32_t map)
     state->duration = 0;
     state->duration_valid = true;
     state->program_date_time = -1;
-    state->pending_range = (mpd_hls_live_text){0};
+    state->pending_range = (mpd_hls_byte_range){0};
+    state->pending_range_result = (hls_range_result){.flags = MPD_HLS_LIVE_RANGE_VALID};
     state->gap = false;
     if (state->sequence == INT64_MAX)
         state->sequence_exhausted = true;
@@ -1981,9 +2005,11 @@ static int32_t read_events(live_state *state, const uint8_t *source, const hls_m
         case MPD_HLS_EVENT_EXTINF:
             state->duration_valid = read_extinf(value, &state->duration, decimal);
             break;
-        case MPD_HLS_EVENT_BYTERANGE:
-            state->pending_range = value;
+        case MPD_HLS_EVENT_BYTERANGE: {
+            const mpd_hls_live_text range = state->transient_line && value.length == 0 ? (mpd_hls_live_text){0} : value;
+            state->pending_range_result = read_range(&state->pending_range, range);
             break;
+        }
         case MPD_HLS_EVENT_MAP:
             status = read_map(state, value);
             break;
@@ -2184,13 +2210,9 @@ static int32_t playback_expansion_pass(live_state *state, mpd_hls_expansion_line
                 status = state->work ? own_text(state, &state->output.removed_date_ranges) : 0;
         } else {
             status = read_events(state, item.source, event, index, 1);
-            if (status == 0 && item.scratch_backed) {
-                if (event->kind == MPD_HLS_EVENT_BYTERANGE)
-                    status = own_text(state, &state->pending_range);
-                else if (event->kind == MPD_HLS_EVENT_PLAYLIST_TYPE &&
-                    state->output.playlist_type.bytes == item.source + event->start)
-                    status = own_text(state, &state->output.playlist_type);
-            }
+            if (status == 0 && item.scratch_backed && event->kind == MPD_HLS_EVENT_PLAYLIST_TYPE &&
+                state->output.playlist_type.bytes == item.source + event->start)
+                status = own_text(state, &state->output.playlist_type);
         }
         if (status != 0)
             return status;
@@ -2912,10 +2934,10 @@ static int32_t measure_packed_metadata(packed_media_measure *measure, int32_t si
     uint8_t bytes[hls_packed_affix_bytes];
     mpd_url_span verbatim_tail = {0};
     int32_t size = resolve_row_full(&measure->base, measure->shared, uri, trimmed,
-        probe->disabled ? NULL : bytes, probe->disabled ? 0 : (int32_t)maximum, &verbatim_tail);
+        probe->disabled ? NULL : bytes, probe->disabled ? 0 : (int32_t)maximum, &verbatim_tail, NULL);
     if (size == MPD_HLS_CAPACITY)
         size = verbatim_tail.bytes ? (int32_t)(measure->shared.length + verbatim_tail.length)
-            : resolve_row_full(&measure->base, measure->shared, uri, trimmed, NULL, 0, NULL);
+            : resolve_row_full(&measure->base, measure->shared, uri, trimmed, NULL, 0, NULL, NULL);
     if (size <= 0)
         return size < 0 ? size : MPD_HLS_INVALID;
     if (packed->ordinary.available && cached < 0)
@@ -2935,7 +2957,7 @@ static int32_t measure_packed_meta_url(media_storage_measure *measure, packed_me
             return status;
     }
     mpd_url_span flat = {0};
-    const int32_t size = resolve_row_full(&measure->base, measure->shared, uri, false, NULL, 0, &flat);
+    const int32_t size = resolve_row_full(&measure->base, measure->shared, uri, false, NULL, 0, &flat, NULL);
     if (size >= 0 && packed->ordinary.available && find_url_reference(&packed->ordinary.references, uri) < 0)
         measure_ordinary_url(measure, packed, uri, size, flat, 0);
     return size < 0 ? size : measure_packed_metadata(packed, size);
@@ -3022,13 +3044,11 @@ static inline bool count_media_tag(media_tag_measure *previous, mpd_hls_live_tex
             break;
         }
         case MPD_HLS_EVENT_BYTERANGE: {
-            // Replay owns transient values and represents an empty copy as absent.
+            // An empty expanded range is treated as absent during playback.
             const mpd_hls_live_text range = transient && value.length == 0 ? ((mpd_hls_live_text){0}) : value;
             const hls_range_result result = read_range(&measure->timing.segment_range, range);
             measure->timing.implicit_size = result.implicit_size;
             measure->timing.range_flags = result.flags;
-            if (transient && (status = measure_metadata_text(measure, value.length)) < 0)
-                return status;
             break;
         }
         case MPD_HLS_EVENT_PLAYLIST_TYPE:
@@ -3552,6 +3572,7 @@ static int32_t read_media(const uint8_t *source, int32_t length, const uint8_t *
         .capture_part_decimal = compact->parts.duration_offset_plus_one > 0 &&
             row_storage[1].duration.format.values >= hls_duration_decimal_first,
         .program_date_time = -1, .map = -1, .key = -1, .duration_valid = true,
+        .pending_range_result = {.flags = MPD_HLS_LIVE_RANGE_VALID},
         .media_sequence_event = -1, .discontinuity_event = -1, .skip_event = -1, .old_key = -1, .old_map = -1
     };
 #ifdef MPD_HLS_PREPARED_TU

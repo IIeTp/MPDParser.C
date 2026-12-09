@@ -9,6 +9,7 @@ enum { row_capacity = 12, url_capacity = 128, part_capacity = 3 };
 typedef struct {
     const uint8_t *text;
     int32_t length, read_bytes;
+    bool whole_reads;
 } fixture_source;
 
 typedef struct {
@@ -22,7 +23,7 @@ static int32_t read_at(void *context, int32_t offset, uint8_t *output, int32_t c
     if (offset >= source->length)
         return 0;
     const int32_t left = source->length - offset;
-    const int32_t limit = capacity < 17 ? capacity : 17;
+    const int32_t limit = source->whole_reads || capacity < 17 ? capacity : 17;
     const int32_t count = left < limit ? left : limit;
     memcpy(output, source->text + offset, (size_t)count);
     source->read_bytes += count;
@@ -179,8 +180,108 @@ static void check_wide_ignored_metadata(void)
     assert(seen == 3 && result.segment_count == 3 && result.map_count == 1 && result.key_count == 1);
 }
 
+#define SIGNED_MEDIA "HTTPS://example.test/live/segment.m4s?ticket=a%2fb&policy=read-only"
+
+typedef struct {
+    const uint8_t *window;
+    int32_t window_size, count;
+} borrowed_url_check;
+
+static void check_borrowed_url(void *context, bool part, int32_t ordinal, const mpd_hls_live_segment *row)
+{
+    borrowed_url_check *check = context;
+    assert(!part && ordinal == check->count++ && row->sequence == 10 + ordinal && row->duration == 4.0);
+    assert(row->url.length == sizeof SIGNED_MEDIA - 1 &&
+        memcmp(row->url.bytes, SIGNED_MEDIA, sizeof SIGNED_MEDIA - 1) == 0);
+    const bool borrowed = (uintptr_t)row->url.bytes - (uintptr_t)check->window < (uint32_t)check->window_size;
+    assert(borrowed == (ordinal < 2));
+    if (ordinal >= 2) {
+        assert(row->flags & MPD_HLS_LIVE_HAS_RANGE);
+        assert(row->range.start == (ordinal - 2) * 8 && row->range.end == (ordinal - 1) * 8);
+    } else {
+        assert(!(row->flags & MPD_HLS_LIVE_HAS_RANGE));
+    }
+}
+
+static void check_borrowed_segment_urls(void)
+{
+    static const uint8_t text[] =
+        "#EXTM3U\r\n#EXT-X-TARGETDURATION:4\r\n#EXT-X-MEDIA-SEQUENCE:10\r\n"
+        "#EXTINF:4,\r\n " SIGNED_MEDIA " \r\n"
+        "#EXTINF:4,\r\n" SIGNED_MEDIA "\r\n"
+        "#EXTINF:4,\r\n#EXT-X-BYTERANGE:8@0\r\n" SIGNED_MEDIA "\r\n"
+        "#EXTINF:4,\r\n#EXT-X-BYTERANGE:8\r\n" SIGNED_MEDIA "\r\n";
+    static const uint8_t base[] = "https://example.test/a/playlist.m3u8";
+    fixture_source fixture = {.text = text, .length = sizeof text - 1};
+    uint8_t window[96], retained[512], pending[16];
+    const mpd_hls_seekable_source source = {
+        .read_at = read_at, .context = &fixture, .length = fixture.length,
+        .window = window, .window_capacity = sizeof window, .retained = retained,
+        .retained_capacity = sizeof retained, .pending = pending, .pending_capacity = sizeof pending
+    };
+    mpd_hls_prepared_media_source prepared;
+    assert(mpd_hls_prepare_media_source_utf8(&source, base, sizeof base - 1, &prepared) == 0);
+    const mpd_hls_live_workspace media = {0};
+    uint8_t tiny[2], full[2][sizeof SIGNED_MEDIA - 1];
+    mpd_hls_stream_row_workspace rows = {.segment_urls = {tiny, tiny + 1}, .url_capacity = 1};
+    borrowed_url_check check = {.window = window, .window_size = sizeof window};
+    mpd_hls_live_snapshot result;
+    assert(mpd_hls_visit_prepared_media_source_utf8(&prepared, &media, &rows,
+        check_borrowed_url, &check, &result) == MPD_HLS_CAPACITY && check.count == 2);
+    rows = (mpd_hls_stream_row_workspace){.segment_urls = {full[0], full[1]}, .url_capacity = sizeof full[0]};
+    check.count = 0;
+    assert(mpd_hls_visit_prepared_media_source_utf8(&prepared, &media, &rows,
+        check_borrowed_url, &check, &result) == 0 && check.count == 4 && result.segment_count == 4);
+}
+
+static void check_borrowed_part(void *context, bool part, int32_t ordinal, const mpd_hls_live_segment *row)
+{
+    borrowed_url_check *check = context;
+    assert(part == (check->count++ == 0) && ordinal == 0 && row->sequence == 0);
+    assert(row->duration == (part ? 1.0 : 4.0));
+    assert((row->flags & MPD_HLS_LIVE_SUPERSEDED) == (part ? MPD_HLS_LIVE_SUPERSEDED : 0));
+    assert(row->url.length == sizeof SIGNED_MEDIA - 1 &&
+        memcmp(row->url.bytes, SIGNED_MEDIA, sizeof SIGNED_MEDIA - 1) == 0);
+    assert((uintptr_t)row->url.bytes - (uintptr_t)check->window < (uint32_t)check->window_size);
+}
+
+static void check_borrowed_part_url(void)
+{
+    static const uint8_t text[] =
+        "#EXTM3U\n#EXT-X-TARGETDURATION:4\n"
+        "#EXT-X-PART:DURATION=1,URI=\"" SIGNED_MEDIA "\"\n"
+        "#EXTINF:4,\n" SIGNED_MEDIA "\n";
+    static const uint8_t base[] = "https://example.test/a/playlist.m3u8";
+    fixture_source fixture = {.text = text, .length = sizeof text - 1, .whole_reads = true};
+    uint8_t window[256], retained[512];
+    mpd_hls_seekable_source source = {
+        .read_at = read_at, .context = &fixture, .length = fixture.length,
+        .window = window, .window_capacity = sizeof window, .retained = retained,
+        .retained_capacity = sizeof retained
+    };
+    const mpd_hls_live_workspace media = {0};
+    mpd_hls_live_segment part;
+    uint8_t tiny[3];
+    const mpd_hls_stream_row_workspace rows = {.segment_urls = {tiny, tiny + 1}, .part_urls = tiny + 2,
+        .parts = &part, .part_capacity = 1, .url_capacity = 1};
+    borrowed_url_check check = {.window = window, .window_size = sizeof window};
+    mpd_hls_prepared_media_source prepared;
+    mpd_hls_live_snapshot result;
+    assert(mpd_hls_prepare_media_source_utf8(&source, base, sizeof base - 1, &prepared) == 0);
+    assert(mpd_hls_visit_prepared_media_source_utf8(&prepared, &media, &rows,
+        check_borrowed_part, &check, &result) == 0 && check.count == 2);
+
+    fixture.whole_reads = false;
+    check.count = 0;
+    assert(mpd_hls_prepare_media_source_utf8(&source, base, sizeof base - 1, &prepared) == 0);
+    assert(mpd_hls_visit_prepared_media_source_utf8(&prepared, &media, &rows,
+        check_borrowed_part, &check, &result) == MPD_HLS_CAPACITY && check.count == 0);
+}
+
 int main(void)
 {
+    check_borrowed_segment_urls();
+    check_borrowed_part_url();
     static const uint8_t playlist[] =
         "#EXTM3U\n#EXT-X-VERSION:9\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:7\n"
         "#EXT-X-KEY:METHOD=AES-128,URI=\"keys/current\",IV=0x1\n"

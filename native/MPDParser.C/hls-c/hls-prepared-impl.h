@@ -46,10 +46,8 @@ static bool source_overlap(const uint8_t *a, int32_t a_size, const uint8_t *b, i
 static bool valid_seekable_source(const mpd_hls_seekable_source *source)
 {
     return source && source->read_at && source->length > 0 && source->window_capacity > 0 && source->window &&
-        valid_buffer(source->retained, source->retained_capacity) && valid_buffer(source->pending, source->pending_capacity) &&
-        !source_overlap(source->window, source->window_capacity, source->retained, source->retained_capacity) &&
-        !source_overlap(source->window, source->window_capacity, source->pending, source->pending_capacity) &&
-        !source_overlap(source->retained, source->retained_capacity, source->pending, source->pending_capacity);
+        valid_buffer(source->retained, source->retained_capacity) &&
+        !source_overlap(source->window, source->window_capacity, source->retained, source->retained_capacity);
 }
 
 static bool valid_source_expansion(const mpd_hls_seekable_source *source,
@@ -58,11 +56,11 @@ static bool valid_source_expansion(const mpd_hls_seekable_source *source,
     int32_t variable_bytes;
     if (!work || ckd_mul(&variable_bytes, work->variables.variable_capacity, sizeof(mpd_hls_variable)))
         return false;
-    const uint8_t *buffers[] = {source->window, source->retained, source->pending,
+    const uint8_t *buffers[] = {source->window, source->retained,
         (const uint8_t *)work->variables.variables, work->variables.query_values, work->definitions, work->block};
-    const int32_t capacities[] = {source->window_capacity, source->retained_capacity, source->pending_capacity,
+    const int32_t capacities[] = {source->window_capacity, source->retained_capacity,
         variable_bytes, work->variables.query_capacity, work->definition_capacity, work->block_capacity};
-    for (size_t i = 3; i < sizeof buffers / sizeof *buffers; ++i) {
+    for (size_t i = 2; i < sizeof buffers / sizeof *buffers; ++i) {
         if (!valid_buffer(buffers[i], capacities[i]))
             return false;
         for (size_t j = 0; j < i; ++j) {
@@ -224,7 +222,7 @@ static int32_t retain_source_text(hls_source_reader *reader, const uint8_t **tex
 
 // Zero means the whole batch still refers to the window. On error, count
 // contains the accepted prefix, which can still contain retained events.
-static int32_t retain_source_events(hls_source_reader *reader, hls_media_event *events, int32_t *count, bool check_pending, bool direct_declarations)
+static int32_t retain_source_events(hls_source_reader *reader, hls_media_event *events, int32_t *count, bool measure_urls, bool direct_declarations)
 {
     bool retained = false;
     for (int32_t i = 0; i < *count; ++i) {
@@ -252,14 +250,8 @@ static int32_t retain_source_events(hls_source_reader *reader, hls_media_event *
             break;
         }
         case MPD_HLS_EVENT_MEDIA_URI:
-            if (check_pending && event->length > reader->longest_media)
+            if (measure_urls && event->length > reader->longest_media)
                 reader->longest_media = event->length;
-            break;
-        case MPD_HLS_EVENT_BYTERANGE:
-            if (check_pending && event->length > reader->source->pending_capacity) {
-                *count = i;
-                return MPD_HLS_CAPACITY;
-            }
             break;
         default:
             break;
@@ -361,6 +353,22 @@ typedef struct {
     for (int32_t i = 0; i < compact_url_cache; ++i)
         slots[i] = state->references.entries + i;
     return preserve_source_texts(reader, slots, compact_url_cache);
+}
+
+static int32_t preserve_pending_part_urls(const live_media_visit *visit)
+{
+    const mpd_hls_stream_row_workspace *rows = visit->rows;
+    for (int32_t i = 0; i < visit->pending; ++i) {
+        mpd_hls_live_text *url = &rows->parts[i].url;
+        uint8_t *saved = rows->part_urls + (size_t)i * (size_t)rows->url_capacity;
+        if (url->bytes == saved)
+            continue;
+        if (url->length > rows->url_capacity)
+            return MPD_HLS_CAPACITY;
+        __builtin_memcpy(saved, url->bytes, (size_t)url->length);
+        url->bytes = saved;
+    }
+    return 0;
 }
 
 // Source-only signed offsets identify retained text. The ordinary consumers
@@ -498,16 +506,15 @@ static int32_t read_seekable_media_events(live_state *state, const mpd_hls_seeka
             if (history_end > 0 && state->output.segment_count == history_end)
                 return 0;
         }
-        if (refill) {
+        if (refill && state->references.next != 0) {
             status = preserve_source_playback(&reader, state);
             if (status < 0)
                 return status;
         }
-        if (refill && state->pending_range.length && state->pending_range.bytes != source->pending) {
-            if (state->pending_range.length > source->pending_capacity)
-                return MPD_HLS_CAPACITY;
-            __builtin_memcpy(source->pending, state->pending_range.bytes, (size_t)state->pending_range.length);
-            state->pending_range.bytes = source->pending;
+        if (refill && visit && visit->media.pending) {
+            status = preserve_pending_part_urls(&visit->media);
+            if (status < 0)
+                return status;
         }
         status = next_source_block(&reader, &cursor, &end);
     }
@@ -892,10 +899,10 @@ static int32_t retain_source_prefix(live_state *state, source_media_visit *visit
 
 static bool source_workspaces_overlap(const mpd_hls_seekable_source *first, const mpd_hls_seekable_source *second)
 {
-    const uint8_t *const a[] = {first->window, first->retained, first->pending};
-    const uint8_t *const b[] = {second->window, second->retained, second->pending};
-    const int32_t a_sizes[] = {first->window_capacity, first->retained_capacity, first->pending_capacity};
-    const int32_t b_sizes[] = {second->window_capacity, second->retained_capacity, second->pending_capacity};
+    const uint8_t *const a[] = {first->window, first->retained};
+    const uint8_t *const b[] = {second->window, second->retained};
+    const int32_t a_sizes[] = {first->window_capacity, first->retained_capacity};
+    const int32_t b_sizes[] = {second->window_capacity, second->retained_capacity};
     for (size_t i = 0; i < sizeof a / sizeof *a; ++i)
         for (size_t j = 0; j < sizeof b / sizeof *b; ++j)
             if (source_overlap(a[i], a_sizes[i], b[j], b_sizes[j]))

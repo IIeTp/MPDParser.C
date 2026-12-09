@@ -109,11 +109,11 @@ static void check_refill(const source_api *api)
         "#EXT-X-KEY:METHOD=NONE\n" REFILL MAP "#EXT-X-BYTERANGE:2@60\n" URI "#EXT-X-ENDLIST\n";
     static const uint8_t effective_url[] = "https://example.test/a/b/manifest.m3u8?token=t%2Fx#position";
     fixture_source reader = {text, sizeof text - 1, 0};
-    uint8_t window[87], retained[256], pending[32];
+    uint8_t window[87], retained[256];
     mpd_hls_seekable_source input = {
         .read_at = read_one, .context = &reader, .length = sizeof text - 1,
-        .window = window, .retained = retained, .pending = pending,
-        .window_capacity = sizeof window, .retained_capacity = sizeof retained, .pending_capacity = sizeof pending
+        .window = window, .retained = retained,
+        .window_capacity = sizeof window, .retained_capacity = sizeof retained
     };
     mpd_hls_prepared_media_source prepared;
     assert(api->prepare(&input, effective_url, sizeof effective_url - 1, &prepared) == 0);
@@ -136,7 +136,6 @@ static void check_refill(const source_api *api)
     assert(api->read(&prepared, &workspace, &view) == 0 && reader.reads > reader.length);
     test_clear_bytes(window, sizeof window);
     test_clear_bytes(retained, sizeof retained);
-    test_clear_bytes(pending, sizeof pending);
     check_rows(api, &view);
 
     --reader.length;
