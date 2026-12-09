@@ -73,6 +73,7 @@ static int fail(const char *message)
 
 typedef struct {
     const mpd_hls_compact_snapshot *view;
+    uint8_t *output;
     bool part, query, include_fields, valid;
     int32_t next, stop_at;
 } visit_check;
@@ -86,13 +87,15 @@ static bool compare_visit(void *context, int32_t ordinal, const mpd_hls_live_seg
     const int32_t count = mpd_hls_write_compact_media_row_utf8(state->view, state->part, ordinal,
         state->include_fields ? &expected : NULL, state->query ? NULL : bytes, state->query ? 0 : sizeof bytes);
     state->valid = state->valid && ordinal == state->next++ && count > 0 && size == count &&
-        (state->query ? url == NULL : url && memcmp(url, bytes, (size_t)size) == 0) &&
+        (state->query ? url == NULL : url == state->output && memcmp(url, bytes, (size_t)size) == 0) &&
         (state->include_fields ? row && row->url.bytes == url && row->url.length == expected.url.length &&
             memcmp(&row->duration, &expected.duration, sizeof row->duration) == 0 &&
             row->sequence == expected.sequence && row->program_date_time == expected.program_date_time &&
             row->range.start == expected.range.start && row->range.end == expected.range.end &&
             row->discontinuity == expected.discontinuity && row->part_index == expected.part_index &&
             row->map == expected.map && row->key == expected.key && row->flags == expected.flags : row == NULL);
+    if (state->valid && state->output)
+        state->output[0] ^= UINT8_MAX;
     return state->valid && ordinal != state->stop_at;
 }
 
@@ -102,7 +105,7 @@ static bool visits_match(const mpd_hls_compact_snapshot *view, bool part)
     const int32_t first = total > 2 ? 1 : 0;
     const int32_t count = total - first;
     uint8_t url[128];
-    visit_check fields = {.view = view, .part = part, .include_fields = true, .valid = true,
+    visit_check fields = {.view = view, .output = url, .part = part, .include_fields = true, .valid = true,
         .next = first, .stop_at = -1};
     visit_check query = {.view = view, .part = part, .query = true, .valid = true, .next = first, .stop_at = -1};
     visit_check early = fields;

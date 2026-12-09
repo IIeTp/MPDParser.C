@@ -1,4 +1,5 @@
 #include "mpd-url.h"
+#include "mpd-url-internal.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -65,6 +66,8 @@ static const url_case cases[] = {
         "../media/segment.ts", "https://cdn.example/media/segment.ts"},
     {MPD_URL_HLS, "not-an-absolute-base", "../media/segment.ts", "../media/segment.ts"},
     {MPD_URL_HLS, "", "//other.example/segment.ts", "//other.example/segment.ts"},
+    {MPD_URL_HLS, "local/playlist.m3u8", "  /media%20set/../segment.ts?key=a/b  ",
+        "  /media%20set/../segment.ts?key=a/b  "},
     {MPD_URL_HLS, "https://origin.example/playlist.m3u8",
         "https://CDN.example:443/a/../seg%20one.m4s?token=%7e%2F%20",
         "https://CDN.example:443/a/../seg%20one.m4s?token=%7e%2F%20"},
@@ -75,6 +78,8 @@ static const url_case cases[] = {
     {MPD_URL_DASH, "https://example.test/a?token=abc#frag",
         "  ", "https://example.test/a?token=abc#frag"},
     {MPD_URL_DASH, "not-an-absolute-base/", "/p", "not-an-absolute-base/p"},
+    {MPD_URL_DASH, "relative///", "  /media%20set/../seg.m4s?key=a/b#c/d  ",
+        "relative/media%20set/../seg.m4s?key=a/b#c/d"},
     {MPD_URL_DASH, "", " httpss://CDN.example:443/a/../seg.m4s ", "https://cdn.example/seg.m4s"},
     {MPD_URL_DASH, "", "htts://[::1]:80", "http://[::1]/"},
     {MPD_URL_DASH, "https://cdn.example/a/index.mpd",
@@ -94,8 +99,39 @@ static int32_t resolve(const url_case *test, uint8_t *output, int32_t capacity)
         (const uint8_t *)test->reference, (int32_t)strlen(test->reference), test->mode, output, capacity);
 }
 
+static bool check_shared_escape(void)
+{
+    static const uint8_t base_bytes[] = "https://cdn.example/a/master.m3u8";
+    static const uint8_t reference[] = "./media/set%20one/%C3%A9%2F.m4s?auth=%20#part";
+    static const uint8_t expected[] = "media/set one/\xc3\xa9%2F.m4s?auth=%20#part";
+    enum { length = sizeof reference - 1, needed = sizeof expected - 1 };
+    uint8_t output[sizeof reference];
+    mpd_url_base base;
+    mpd_url_prepare_base(&base, base_bytes, sizeof base_bytes - 1);
+    const mpd_url_span shared = mpd_url_shared_directory(&base);
+    bool uses_shared = false;
+    if (mpd_url_resolve_from_base_shared(&base, shared, reference, length, NULL, 0, &uses_shared) != needed || !uses_shared)
+        return false;
+    memset(output, 0x5c, sizeof output);
+    if (mpd_url_resolve_from_base_shared(&base, shared, reference, length, output, needed - 1, &uses_shared) !=
+        MPD_URL_CAPACITY || output[0] != 0x5c)
+        return false;
+    const int32_t capacities[] = {needed, length};
+    for (size_t i = 0; i < sizeof capacities / sizeof *capacities; ++i) {
+        memset(output, 0x5c, sizeof output);
+        if (mpd_url_resolve_from_base_shared(&base, shared, reference, length, output, capacities[i], &uses_shared) != needed ||
+            !uses_shared || memcmp(output, expected, needed) != 0 || output[needed] != 0x5c)
+            return false;
+    }
+    return true;
+}
+
 int main(void)
 {
+    if (!check_shared_escape()) {
+        fputs("Shared escaped HLS URL capacity or content failed.\n", stderr);
+        return 1;
+    }
     uint8_t output[512];
     const uint8_t sentinel = 0xfe;
     for (size_t i = 0; i < sizeof cases / sizeof *cases; ++i) {

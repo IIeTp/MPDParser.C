@@ -41,16 +41,12 @@ static int name_is(const uint8_t *name, int32_t length, const char *ascii, int32
     return 1;
 }
 
-// The lexer has validated XML Name characters. Check the additional QName
+// Name spans were checked in resolve_xml_names. Check the additional QName
 // restrictions and separate the local part from its optional prefix.
-static int split_qname(const uint8_t *source, int32_t length,
-                       const mpd_xml_token *token, qname *name)
+static int split_qname(const uint8_t *source, const mpd_xml_token *token, qname *name)
 {
-    int32_t first = token->name_offset;
-    int32_t count = token->name_length;
-    if (first < 0 || first >= length || count <= 0 || count > length - first)
-        return 0;
-
+    const int32_t first = token->name_offset;
+    const int32_t count = token->name_length;
     const uint8_t *raw = source + first;
     int32_t colon = 0;
     while (colon < count && raw[colon] != ':')
@@ -288,25 +284,25 @@ static int32_t resolve_dash_xml_names(
         if (used >= scope_capacity)
             return ACTIVE_SCOPE_CAPACITY;
 
-        int32_t marker = used++;
-        // Keep the inherited default at each element's scope marker. Prefix
-        // declarations are additional records, removed with the element.
-        scope[marker].offset = default_namespace;
-        scope[marker].length = -1;
-        scope[marker].namespace_id = last_binding;
-        scope[marker].opening_token = index;
-
         const int32_t attribute_limit = output[index].after_token;
         const bool has_declarations = attribute_limit < 0;
         const int32_t end = has_declarations ? -attribute_limit : attribute_limit;
-        for (int32_t attr = index + 1; has_declarations && attr < end; ++attr) {
+        const bool empty = (tokens[index].flags & MPD_XML_EMPTY) != 0;
+        const int32_t marker = used;
+        if (!empty || has_declarations) {
+            // Only a scope used by descendants or changed by a declaration
+            // needs to save and restore its inherited bindings.
+            scope[used++] = (mpd_xml_binding){default_namespace, -1, last_binding, index};
+        }
+        const int32_t first_declaration = has_declarations ? output[index].namespace_id : end;
+        for (int32_t attr = first_declaration; attr < end; ++attr) {
             int32_t declaration = output[attr].namespace_id;
             if (declaration == 0)
                 continue;
 
             int32_t ns = (int32_t)((uint32_t)declaration - 1);
             qname name;
-            if (ns == NS_XMLNS || !split_qname(source, length, &tokens[attr], &name))
+            if (ns == NS_XMLNS || !split_qname(source, &tokens[attr], &name))
                 return -1;
 
             if (name.prefix_length == 0) {
@@ -334,7 +330,7 @@ static int32_t resolve_dash_xml_names(
 
         // All declarations on the element take effect before any name is resolved.
         qname element;
-        if (!split_qname(source, length, &tokens[index], &element))
+        if (!split_qname(source, &tokens[index], &element))
             return -1;
 
         int32_t ns = default_namespace;
@@ -355,11 +351,11 @@ static int32_t resolve_dash_xml_names(
         uint32_t seen = 0;
         for (int32_t attr = index + 1; attr < end; ++attr) {
             qname name;
-            if (!split_qname(source, length, &tokens[attr], &name))
+            if (!split_qname(source, &tokens[attr], &name))
                 return -1;
 
             int32_t attr_ns = 0; // Default namespace never applies to unprefixed attributes.
-            int32_t declaration = has_declarations ? output[attr].namespace_id : 0;
+            int32_t declaration = attr >= first_declaration ? output[attr].namespace_id : 0;
             if (declaration != 0) {
                 attr_ns = NS_XMLNS;
             } else if (name.prefix_length != 0) {
@@ -394,13 +390,15 @@ static int32_t resolve_dash_xml_names(
             !distinct_large_attributes(source, output, index + 1, end))
             duplicate = 1;
 
-        if (tokens[index].flags & MPD_XML_EMPTY) {
+        if (empty) {
             output[index].after_token = end;
-            if (used > marker + 1)
-                cached[0].length = cached[1].length = 0;
-            used = marker;
-            default_namespace = scope[marker].offset;
-            last_binding = scope[marker].namespace_id;
+            if (has_declarations) {
+                if (used > marker + 1)
+                    cached[0].length = cached[1].length = 0;
+                used = marker;
+                default_namespace = scope[marker].offset;
+                last_binding = scope[marker].namespace_id;
+            }
         }
         index = end;
     }
@@ -662,18 +660,23 @@ static inline int32_t resolve_xml_names(const uint8_t *source, int32_t length, c
                 }
             }
 
-            output[i].namespace_id = 0;
             bool declaration = (size == 5 || (size > 5 && name[5] == ':')) && ascii_equal(name, "xmlns", 5, false);
             if (declaration) {
+                // The second pass reads declaration IDs starting at this attribute.
+                if (!has_declarations && opening >= 0)
+                    output[opening].namespace_id = i;
                 has_declarations = true;
                 int32_t id = classify_uri(source, length, token, scope, intern_capacity, &unknown_count,
                     &first_unknown);
                 if (id < 0)
                     return id;
                 output[i].namespace_id = id + 1;
-            } else if (contains_reference(value, token->length) &&
-                mpd_validate_dash_xml_value_utf8(value, token->length, XML_ATTRIBUTE_VALUE) < 0) {
-                return -1;
+            } else {
+                if (has_declarations)
+                    output[i].namespace_id = 0;
+                if (contains_reference(value, token->length) &&
+                    mpd_validate_dash_xml_value_utf8(value, token->length, XML_ATTRIBUTE_VALUE) < 0)
+                    return -1;
             }
         }
     }

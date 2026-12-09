@@ -100,7 +100,7 @@ static inline int32_t find_url_reference(const hls_url_reference_cache *cache, m
     for (unsigned i = 0; i < count; ++i) {
         const unsigned index = (cache->next - i - 1) % compact_url_cache;
         const mpd_hls_live_text cached = cache->entries[index];
-        // All cache lookups receive nonempty raw references.
+        // Cache entries have already passed the nonempty reference check.
         if (reference.length == cached.length && (reference.bytes == cached.bytes ||
             mpd_bytes_equal(reference.bytes, cached.bytes, (size_t)reference.length)))
             return (int32_t)index;
@@ -261,13 +261,13 @@ static int32_t store_adaptive_url(live_state *state, mpd_hls_live_text reference
 
 static int32_t resolve(live_state *state, mpd_hls_live_text reference, mpd_hls_live_text *url)
 {
-    if (is_space_text(reference))
-        return MPD_HLS_INVALID;
     const int32_t cached_index = find_url_reference(&state->references, reference);
     if (cached_index >= 0) {
         *url = state->cached_urls[cached_index];
         return 0;
     }
+    if (is_space_text(reference))
+        return MPD_HLS_INVALID;
 
     int32_t status = 1;
     if (state->adaptive_prefix) {
@@ -2356,7 +2356,7 @@ static void measure_distinct_uri(mpd_hls_live_text *first, bool *distinct, mpd_h
 
 static int32_t measure_media_uri(media_storage_measure *measure, mpd_hls_live_text uri)
 {
-    if (is_space_text(uri) || find_url_reference(&measure->references, uri) >= 0)
+    if (find_url_reference(&measure->references, uri) >= 0 || is_space_text(uri))
         return 0;
     const mpd_url_span shared = hls_url_prefix_after_first(measure->shared, measure->references.next != 0);
     bool split;
@@ -2475,8 +2475,6 @@ static int32_t measure_packed_metadata(packed_media_measure *measure, int32_t si
 static int32_t measure_row_url(const media_storage_measure *measure, packed_media_measure *packed,
     hls_packed_probe *probe, mpd_hls_live_text uri, bool transient)
 {
-    if (is_space_text(uri))
-        return MPD_HLS_INVALID;
     if (packed->ordinary.available && !probe->disabled &&
         (probe->count == compact_url_cache || probe->count == 4 * compact_url_cache))
         packed->ordinary.available = ordinary_trial_needed(probe);
@@ -2485,8 +2483,6 @@ static int32_t measure_row_url(const media_storage_measure *measure, packed_medi
         probe->shared_rows += packed->ordinary.flat[cached];
         return hls_packed_observe(probe, NULL, packed->ordinary.sizes[cached], uri, (mpd_url_span){0}, 0);
     }
-    if (!transient && probe->count == 0)
-        probe->first_reference = uri;
     if (!transient && !probe->disabled && probe->count >= 2 &&
         (cached >= 0 || !packed->ordinary.available) && probe->fixed && probe->head == probe->first_size &&
         probe->token_width == 0 && same_text(probe->first_reference, uri)) {
@@ -2497,6 +2493,10 @@ static int32_t measure_row_url(const media_storage_measure *measure, packed_medi
             ++probe->numeric.rows;
         return 0;
     }
+    if (cached < 0 && is_space_text(uri))
+        return MPD_HLS_INVALID;
+    if (!transient && probe->count == 0)
+        probe->first_reference = uri;
     if (probe->count >= 2 && !probe->numeric_valid && !probe->disabled) {
         // Once the numeric recipe is ruled out, affix and token probing can read
         // an unchanged reference directly while sizing the owning arena.

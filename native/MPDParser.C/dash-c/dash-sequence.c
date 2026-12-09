@@ -479,12 +479,14 @@ static int32_t visit_parts(dash_xml_view view, declaration row, int64_t skip, co
     }
     int32_t run_index = 0, run_start = 0;
     int32_t selected_parents = 0;
+    int64_t part_duration = 0;
     row.repeats = 0;
     for (int32_t parent = 0; parent < recipe->track.segment_count; ++parent) {
         if (!row.repeats) {
             int32_t status = next_selected(view, &row, &skip);
             if (status < 0)
                 return status;
+            part_duration = row.duration / row.parts;
         }
         --row.repeats;
         if (parent >= workspace->parents.runs[run_index].end) {
@@ -501,7 +503,7 @@ static int32_t visit_parts(dash_xml_view view, declaration row, int64_t skip, co
             return MPD_DASH_ITEM_LIMIT;
         mpd_dash_sequence_part part = {
             .sequence_number = recipe->first_number + parent, .sequence_time = (int64_t)time,
-            .sequence_duration = row.duration, .time = (int64_t)time, .duration = row.duration / row.parts,
+            .sequence_duration = row.duration, .time = (int64_t)time, .duration = part_duration,
             .part_count = row.parts
         };
         uint32_t first = 0, end = row.parts;

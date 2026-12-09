@@ -2645,9 +2645,10 @@ static int32_t write_compact_template(plan *p, const template_window *window, mp
         const int32_t end = span.end;
         const _BitInt(128) first = span.first;
         const _BitInt(128) last = first + (_BitInt(128))(end - written - 1) * span.duration;
-        // Explicit timeline playback requires a representable segment end as well as a start.
-        const int64_t last_start_limit = window->run_count > 0 ? INT64_MAX - span.duration : INT64_MAX;
-        if (first < INT64_MIN || first > last_start_limit || last < INT64_MIN || last > last_start_limit)
+        const int64_t first_time = (int64_t)first, last_time = (int64_t)last;
+        // Planned timeline strides are nonnegative, so only the last segment's end has to fit.
+        if (first != first_time || last != last_time ||
+            (window->run_count > 0 && last_time > INT64_MAX - span.duration))
             return MPD_DASH_ITEM_LIMIT;
 
         const int32_t runs = result->run_count;

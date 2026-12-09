@@ -25,6 +25,7 @@ enum {
     PART_TIME = DASH_TEMPLATE_TIME,
     PART_HEX_LOWER = DASH_TEMPLATE_HEX_LOWER,
     PART_HEX_UPPER = DASH_TEMPLATE_HEX_UPPER,
+    PART_SUBNUMBER = 8,
     MAX_WIDTH = DASH_TEMPLATE_MAX_WIDTH,
     MAX_NUMBER_LENGTH = 100,
     STATUS_INVALID = -1,
@@ -75,15 +76,33 @@ static inline int valid_request(const mpd_dash_render_request *request)
         (request->part_count == 0 || request->parts != NULL);
 }
 
-int32_t dash_render_template(const mpd_dash_render_request *request, int64_t number, int64_t time,
-    uint8_t *destination, int32_t capacity)
+[[clang::always_inline]] static inline int32_t render_template_parts(const mpd_dash_render_request *request,
+    int64_t number, int64_t time, uint32_t subnumber, bool sequence, uint8_t *destination, int32_t capacity)
 {
-    int32_t written = 0;
+    int32_t prefix = 0, written = 0;
     for (int32_t index = 0; index < request->part_count; ++index) {
         const mpd_dash_template_part *part = request->parts + index;
         uint8_t numeric[MAX_NUMBER_LENGTH];
         const uint8_t *source;
         int32_t length;
+        if (sequence && part->kind == PART_SUBNUMBER) {
+            if (written > INT32_MAX - prefix)
+                return MPD_DASH_ITEM_LIMIT;
+            prefix += written;
+            written = 0;
+            uint8_t *end = numeric + MAX_NUMBER_LENGTH;
+            source = write_number(end, subnumber, PART_NUMBER, part->width);
+            length = (int32_t)(end - source);
+            if (length > INT32_MAX - prefix)
+                return MPD_DASH_ITEM_LIMIT;
+            if (destination) {
+                if (length > capacity - prefix)
+                    return STATUS_CAPACITY;
+                __builtin_memcpy(destination + prefix, source, (size_t)length);
+            }
+            prefix += length;
+            continue;
+        }
         switch (part->kind) {
         case PART_LITERAL:
             if ((uint32_t)part->start > (uint32_t)request->source_length ||
@@ -124,16 +143,22 @@ int32_t dash_render_template(const mpd_dash_render_request *request, int64_t num
             return STATUS_INVALID;
         }
         if (destination != NULL) {
-            if (length > capacity - written) {
+            if (length > capacity - prefix - written) {
                 return STATUS_CAPACITY;
             }
             for (int32_t offset = 0; offset < length; ++offset) {
-                destination[written + offset] = source[offset];
+                destination[prefix + written + offset] = source[offset];
             }
         }
         written += length;
     }
-    return written;
+    return written > INT32_MAX - prefix ? MPD_DASH_ITEM_LIMIT : prefix + written;
+}
+
+int32_t dash_render_template(const mpd_dash_render_request *request, int64_t number, int64_t time,
+    uint8_t *destination, int32_t capacity)
+{
+    return render_template_parts(request, number, time, 0, false, destination, capacity);
 }
 
 bool dash_bind_single_template(const mpd_dash_render_request *request, uint8_t *scratch, int32_t capacity,
@@ -671,8 +696,6 @@ int32_t dash_compile_template(const uint8_t *source, int32_t length, int32_t sub
     return compile_template(source, length, substitute_timing, parts, capacity, info, timing);
 }
 
-enum { PART_SUBNUMBER = 8 };
-
 // Called only for a reserved SubNumber prefix followed by '$' or '%'.
 static int32_t read_subnumber_token(const uint8_t *text, int32_t length, int32_t *width)
 {
@@ -732,39 +755,5 @@ int32_t dash_compile_sequence_template(const uint8_t *source, int32_t length,
 int32_t dash_render_sequence_template(const mpd_dash_render_request *request, int64_t number, int64_t time,
     uint32_t subnumber, uint8_t *destination, int32_t capacity)
 {
-    mpd_dash_render_request regular = *request;
-    int32_t written = 0;
-    for (int32_t i = 0; i < request->part_count;) {
-        const mpd_dash_template_part *part = request->parts + i;
-        if (part->kind == PART_SUBNUMBER) {
-            uint8_t digits[MAX_NUMBER_LENGTH];
-            uint8_t *end = digits + sizeof digits;
-            const uint8_t *start = write_number(end, subnumber, PART_NUMBER, part->width);
-            const int32_t length = (int32_t)(end - start);
-            if (length > INT32_MAX - written)
-                return MPD_DASH_ITEM_LIMIT;
-            if (destination) {
-                if (length > capacity - written)
-                    return MPD_DASH_CAPACITY;
-                __builtin_memcpy(destination + written, start, (size_t)length);
-            }
-            written += length;
-            ++i;
-            continue;
-        }
-
-        regular.parts = part;
-        int32_t start = i++;
-        while (i < request->part_count && request->parts[i].kind != PART_SUBNUMBER)
-            ++i;
-        regular.part_count = i - start;
-        const int32_t length = dash_render_template(&regular, number, time,
-            destination ? destination + written : NULL, destination ? capacity - written : 0);
-        if (length < 0)
-            return length;
-        if (length > INT32_MAX - written)
-            return MPD_DASH_ITEM_LIMIT;
-        written += length;
-    }
-    return written;
+    return render_template_parts(request, number, time, subnumber, true, destination, capacity);
 }

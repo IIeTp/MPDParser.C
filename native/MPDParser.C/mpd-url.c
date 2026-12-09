@@ -48,12 +48,22 @@ static bool ascii_equal(url_span text, const char *literal, size_t length)
     return text.length == length && mpd_match_ascii_prefix(text.bytes, text.length, literal, length, true);
 }
 
-static url_span trim(url_span text)
+[[gnu::noinline]] static url_span trim_space(url_span text)
 {
     const uint8_t *end = text.bytes + text.length;
     mpd_trim_utf8(&text.bytes, &end);
     text.length = (size_t)(end - text.bytes);
     return text;
+}
+
+static inline url_span trim(url_span text)
+{
+    // ASCII bytes above space cannot be whitespace.
+    if (text.length == 0 ||
+        (text.bytes[0] - (unsigned)'!' < 0x80u - '!' &&
+            text.bytes[text.length - 1] - (unsigned)'!' < 0x80u - '!'))
+        return text;
+    return trim_space(text);
 }
 
 static size_t scheme_length(url_span text)
@@ -650,6 +660,30 @@ static int32_t resolve(const mpd_url_base *base, url_span raw_base, const uint8_
     if (scheme != 0 && mode == MPD_URL_HLS)
         return write_literal(blank, false, text, output, capacity);
 
+    mpd_url_base parsed;
+    if (scheme == 0) {
+        if (!base) {
+            mpd_url_prepare_base(&parsed, raw_base.bytes, raw_base.length);
+            base = &parsed;
+        }
+        if (!base->usable) {
+            if (mode == MPD_URL_HLS)
+                return write_literal(blank, false, raw_ref, output, capacity);
+            // Only a network-path reference needs parsing without a usable base.
+            if (text.length < 2 || text.bytes[0] != '/' || text.bytes[1] != '/') {
+                if (raw_base.length == 0)
+                    return write_literal(blank, false, text, output, capacity);
+                while (raw_base.length != 0 && raw_base.bytes[raw_base.length - 1] == '/')
+                    --raw_base.length;
+                if (text.bytes[0] == '/') {
+                    ++text.bytes;
+                    --text.length;
+                }
+                return write_literal(raw_base, true, text, output, capacity);
+            }
+        }
+    }
+
     url_path_scan scan = {.first_escape = SIZE_MAX};
     url_parts ref = split_url(text, scheme, &scan);
     if (scheme != 0 && !ref.has_authority && (ref.path.length == 0 || ref.path.bytes[0] != '/'))
@@ -663,31 +697,9 @@ static int32_t resolve(const mpd_url_base *base, url_span raw_base, const uint8_
 
     url_plan plan = {.parts = ref, .path = {blank, ref.path}};
     bool inherited_authority = false;
-    if (ref.scheme.length == 0) {
-        mpd_url_base parsed;
-        if (!base) {
-            mpd_url_prepare_base(&parsed, raw_base.bytes, raw_base.length);
-            base = &parsed;
-        }
+    if (scheme == 0) {
         if (ref.has_authority) {
-            if (base->usable)
-                plan.parts.scheme = base->parts.scheme;
-            else if (mode == MPD_URL_DASH)
-                plan.parts.scheme = (url_span){https, sizeof https - 1};
-            else
-                return write_literal(blank, false, raw_ref, output, capacity);
-        } else if (!base->usable) {
-            if (mode == MPD_URL_HLS)
-                return write_literal(blank, false, raw_ref, output, capacity);
-            if (raw_base.length == 0)
-                return write_literal(blank, false, text, output, capacity);
-            while (raw_base.length != 0 && raw_base.bytes[raw_base.length - 1] == '/')
-                --raw_base.length;
-            while (text.length != 0 && text.bytes[0] == '/') {
-                ++text.bytes;
-                --text.length;
-            }
-            return write_literal(raw_base, true, text, output, capacity);
+            plan.parts.scheme = base->usable ? base->parts.scheme : (url_span){https, sizeof https - 1};
         } else {
             inherited_authority = true;
             plan.parts.scheme = base->parts.scheme;
@@ -715,20 +727,21 @@ static int32_t resolve(const mpd_url_base *base, url_span raw_base, const uint8_
 }
 
 
-static int32_t write_escaped_tail(url_span path, const uint8_t *end, uint8_t *out, int32_t cap)
+static int32_t write_escaped_tail(url_span path, size_t first_escape, const uint8_t *end, uint8_t *out, int32_t cap)
 {
     const uint8_t *suffix = path.bytes + path.length;
     const url_span remainder = {suffix, (size_t)(end - suffix)};
-    const size_t size = path_segment(path, NULL) + remainder.length;
-    if (size > INT32_MAX)
-        return MPD_URL_INVALID;
-    if (!out)
-        return (int32_t)size;
-    if (size > (size_t)cap)
-        return MPD_URL_CAPACITY;
-    out += path_segment(path, out);
-    write_span(out, remainder);
-    return (int32_t)size;
+    // Decoding shrinks the reference. Measure first only when the undecoded tail cannot fit.
+    if (!out || end - path.bytes > cap) {
+        const size_t needed = path_segment_from_escape(path, first_escape, NULL) + remainder.length;
+        if (!out)
+            return (int32_t)needed;
+        if (needed > (size_t)cap)
+            return MPD_URL_CAPACITY;
+    }
+    const size_t written = path_segment_from_escape(path, first_escape, out);
+    write_span(out + written, remainder);
+    return (int32_t)(written + remainder.length);
 }
 
 __attribute__((noinline))
@@ -797,11 +810,13 @@ int32_t mpd_url_resolve_from_base_shared(const mpd_url_base *base, url_span shar
             unchecked.bytes += checked;
             unchecked.length -= checked;
         }
-        const unsigned features = path_features(unchecked, NULL);
+        size_t first_escape;
+        const unsigned features = path_features(unchecked, &first_escape);
         if (path.prefix.length == base->directory.length && !(features & PATH_DOTS)) {
             *uses_shared = true;
             if (features & PATH_ESCAPES)
-                return write_escaped_tail(path.tail, end, output, capacity);
+                return write_escaped_tail(path.tail, (size_t)(unchecked.bytes - path.tail.bytes) + first_escape,
+                    end, output, capacity);
             const url_span tail = {path.tail.bytes, (size_t)(end - path.tail.bytes)};
             return write_literal(blank, false, tail, output, capacity);
         }

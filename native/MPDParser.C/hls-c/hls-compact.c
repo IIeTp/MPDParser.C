@@ -205,7 +205,7 @@ static int32_t visit_compact_media_range(const mpd_hls_compact_snapshot *snapsho
         uint8_t *layout = NULL, *body = NULL;
         int32_t previous_end = 0, table = 0;
         const uint8_t *fixed_url = NULL;
-        int32_t fixed_size = 0;
+        int32_t fixed_size = 0, fixed_head = 0;
         hls_packed_read_fields numeric;
         const hls_packed_read_fields *fields = NULL;
         const bool packed = hls_rows_packed(rows);
@@ -220,18 +220,31 @@ static int32_t visit_compact_media_range(const mpd_hls_compact_snapshot *snapsho
                 if (header.unit == 0 && header.affix_token_bytes == 0) {
                     fixed_url = layout;
                     fixed_size = header.head + header.tail;
-                    if (output && fixed_size > capacity)
-                        fixed_size = MPD_HLS_CAPACITY;
                 }
             } else {
                 hls_packed_read_fields_init(&header, layout, &numeric);
                 fields = &numeric;
             }
+        } else if (!rows->urls) {
+            // The one shared URL applies to every row in the validated batch.
+            mpd_hls_live_text url;
+            if (url_at(rows, ordinal, &url) && hls_valid_prefixed_url(rows->prefix, url)) {
+                if (url.length == -1) {
+                    fixed_url = rows->prefix.bytes;
+                    fixed_size = rows->prefix.length;
+                } else {
+                    fixed_url = url.bytes;
+                    fixed_head = url.length < 0 ? rows->prefix.length : 0;
+                    fixed_size = url.length < 0 ? fixed_head + ~url.length : url.length;
+                }
+            }
         }
+        if (fixed_url && output && fixed_size > capacity)
+            fixed_size = MPD_HLS_CAPACITY;
 #if defined(__SSE2__)
         int32_t fixed_end_offset = 0;
         __m128i first_lo, first_hi, last_lo, last_hi;
-        if (fixed_url && output && fixed_size > 32 && fixed_size <= 64) {
+        if (fixed_url && output && fixed_head == 0 && fixed_size > 32 && fixed_size <= 64) {
             // The snapshot is immutable throughout the visit. The first and
             // last blocks cover the URL, even if the callback edits its copy.
             fixed_end_offset = fixed_size - 32;
@@ -290,6 +303,10 @@ static int32_t visit_compact_media_range(const mpd_hls_compact_snapshot *snapsho
                         _mm_storeu_si128((__m128i_u *)(output + fixed_end_offset + 16), last_hi);
                     } else
 #endif
+                    if (fixed_head != 0) {
+                        __builtin_memcpy(output, rows->prefix.bytes, (size_t)fixed_head);
+                        __builtin_memcpy(output + fixed_head, fixed_url, (size_t)(size - fixed_head));
+                    } else
                         __builtin_memcpy(output, fixed_url, (size_t)size);
                 }
             } else {
@@ -304,15 +321,12 @@ static int32_t visit_compact_media_range(const mpd_hls_compact_snapshot *snapsho
             const int32_t logical = logical_offset + ordinal;
             if (!visitor(context, logical, include_fields ? &row : NULL, output, size))
                 return logical - first + 1;
-            ++ordinal;
+            if (++ordinal == end)
+                break;
             if (linear_rows) {
-                if (ordinal == end)
-                    break;
                 ++linear.sequence;
                 linear.range.start += range_step;
                 linear.range.end += range_step;
-            } else if (ordinal == end) {
-                break;
             }
         }
         visited += batch;
