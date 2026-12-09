@@ -7,7 +7,7 @@ enum { source_direct_declarations = 1, source_context_supplied = 2, source_retry
 typedef struct {
     int64_t first, skipped;
     int32_t segments;
-    bool header_only;
+    bool stop_after_rows;
 } source_history_window;
 
 typedef struct {
@@ -409,6 +409,7 @@ static int32_t read_seekable_media_events(live_state *state, const mpd_hls_seeka
         return header;
     if (delta && state->skip_event < 0)
         return MPD_HLS_MEDIA_UNSUPPORTED;
+    int32_t history_end = 0;
     if (visit && visit->window) {
         const source_history_window *window = visit->window;
         if (window->first < state->output.media_sequence)
@@ -416,8 +417,11 @@ static int32_t read_seekable_media_events(live_state *state, const mpd_hls_seeka
         const int64_t first = window->first - state->output.media_sequence;
         if (window->skipped > 0 && (first >= window->segments || window->skipped > window->segments - first))
             return MPD_HLS_LIVE_MISSING_HISTORY;
-        if (window->header_only)
-            return 0;
+        if (window->stop_after_rows) {
+            if (window->skipped == 0)
+                return 0;
+            history_end = (int32_t)(first + window->skipped);
+        }
     }
     status = hls_source_kernels.prepare_media(state, effective_url, url_length);
     if (status < 0)
@@ -451,6 +455,16 @@ static int32_t read_seekable_media_events(live_state *state, const mpd_hls_seeka
         while (cursor < end) {
             int32_t count = mpd_hls_read_media_event_batch(reader.block, end, &cursor,
                 &reader.pending_uri, events, media_event_batch_capacity);
+            int32_t remaining = history_end - state->output.segment_count;
+            // Event batches can extend past the last retained segment.
+            if (remaining > 0 && remaining <= count) {
+                for (int32_t i = 0; i < count; ++i) {
+                    if (events[i].kind == MPD_HLS_EVENT_MEDIA_URI && --remaining == 0) {
+                        count = i + 1;
+                        break;
+                    }
+                }
+            }
             const int32_t prepared = retain_source_events(&reader, events, &count, false, state->own_source_declarations);
             if (prepared < 0)
                 return prepared;
@@ -463,6 +477,8 @@ static int32_t read_seekable_media_events(live_state *state, const mpd_hls_seeka
                 i += group;
                 index += group;
             }
+            if (history_end > 0 && state->output.segment_count == history_end)
+                return 0;
         }
         if (reader.fetched < source->length) {
             status = preserve_source_playback(&reader, state);
@@ -818,8 +834,7 @@ static int32_t retain_source_prefix(live_state *state, source_media_visit *visit
         .resume_part = -1,
         .segments = true, .parts = true, .defer_parts = defer_parts};
     const source_history_window window = {.first = state->output.media_sequence, .skipped = state->output.skipped_segments,
-        .segments = counts.segments, .header_only = !state->output.skipped_segments &&
-            !(state->output.flags & MPD_HLS_LIVE_REMOVED_DATE_RANGES)};
+        .segments = counts.segments, .stop_after_rows = !(state->output.flags & MPD_HLS_LIVE_REMOVED_DATE_RANGES)};
     mpd_hls_live_snapshot previous;
     int32_t status = visit_prepared_media_source(history->prepared, input->expansion, history->workspace,
         history->rows, NULL, NULL, &window, defer_parts, visit_history_row, &replay, &previous);

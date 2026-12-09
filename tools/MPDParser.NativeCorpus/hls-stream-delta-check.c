@@ -124,7 +124,11 @@ static void check_variable_replay(void)
         "#EXT-X-DEFINE:IMPORT=\"origin\"\n"
         "#EXTINF:4,\n{$origin}a.mp4\n"
         "#EXT-X-PART:DURATION=1,URI=\"{$origin}b0.mp4\"\n"
-        "#EXTINF:4,\n{$origin}b.mp4\n";
+        "#EXTINF:4,\n{$origin}b.mp4\n"
+        "# Extra history after the last requested segment can be skipped.\n"
+        "# It lives beyond the blocks fetched for replay of the retained interval.\n"
+        "# An unchanged prepared source can be read again for later updates.\n"
+        "# This final comment also crosses a block boundary when using short reads.\n";
     static const uint8_t update_template[] =
         "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:20\n#EXT-X-SKIP:SKIPPED-SEGMENTS=1\n"
         "#EXT-X-DEFINE:NAME=\"origin\",VALUE=\"https://fresh.test/\"\n"
@@ -168,9 +172,11 @@ static void check_variable_replay(void)
     assert(mpd_hls_visit_delta_source_with_context_utf8(&update, base, sizeof base - 1, &history,
         NULL, &fresh_variables, &update_media, &update_rows, check_row, &check, &result) == MPD_HLS_INVALID);
     assert(check.count[0] == 0 && check.count[1] == 0);
+    past.read_bytes = 0;
     assert(mpd_hls_visit_delta_source_with_context_utf8(&update, base, sizeof base - 1, &history,
         &past_variables, &fresh_variables, &update_media, &update_rows, check_row, &check, &result) == 0);
-    assert(check.count[0] == 2 && check.count[1] == 2 && result.segment_count == 2 && result.part_count == 2);
+    assert(check.count[0] == 2 && check.count[1] == 2 && result.segment_count == 2 && result.part_count == 2 &&
+        past.read_bytes < past.length);
 }
 
 int main(void)
@@ -185,7 +191,8 @@ int main(void)
         "#EXT-X-KEY:METHOD=AES-128,URI=\"beta.key\"\n#EXT-X-MAP:URI=\"b.mp4\"\n"
         "#EXT-X-PART:DURATION=1,URI=\"current-part.mp4\"\n"
         "#EXTINF:4,\n#EXT-X-BYTERANGE:32\nclip.mp4\n"
-        "#EXTINF:4,\n#EXT-X-BYTERANGE:32\nclip.mp4\n";
+        "#EXTINF:4,\n#EXT-X-BYTERANGE:32\nclip.mp4\n"
+        "#EXT-X-DATERANGE:ID=\"tail\",START-DATE=\"2026-01-02T00:00:00Z\"\n";
     static const uint8_t delta[] =
         "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:20\n"
         "#EXT-X-SKIP:SKIPPED-SEGMENTS=2,RECENTLY-REMOVED-DATERANGES=\"drop\"\n"
