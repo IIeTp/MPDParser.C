@@ -223,6 +223,25 @@ typedef struct {
     int32_t definition_capacity, block_capacity;
 } mpd_hls_source_variable_workspace;
 
+typedef struct {
+    const mpd_hls_variable_options *options;
+    const mpd_hls_source_variable_workspace *workspace;
+} mpd_hls_source_variables;
+
+// Prepare complete history for a delta that needs variable substitution.
+int32_t mpd_hls_prepare_media_source_with_context_utf8(const mpd_hls_seekable_source *source,
+    const uint8_t *effective_url, int32_t url_length, const mpd_hls_source_variables *variables,
+    mpd_hls_prepared_media_source *prepared);
+
+// Each playlist has its own definitions. Pass NULL for a playlist prepared
+// without substitution or an update that uses no variables. History options
+// must match preparation. The two sources may share expansion buffers.
+int32_t mpd_hls_visit_delta_source_with_context_utf8(const mpd_hls_seekable_source *source,
+    const uint8_t *effective_url, int32_t url_length, const mpd_hls_stream_history *history,
+    const mpd_hls_source_variables *history_variables, const mpd_hls_source_variables *update_variables,
+    const mpd_hls_live_workspace *workspace, const mpd_hls_stream_row_workspace *rows,
+    mpd_hls_stream_row_fn callback, void *context, mpd_hls_live_snapshot *result);
+
 // Expand variables while visiting a complete seekable media playlist. The
 // expansion buffers follow the same contract as the context-aware source
 // reader. The callback and output lifetimes match the prepared source visitor.
