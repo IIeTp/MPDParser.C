@@ -452,7 +452,9 @@ static int32_t read_projected_snapshot(const mpd_dash_source *source, int32_t ma
             --repeats;
             __builtin_memcpy(&run, begin + (size_t)repeats * sizeof run, sizeof run);
             token = seek_projected_marker(tokens, token, end, run.xml_offset, sparse_repeats);
-            const uint32_t rows = run.rows < 0 ? 0u - (uint32_t)run.rows : (uint32_t)run.rows;
+            const bool cycle = run.rows < -(INT32_MAX >> MPD_XML_DASH_TIMELINE_REPEAT_SHIFT);
+            const uint32_t rows = cycle ? (uint32_t)(run.rows - dash_cycle_record_base) :
+                run.rows < 0 ? 0u - (uint32_t)run.rows : (uint32_t)run.rows;
             if (token == end || tokens[token].offset != run.xml_offset ||
                 tokens[token].kind != MPD_XML_OPEN || tokens[token].flags != MPD_XML_EMPTY ||
                 workspace->names[token].local_length != 1 || stream->xml[workspace->names[token].local_offset] != 'S' ||
@@ -461,7 +463,7 @@ static int32_t read_projected_snapshot(const mpd_dash_source *source, int32_t ma
             if (run.rows < 0 && (workspace->names[token].namespace_id != 1 ||
                 workspace->names[token].kind != MPD_DASH_TIMELINEENTRY))
                 return MPD_DASH_COMPACT_UNSUPPORTED;
-            tokens[token++].flags |= MPD_XML_DASH_TIMELINE_REPEAT |
+            tokens[token++].flags |= MPD_XML_DASH_TIMELINE_REPEAT | (cycle ? MPD_XML_DASH_TIMELINE_CYCLE : 0) |
                 ((int32_t)rows << MPD_XML_DASH_TIMELINE_REPEAT_SHIFT);
         }
     }

@@ -1,5 +1,6 @@
 #include "dash-timeline.h"
 #include "dash-live-internal.h"
+#include "dash-file.h"
 #include "dash-timeline-row.h"
 #include "../mpd-decimal-integer.h"
 
@@ -26,6 +27,32 @@ static inline int32_t timeline_end(dash_xml_view xml, int32_t timeline)
     return dash_read_prefixed_timeline_row(row, cursor->end, cursor->prefix, cursor->prefix_bytes, output);
 }
 
+[[gnu::noinline]] static bool read_duration_cycle(dash_xml_view xml, int32_t first, int32_t next,
+    int32_t count, dash_timeline_cursor *cursor)
+{
+    if (next - first != 1 || xml.tokens[first].kind != MPD_XML_ATTRIBUTE ||
+        xml.names[first].namespace_id != 0 || !dash_xml_name_is(xml, first, "q", 1))
+        return false;
+    const mpd_xml_token *attribute = xml.tokens + first;
+    const unsigned size = (unsigned)attribute->length;
+    if (size < 8 || size > 4 * dash_cycle_max_period || size % 4 != 0 ||
+        attribute->offset < 0 || attribute->offset > xml.text_length - attribute->length ||
+        count <= 0 || count % (int32_t)(size / 4) != 0)
+        return false;
+    uint64_t packed = 0;
+    const uint8_t *digits = xml.text + attribute->offset;
+    for (unsigned i = 0; i < size; i += 4) {
+        int64_t duration;
+        if (!mpd_read_short_decimal(digits + i, digits + i + 4, &duration) || duration <= 0)
+            return false;
+        packed |= (uint64_t)duration << (i / 4 * dash_cycle_digit_bits);
+    }
+    cursor->copies = count;
+    cursor->repeated_duration = (int64_t)packed;
+    cursor->repeated_time = -(int64_t)(size / 4 - 1) * dash_cycle_digit_bits;
+    return true;
+}
+
 static inline int32_t read_next_row(dash_xml_view xml, dash_timeline_cursor *cursor, int32_t end,
     mpd_dash_timeline_run *output, bool certified_sparse, int32_t *skipped, bool extended)
 {
@@ -42,6 +69,13 @@ static inline int32_t read_next_row(dash_xml_view xml, dash_timeline_cursor *cur
             }
             --cursor->copies;
             const int64_t time = cursor->repeated_time;
+            if (extended && time < 0) {
+                const uint64_t packed = (uint64_t)cursor->repeated_duration;
+                const uint64_t duration = packed & ((UINT64_C(1) << dash_cycle_digit_bits) - 1);
+                cursor->repeated_duration = (int64_t)((packed >> dash_cycle_digit_bits) | (duration << -time));
+                *output = (mpd_dash_timeline_run){.duration = (int64_t)duration};
+                return 1;
+            }
             if (time > 0)
                 cursor->repeated_time += cursor->repeated_duration;
             *output = (mpd_dash_timeline_run){.time = time, .duration = cursor->repeated_duration};
@@ -100,6 +134,12 @@ static inline int32_t read_next_row(dash_xml_view xml, dash_timeline_cursor *cur
                 continue;
             }
             const int32_t first = child + 1;
+            if (extended && (tokens[child].flags & MPD_XML_DASH_TIMELINE_CYCLE)) {
+                const int32_t count = tokens[child].flags >> MPD_XML_DASH_TIMELINE_REPEAT_SHIFT;
+                if (!read_duration_cycle(xml, first, next, count, cursor))
+                    return TIMELINE_INVALID;
+                continue;
+            }
             if (next - first == 1 && tokens[first].kind == MPD_XML_ATTRIBUTE) {
                 const mpd_xml_resolved *name = names + first;
                 if (name->namespace_id == 0 && name->local_length == 1 &&
@@ -924,7 +964,7 @@ static const dash_timeline_checkpoint *starting_checkpoint(const dash_timeline_i
             };
             save_timeline_checkpoint(index, &point);
         }
-        if (extended && cursor.copies > 0 && remaining > 1) {
+        if (extended && cursor.copies > 0 && remaining > 1 && cursor.repeated_time >= 0) {
             const bool explicit_time = cursor.repeated_time > 0;
             const timeline_time start = explicit_time ? (timeline_time){row->time, true} : next_time;
             const int32_t extra = coalesce_repetitions(cursor.copies, row->duration, remaining,

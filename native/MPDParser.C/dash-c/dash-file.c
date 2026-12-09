@@ -958,6 +958,46 @@ static int32_t project_timeline_run(projection *p, const uint8_t *text, int32_t 
     return emit_timeline_run(p, row, bytes, count);
 }
 
+enum { minimum_cycle_bytes = 8192 };
+
+[[gnu::noinline]] static int32_t project_duration_cycle(projection *p, const uint8_t *text, int32_t available)
+{
+    const uint8_t *end = text + available;
+    for (int32_t period = 2; period <= dash_cycle_max_period; ++period) {
+        const int32_t bytes = period * dash_cycle_row_bytes;
+        if (!mpd_bytes_equal(text, text + bytes, (size_t)bytes))
+            continue;
+        for (int32_t i = 0; i < period; ++i) {
+            const uint8_t *start = text + i * dash_cycle_row_bytes;
+            const uint8_t *next = i + 1 == period ? text : start + dash_cycle_row_bytes;
+            int64_t duration;
+            if (mpd_bytes_equal(start, next, dash_cycle_row_bytes) ||
+                !matching_at(start, dash_cycle_row_bytes, "<S d=", 5) ||
+                (start[5] != '\'' && start[5] != '"') || start[10] != start[5] || start[11] != '/' || start[12] != '>' ||
+                !mpd_read_short_decimal(start + 6, start + 10, &duration) || duration <= 0)
+                return 0;
+        }
+        int32_t cycles = 2;
+        const uint8_t *next = text + bytes * cycles;
+        while (end - next >= bytes && mpd_bytes_equal(next, text, (size_t)bytes)) {
+            next += bytes;
+            ++cycles;
+        }
+        // This span would already be a sparse token, so sequence visitors
+        // which need individual attributes keep the same eligibility.
+        if (next - text < minimum_cycle_bytes)
+            return 0;
+        uint8_t marker[sizeof "<S q=\"0000000000000000\"/>" - 1];
+        __builtin_memcpy_inline(marker, "<S q=\"", 6);
+        for (int32_t i = 0; i < period; ++i)
+            __builtin_memcpy_inline(marker + 6 + i * 4, text + i * dash_cycle_row_bytes + 6, 4);
+        __builtin_memcpy_inline(marker + 6 + period * 4, "\"/>", 3);
+        p->cursor.position += (int32_t)(next - text);
+        return emit_timeline_run(p, marker, 9 + period * 4, dash_cycle_record_base + period * cycles);
+    }
+    return 0;
+}
+
 static int32_t projected_result(const projection *p, dash_stream_cursor *retained, int32_t status)
 {
     if (retained)
@@ -983,6 +1023,7 @@ int32_t dash_project_stream(const mpd_dash_source *source, mpd_dash_stream_works
     markup_span ancestors[timeline_namespace_depth];
     bool explicit_namespace_checked = false, explicit_namespace = false;
     explicit_timeline_probe explicit_probe = {.blocked_at = -1};
+    int32_t cycle_blocked_at = -1;
     bool timeline = false;
     while (p.cursor.position < source->length) {
         int32_t available = available_input(&p.cursor, source, workspace->input, workspace->input_capacity, 13);
@@ -1004,9 +1045,21 @@ int32_t dash_project_stream(const mpd_dash_source *source, mpd_dash_stream_works
             text[1] == (timeline_prefix_bytes ? timeline_prefix[0] : 'S')) {
             int32_t projected = 0;
             if (available - timeline_prefix_bytes < timeline_repeat_max_row_bytes ||
-                text[timeline_prefix_bytes + 3] == 'd')
-                projected = project_timeline_run(&p, text, available, timeline_prefix, timeline_prefix_bytes);
-            else if (!timeline_prefix_bytes && text[3] == 't' && explicit_probe.blocked_at != p.cursor.buffer_offset) {
+                text[timeline_prefix_bytes + 3] == 'd') {
+                if (!timeline_prefix_bytes && cycle_blocked_at != p.cursor.buffer_offset &&
+                    available >= minimum_cycle_bytes &&
+                    !mpd_bytes_equal(text, text + dash_cycle_row_bytes, dash_cycle_row_bytes)) {
+                    if (!explicit_namespace_checked) {
+                        explicit_namespace_checked = true;
+                        explicit_namespace = explicit_timeline_namespace(workspace->xml, ancestors, depth);
+                    }
+                    if (explicit_namespace)
+                        projected = project_duration_cycle(&p, text, available);
+                    cycle_blocked_at = p.cursor.buffer_offset;
+                }
+                if (projected == 0)
+                    projected = project_timeline_run(&p, text, available, timeline_prefix, timeline_prefix_bytes);
+            } else if (!timeline_prefix_bytes && text[3] == 't' && explicit_probe.blocked_at != p.cursor.buffer_offset) {
                 if (!explicit_namespace_checked) {
                     explicit_namespace_checked = true;
                     explicit_namespace = explicit_timeline_namespace(workspace->xml, ancestors, depth);
@@ -1089,6 +1142,7 @@ int32_t dash_project_stream(const mpd_dash_source *source, mpd_dash_stream_works
                     timeline_prefix_bytes = (int32_t)(local - name);
                     explicit_namespace_checked = false;
                     explicit_probe = (explicit_timeline_probe){.blocked_at = -1};
+                    cycle_blocked_at = -1;
                 }
             }
         }

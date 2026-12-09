@@ -62,8 +62,11 @@ int32_t dash_project_stream(const mpd_dash_source *source, mpd_dash_stream_works
     bool *has_repeated_timeline, dash_stream_cursor *retained);
 
 typedef struct {
-    int32_t xml_offset, rows; // Negative rows preserve consecutive explicit starts.
+    int32_t xml_offset, rows; // Negative rows preserve explicit starts or a duration cycle.
 } dash_projected_timeline_run;
+
+enum { dash_cycle_row_bytes = 13, dash_cycle_max_period = 4,
+       dash_cycle_record_base = INT32_MIN, dash_cycle_digit_bits = 14 };
 
 // Attribute offsets are relative to the input buffer and valid until the
 // cursor refills it. Position and run_end are absolute source offsets.
