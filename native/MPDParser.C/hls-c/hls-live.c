@@ -1076,6 +1076,8 @@ static int32_t resolve_row_full(const mpd_url_base *base, mpd_url_span shared, m
     return mpd_url_resolve_from_base(base, uri.bytes, uri.length, MPD_URL_HLS, bytes, capacity);
 }
 
+enum { row_url_certified = 1 };
+
 __attribute__((noinline))
 static int32_t resolve_packed_row(live_state *state, bool part, int32_t mode, bool comparison,
     mpd_hls_live_text reference, mpd_hls_live_text *url)
@@ -1100,7 +1102,8 @@ static int32_t resolve_packed_row(live_state *state, bool part, int32_t mode, bo
         const mpd_hls_live_text literal = writer->relative_literal;
         if (reference.length == ~literal.length && hls_equal_bytes(reference.bytes, literal.bytes, reference.length)) {
             *url = literal;
-            return 0;
+            // The complete URL was already certified in the owning lane.
+            return row_url_certified;
         }
         const mpd_url_span text = row_reference_text(reference, !part);
         const int32_t shared_head = writer->shared_head;
@@ -1138,15 +1141,22 @@ static inline int32_t resolve_row(live_state *state, bool part, bool comparison,
     return mode ? resolve_packed_row(state, part, mode, comparison, reference, url) : resolve(state, reference, url);
 }
 
-static int32_t append_compact_row(const live_state *state, bool part, mpd_hls_live_segment *row, const hls_decimal *decimal)
+static int32_t append_compact_row(const live_state *state, bool part, mpd_hls_live_segment *row,
+    const hls_decimal *decimal, bool literal)
 {
     mpd_hls_compact_rows *rows = part ? &state->compact->parts : &state->compact->segments;
     const mpd_hls_compact_rows_buffer *buffer = part ? &state->compact_work->parts : &state->compact_work->segments;
     const int32_t mode = part ? state->part_url_mode : state->segment_url_mode;
     if (mode != 0 && mode != hls_packed_numeric) {
-        const int32_t status = hls_packed_store(state->row_writers + part, rows->count, row->url.bytes, row->url.length);
-        if (status < 0)
-            return status;
+        hls_packed_view *writer = state->row_writers + part;
+        if (literal) {
+            if ((uint32_t)rows->count >= (uint32_t)writer->header.count)
+                return MPD_HLS_INVALID;
+        } else {
+            const int32_t status = hls_packed_store(writer, rows->count, row->url.bytes, row->url.length);
+            if (status < 0)
+                return status;
+        }
     }
     if (rows->duration_offset_plus_one > 0) {
         const int32_t status = hls_duration_append(&state->row_storage[part].duration, row->duration, rows->count, decimal);
@@ -1345,7 +1355,7 @@ static int32_t append_part(live_state *state, const uint8_t *attrs, const hls_sn
         return status;
     if (implicit_size)
         finish_implicit_range(state, &part, implicit_size, true, count - 1);
-    status = append_compact_row(state, true, &part, decimal);
+    status = append_compact_row(state, true, &part, decimal, status > 0);
     if (status < 0)
         return status;
     state->output.part_count = count + 1;
@@ -1392,6 +1402,7 @@ static int32_t append_segment(live_state *state, mpd_hls_live_text uri)
     if (status < 0)
         return status;
 
+    const bool literal = status > 0;
     if (implicit_size)
         finish_implicit_range(state, &segment, implicit_size, false, count - 1);
     if (state->gap)
@@ -1402,7 +1413,7 @@ static int32_t append_segment(live_state *state, mpd_hls_live_text uri)
             return status;
     }
 
-    status = append_compact_row(state, false, &segment, &state->duration_decimal);
+    status = append_compact_row(state, false, &segment, &state->duration_decimal, literal);
     if (status < 0)
         return status;
     state->output.segment_count = count + 1;

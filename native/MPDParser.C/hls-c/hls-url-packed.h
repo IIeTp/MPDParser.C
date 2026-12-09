@@ -585,9 +585,6 @@ static inline int32_t hls_packed_store(hls_packed_view *view, int32_t index, con
         return MPD_HLS_INVALID;
     if (header.mode == hls_packed_affixes) {
         const uint8_t *layout = view->layout;
-        // A certified relative literal already lives in this lane's header.
-        if (size < 0 && url == view->relative_literal.bytes && size == view->relative_literal.length)
-            return 0;
         const int32_t omitted_head = size < 0 ? view->shared_head : 0;
         const int32_t head = header.head - omitted_head;
         if (size < 0)

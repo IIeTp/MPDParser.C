@@ -267,28 +267,26 @@ static int32_t scan_text(const uint8_t *source, int32_t length, int32_t cursor)
 #endif
 static int32_t find_pair(const uint8_t *source, int32_t length, int32_t cursor, uint8_t first, uint8_t second)
 {
-    const uint8_t *read = source + cursor;
-    const uint8_t *end = source + length;
+    ptrdiff_t position = cursor;
+    const ptrdiff_t end = length;
 #if defined(__SSE2__)
     const __m128i first_marker = _mm_set1_epi8((char)first);
     const __m128i second_marker = _mm_set1_epi8((char)second);
-    while (end - read >= 17) {
+    for (; position < end - 16; position += 16) {
+        const uint8_t *read = source + position;
         const __m128i starts = _mm_cmpeq_epi8(_mm_loadu_si128((const __m128i_u *)read), first_marker);
         if (_mm_movemask_epi8(starts)) {
             const __m128i followers = _mm_cmpeq_epi8(_mm_loadu_si128((const __m128i_u *)(read + 1)), second_marker);
             const unsigned pairs = (unsigned)_mm_movemask_epi8(_mm_and_si128(starts, followers));
             if (pairs)
-                return (int32_t)(read - source) + __builtin_ctz(pairs);
+                return (int32_t)position + __builtin_ctz(pairs);
         }
-
-        read += 16;
     }
 #endif
 
-    for (; end - read >= 2; ++read) {
-        if (read[0] == first && read[1] == second) {
-            return (int32_t)(read - source);
-        }
+    for (; position < end - 1; ++position) {
+        if (source[position] == first && source[position + 1] == second)
+            return (int32_t)position;
     }
 
     return XML_INVALID;
