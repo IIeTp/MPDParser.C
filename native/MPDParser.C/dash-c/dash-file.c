@@ -2,6 +2,7 @@
 #include "dash-list-anchors.h"
 #include "dash-x86-vector.h"
 #include "../mpd-bytes.h"
+#include "../mpd-decimal-integer.h"
 #include "../mpd-dash-compact.h"
 #include "../mpd-utf8.h"
 
@@ -693,7 +694,7 @@ static int32_t project_run(projection *p, const uint8_t *name_prefix, int32_t pr
 static int32_t emit_timeline_run(projection *p, const uint8_t *row, int32_t bytes, int32_t count)
 {
     const int32_t offset = p->written;
-    if (count > 1) {
+    if (count > 1 || count < -1) {
         if (p->work->xml_capacity - p->written - bytes < (int32_t)sizeof(int32_t) ||
             p->timeline_runs >= (p->work->xml_capacity - p->written - bytes - (int32_t)sizeof(int32_t)) /
                 (int32_t)sizeof(dash_projected_timeline_run))
@@ -706,6 +707,110 @@ static int32_t emit_timeline_run(projection *p, const uint8_t *row, int32_t byte
     return status < 0 ? status : 1;
 }
 
+static inline const uint8_t *explicit_timeline_time(const uint8_t *text, const uint8_t *end, int64_t *time)
+{
+    const ptrdiff_t available = end - text;
+    if (available < 7 || !matching_at(text, (int32_t)available, "<S t=", 5) ||
+        (text[5] != '"' && text[5] != '\'') || text[6] == '0')
+        return NULL;
+    const uint8_t *digits = text + 6;
+    const uint8_t *tail = mpd_read_short_decimal_prefix(digits, end - digits > 18 ? digits + 18 : end, time);
+    return tail != digits && tail != end && *tail == text[5] ? tail : NULL;
+}
+
+enum { timeline_namespace_depth = 8 };
+
+typedef struct {
+    int32_t begin, end;
+} markup_span;
+
+typedef struct {
+    int32_t blocked_at;
+    bool singleton;
+} explicit_timeline_probe;
+
+[[gnu::noinline]] static bool explicit_timeline_namespace(const uint8_t *xml, const markup_span *ancestors,
+    int32_t depth)
+{
+    static const uint8_t dash_namespace[] = "urn:mpeg:dash:schema:mpd:2011";
+    if (depth > timeline_namespace_depth)
+        return false;
+    const markup_span root = ancestors[0];
+    const uint8_t *open = xml + root.begin;
+    const uint8_t *end = xml + root.end;
+    if (!matching_at(open, (int32_t)(end - open), "<MPD", 4) || end - open <= 4 || !mpd_xml_space(open[4]))
+        return false;
+    open += 5;
+    while (open != end && mpd_xml_space(*open))
+        ++open;
+    if (end - open < 7 + (int32_t)sizeof dash_namespace ||
+        !matching_at(open, (int32_t)(end - open), "xmlns=", 6) ||
+        (open[6] != '\'' && open[6] != '"') ||
+        !mpd_bytes_equal(open + 7, dash_namespace, sizeof dash_namespace - 1) ||
+        open[6 + sizeof dash_namespace] != open[6])
+        return false;
+
+    // A possible default-namespace override uses ordinary projection.
+    for (int32_t i = 0; i < depth; ++i) {
+        const uint8_t *position = i == 0 ? open + 7 + sizeof dash_namespace : xml + ancestors[i].begin;
+        end = xml + ancestors[i].end;
+        while (position != end) {
+            position = mpd_find_either_byte(position, end, 'x', 'x');
+            if (position == end)
+                break;
+            if (end - position > 5 && matching_at(position, (int32_t)(end - position), "xmlns", 5) &&
+                (position[5] == '=' || mpd_xml_space(position[5])))
+                return false;
+            ++position;
+        }
+    }
+    return true;
+}
+
+[[gnu::noinline]] static int32_t project_explicit_timeline_run(projection *p, const uint8_t *text, int32_t available,
+    explicit_timeline_probe *probe)
+{
+    const uint8_t *end = text + available;
+    int64_t time;
+    const uint8_t *suffix = explicit_timeline_time(text, end, &time);
+    if (!suffix || end - suffix < 9 || !matching_at(suffix + 1, (int32_t)(end - suffix - 1), " d=", 3) ||
+        (suffix[4] != '"' && suffix[4] != '\''))
+        return 0;
+    const uint8_t *digits = suffix + 5;
+    int64_t duration;
+    const uint8_t *tail = mpd_read_short_decimal_prefix(digits, end - digits > 18 ? digits + 18 : end, &duration);
+    if (duration <= 0 || end - tail < 3 || *tail != suffix[4] || tail[1] != '/' || tail[2] != '>')
+        return 0;
+
+    const uint8_t *first_end = tail + 3;
+    const size_t suffix_bytes = (size_t)(first_end - suffix);
+    const uint8_t *next = first_end;
+    int32_t count = 1;
+    // Both numeric fields have at most 18 digits. Their sum fits in int64_t.
+    while (count < (INT32_MAX >> MPD_XML_DASH_TIMELINE_REPEAT_SHIFT)) {
+        const uint8_t *row = next;
+        while (row != end && mpd_xml_space(*row))
+            ++row;
+        int64_t following;
+        const uint8_t *row_suffix = explicit_timeline_time(row, end, &following);
+        if (!row_suffix || following != time + duration || (size_t)(end - row_suffix) < suffix_bytes ||
+            !mpd_bytes_equal(row_suffix, suffix, suffix_bytes))
+            break;
+        next = row_suffix + suffix_bytes;
+        time = following;
+        ++count;
+    }
+    // Two singletons defer the next probe to the next input block.
+    if (count == 1 && probe->singleton) {
+        probe->blocked_at = p->cursor.buffer_offset;
+        probe->singleton = false;
+    } else {
+        probe->singleton = count == 1;
+    }
+    p->cursor.position += (int32_t)(next - text);
+    return emit_timeline_run(p, text, (int32_t)(first_end - text), -count);
+}
+
 #if defined(__SSE2__)
 enum { timeline_repeat_row_bytes = 13, timeline_repeat_rows = 4,
        timeline_repeat_group_bytes = timeline_repeat_rows * timeline_repeat_row_bytes };
@@ -714,8 +819,11 @@ enum { timeline_repeat_row_bytes = 13, timeline_repeat_rows = 4,
     const uint8_t **position, int32_t *count, int32_t max_count)
 {
     const uint8_t *next = *position;
-    int32_t rows = *count;
-    while (max_count - rows >= timeline_repeat_rows && end - next >= timeline_repeat_group_bytes) {
+    const int32_t size_limit = (int32_t)(end - next) / timeline_repeat_group_bytes;
+    const int32_t rows_limit = (max_count - *count) / timeline_repeat_rows;
+    const int32_t limit = size_limit < rows_limit ? size_limit : rows_limit;
+    int32_t groups = 0;
+    for (; groups < limit; ++groups) {
         const __m128i a = _mm_cmpeq_epi8(pattern[0], _mm_loadu_si128((const __m128i_u *)next));
         const __m128i b = _mm_cmpeq_epi8(pattern[1], _mm_loadu_si128((const __m128i_u *)(next + 16)));
         const __m128i c = _mm_cmpeq_epi8(pattern[2], _mm_loadu_si128((const __m128i_u *)(next + 32)));
@@ -724,10 +832,9 @@ enum { timeline_repeat_row_bytes = 13, timeline_repeat_rows = 4,
         if (_mm_movemask_epi8(_mm_and_si128(_mm_and_si128(a, b), _mm_and_si128(c, d))) != 0xffff)
             break;
         next += timeline_repeat_group_bytes;
-        rows += timeline_repeat_rows;
     }
     *position = next;
-    *count = rows;
+    *count += groups * timeline_repeat_rows;
 }
 #endif
 
@@ -871,6 +978,9 @@ int32_t dash_project_stream(const mpd_dash_source *source, mpd_dash_stream_works
     int32_t depth = 0, list_depth = 0, timeline_depth = 0;
     const uint8_t *list_prefix = NULL, *timeline_prefix = NULL;
     int32_t list_prefix_bytes = 0, timeline_prefix_bytes = 0;
+    markup_span ancestors[timeline_namespace_depth];
+    bool explicit_namespace_checked = false, explicit_namespace = false;
+    explicit_timeline_probe explicit_probe = {.blocked_at = -1};
     bool timeline = false;
     while (p.cursor.position < source->length) {
         int32_t available = available_input(&p.cursor, source, workspace->input, workspace->input_capacity, 13);
@@ -888,13 +998,20 @@ int32_t dash_project_stream(const mpd_dash_source *source, mpd_dash_stream_works
         }
         if (available < 2)
             return MPD_DASH_INVALID;
-        // The repeat probe only accepts S d= rows. At a block boundary it
-        // still needs its usual refill before inspecting the row.
         if (timeline_depth != 0 && depth == timeline_depth &&
-            text[1] == (timeline_prefix_bytes ? timeline_prefix[0] : 'S') &&
-            (available - timeline_prefix_bytes < timeline_repeat_max_row_bytes ||
-                text[timeline_prefix_bytes + 3] == 'd')) {
-            const int32_t projected = project_timeline_run(&p, text, available, timeline_prefix, timeline_prefix_bytes);
+            text[1] == (timeline_prefix_bytes ? timeline_prefix[0] : 'S')) {
+            int32_t projected = 0;
+            if (available - timeline_prefix_bytes < timeline_repeat_max_row_bytes ||
+                text[timeline_prefix_bytes + 3] == 'd')
+                projected = project_timeline_run(&p, text, available, timeline_prefix, timeline_prefix_bytes);
+            else if (!timeline_prefix_bytes && text[3] == 't' && explicit_probe.blocked_at != p.cursor.buffer_offset) {
+                if (!explicit_namespace_checked) {
+                    explicit_namespace_checked = true;
+                    explicit_namespace = explicit_timeline_namespace(workspace->xml, ancestors, depth);
+                }
+                if (explicit_namespace)
+                    projected = project_explicit_timeline_run(&p, text, available, &explicit_probe);
+            }
             if (projected < 0)
                 return projected_result(&p, retained, projected);
             if (projected > 0)
@@ -946,6 +1063,8 @@ int32_t dash_project_stream(const mpd_dash_source *source, mpd_dash_stream_works
                 --depth;
         } else if (mode == element && !empty) {
             ++depth;
+            if (depth <= timeline_namespace_depth)
+                ancestors[depth - 1] = (markup_span){before, p.written};
             if (list_depth == 0 || timeline_depth == 0) {
                 const uint8_t *name = workspace->xml + before + 1;
                 const uint8_t *end = workspace->xml + p.written;
@@ -966,6 +1085,8 @@ int32_t dash_project_stream(const mpd_dash_source *source, mpd_dash_stream_works
                     timeline_depth = depth;
                     timeline_prefix = name;
                     timeline_prefix_bytes = (int32_t)(local - name);
+                    explicit_namespace_checked = false;
+                    explicit_probe = (explicit_timeline_probe){.blocked_at = -1};
                 }
             }
         }

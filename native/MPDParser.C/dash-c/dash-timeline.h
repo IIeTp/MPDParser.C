@@ -14,7 +14,7 @@ typedef struct {
 
 typedef struct {
     int32_t token, sparse_remaining, copies, prefix_bytes;
-    int64_t repeated_duration;
+    int64_t repeated_duration, repeated_time;
     const uint8_t *row, *end, *prefix;
 } dash_timeline_cursor;
 

@@ -41,7 +41,10 @@ static inline int32_t read_next_row(dash_xml_view xml, dash_timeline_cursor *cur
                 continue;
             }
             --cursor->copies;
-            *output = (mpd_dash_timeline_run){.duration = cursor->repeated_duration};
+            const int64_t time = cursor->repeated_time;
+            if (time > 0)
+                cursor->repeated_time += cursor->repeated_duration;
+            *output = (mpd_dash_timeline_run){.time = time, .duration = cursor->repeated_duration};
             return 1;
         }
         if (cursor->row != cursor->end) {
@@ -114,6 +117,7 @@ static inline int32_t read_next_row(dash_xml_view xml, dash_timeline_cursor *cur
                                 return TIMELINE_INVALID;
                             cursor->copies = count - 1;
                             cursor->repeated_duration = duration;
+                            cursor->repeated_time = 0;
                         }
                         *output = (mpd_dash_timeline_run){.duration = duration};
                         return 1;
@@ -160,6 +164,15 @@ static inline int32_t read_next_row(dash_xml_view xml, dash_timeline_cursor *cur
                 }
             }
 
+            if (extended && (tokens[child].flags & MPD_XML_DASH_TIMELINE_REPEAT)) {
+                const int32_t count = tokens[child].flags >> MPD_XML_DASH_TIMELINE_REPEAT_SHIFT;
+                if (count < 2 || row.time <= 0 || row.duration <= 0 || row.count != 0 ||
+                    row.time + (_BitInt(128))count * row.duration > INT64_MAX)
+                    return TIMELINE_INVALID;
+                cursor->copies = count - 1;
+                cursor->repeated_duration = row.duration;
+                cursor->repeated_time = row.time + row.duration;
+            }
             *output = row;
             return 1;
         }
@@ -912,11 +925,15 @@ static const dash_timeline_checkpoint *starting_checkpoint(const dash_timeline_i
             save_timeline_checkpoint(index, &point);
         }
         if (extended && cursor.copies > 0 && remaining > 1) {
+            const bool explicit_time = cursor.repeated_time > 0;
+            const timeline_time start = explicit_time ? (timeline_time){row->time, true} : next_time;
             const int32_t extra = coalesce_repetitions(cursor.copies, row->duration, remaining,
-                result.declarations, max_declarations, next_time, index);
+                result.declarations, max_declarations, start, index);
             if (extra > 0) {
                 row->count = extra;
                 cursor.copies -= extra;
+                if (explicit_time)
+                    cursor.repeated_time += (int64_t)extra * row->duration;
                 result.declarations += extra;
             }
         }

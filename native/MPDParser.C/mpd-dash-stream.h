@@ -65,6 +65,8 @@ typedef struct {
 
 // Reads XML through the caller's bounded input buffer. Eligible SegmentURL
 // runs reference source offsets. Comment bodies are validated and discarded.
+// Eligible consecutive timeline starts share projected markup. The timeline
+// row reader reproduces their declared times and durations in source order.
 // Other markup occupies the XML buffer. Snapshot offsets describe that buffer.
 // Supply at least 2048 input bytes and disjoint workspace arrays. Longer rows
 // can be projected if the whole element fits in the input block. Keep the

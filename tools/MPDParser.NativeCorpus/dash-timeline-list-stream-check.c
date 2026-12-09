@@ -23,11 +23,12 @@ int main(void)
 {
     uint8_t input[8192], projected[8192], chunk[2048], scratch[2560], urls[512];
     const int32_t input_length = snprintf((char *)input, sizeof input,
-        "<MPD mediaPresentationDuration='PT10S'><Period><AdaptationSet><SegmentList>"
+        "<MPD xmlns='urn:mpeg:dash:schema:mpd:2011' mediaPresentationDuration='PT10S'><Period><AdaptationSet><SegmentList>"
         "<SegmentURL media='projected.m4s'/><SegmentURL%2100smedia='ordinary-a.m4s'/>"
         "<SegmentURL%2100smedia='ordinary-b.m4s'/></SegmentList><Representation id='list'/>"
         "</AdaptationSet><AdaptationSet><SegmentTemplate media='timeline-$Time$.m4s' timescale='1000'><SegmentTimeline>"
-        "<S t='1' d='1000'/><S d='1001'/><S d='1001'/> <S d='1001'/><S d='1002'/></SegmentTimeline></SegmentTemplate>"
+        "<S t='1' d='1000'/><S t='1001' d='1000'/> <S t='2001' d='1000'/>"
+        "<S d='1001'/><S d='1001'/> <S d='1001'/></SegmentTimeline></SegmentTemplate>"
         "<Representation id='timeline'/></AdaptationSet></Period></MPD>", "", "");
     if (input_length <= 0 || (size_t)input_length >= sizeof input)
         return 1;
@@ -54,6 +55,33 @@ int main(void)
         fprintf(stderr, "Projected mixed snapshot failed (%d)\n", status);
         return 1;
     }
+    const mpd_dash_document document = snapshot.snapshot.document;
+    int32_t timeline = -1;
+    for (int32_t i = 0; i < document.token_count; ++i) {
+        if (tokens[i].kind == MPD_XML_OPEN && names[i].kind == MPD_DASH_SEGMENTTIMELINE)
+            timeline = i;
+    }
+    static const char second_start[] = "<S t='1001'";
+    for (int32_t i = 0; i <= document.source_length - ((int32_t)sizeof second_start - 1); ++i) {
+        if (memcmp(document.source + i, second_start, sizeof second_start - 1) == 0) {
+            fputs("Projected timeline retained an explicit start that can be reconstructed\n", stderr);
+            return 1;
+        }
+    }
+    mpd_dash_timeline_run runs[6];
+    int32_t required = 0;
+    status = mpd_dash_read_timeline_rows_utf8(document.source, document.source_length, tokens, names,
+        document.token_count, timeline, runs, 6, &required);
+    if (status != 6 || required != 6) {
+        fprintf(stderr, "Projected timeline returned %d rows (%d required)\n", status, required);
+        return 1;
+    }
+    for (int32_t i = 0; i < 6; ++i) {
+        const int64_t time = i < 3 ? 1 + 1000 * i : 0;
+        const int64_t duration = i < 3 ? 1000 : 1001;
+        if (runs[i].time != time || runs[i].duration != duration || runs[i].count != 0)
+            return 1;
+    }
 
     const uint8_t base[] = "https://example.test/manifest.mpd";
     const mpd_dash_plan_options options = {
@@ -61,23 +89,22 @@ int main(void)
         .max_references = 16, .max_declarations = 16
     };
     mpd_dash_template_part parts[16];
-    mpd_dash_timeline_run runs[5];
-    mpd_dash_plan_segment rows[5];
+    mpd_dash_plan_segment rows[6];
     uint32_t hash[8];
     const mpd_dash_list_plan_workspace list = {.hash = hash, .hash_capacity = 8};
     const mpd_dash_plan_workspace work = {
-        .segments = rows, .segment_capacity = 5, .urls = urls, .url_capacity = sizeof urls,
+        .segments = rows, .segment_capacity = 6, .urls = urls, .url_capacity = sizeof urls,
         .scratch = scratch, .scratch_capacity = sizeof scratch, .parts = parts, .part_capacity = 16,
-        .runs = runs, .run_capacity = 5
+        .runs = runs, .run_capacity = 6
     };
-    const char *expected[][5] = {
+    const char *expected[][6] = {
         {"https://example.test/projected.m4s", "https://example.test/ordinary-a.m4s", "https://example.test/ordinary-b.m4s"},
         {"https://example.test/timeline-1.m4s", "https://example.test/timeline-1001.m4s",
-            "https://example.test/timeline-2002.m4s", "https://example.test/timeline-3003.m4s",
-            "https://example.test/timeline-4004.m4s"}
+            "https://example.test/timeline-2001.m4s", "https://example.test/timeline-3001.m4s",
+            "https://example.test/timeline-4002.m4s", "https://example.test/timeline-5003.m4s"}
     };
     for (int32_t ordinal = 0; ordinal < 2; ++ordinal) {
-        const int32_t count = ordinal == 0 ? 3 : 5;
+        const int32_t count = ordinal == 0 ? 3 : 6;
         mpd_dash_track_plan plan;
         status = mpd_dash_plan_source_track_utf8(&snapshot, ordinal, &options, &work, &list, chunk, sizeof chunk, &plan);
         if (status != 0 || plan.segment_count != count) {
