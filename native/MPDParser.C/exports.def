@@ -115,3 +115,5 @@ EXPORTS
     mpd_hls_measure_packed_media_with_ranges_utf8 @149
     mpd_hls_prepare_media_source_utf8 @150
     mpd_hls_read_prepared_compact_media_source_utf8 @151
+    mpd_hls_prepare_packed_media_source_utf8 @152
+    mpd_hls_read_prepared_packed_media_source_utf8 @153

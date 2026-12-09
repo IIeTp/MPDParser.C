@@ -144,6 +144,21 @@ typedef struct {
     mpd_hls_packed_url_storage segments, parts;
 } mpd_hls_packed_media_storage;
 
+typedef struct {
+    mpd_hls_packed_media_storage storage;
+    mpd_hls_seekable_source source;
+    const uint8_t *effective_url;
+    int32_t url_length;
+} mpd_hls_prepared_packed_media_source;
+
+// Uses the seekable reader contract and owns the same metadata and row output.
+// The prepared plan can choose packed or ordinary URL storage for each row type.
+// Allocate the caller's workspace from prepared->storage.media.
+int32_t mpd_hls_prepare_packed_media_source_utf8(const mpd_hls_seekable_source *source,
+    const uint8_t *effective_url, int32_t url_length, mpd_hls_prepared_packed_media_source *prepared);
+int32_t mpd_hls_read_prepared_packed_media_source_utf8(const mpd_hls_prepared_packed_media_source *prepared,
+    const mpd_hls_compact_workspace *workspace, mpd_hls_compact_snapshot *result);
+
 // Measures storage for unchanged source, URL, and previous snapshot. Only
 // variable options, replay workspace and line scratch are read from expansion.
 // Rows and text are allocated by the caller after sizing. The URL plan can

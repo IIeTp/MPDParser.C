@@ -2576,7 +2576,7 @@ enum { ordinary_url_segment = 1u, ordinary_url_part = 2u };
 struct packed_media_measure {
     hls_packed_probe *segments, *parts;
     int32_t metadata_bytes;
-    bool conservative_urls;
+    bool conservative_urls, keep_ordinary;
     struct {
         hls_url_reference_cache references;
         int32_t sizes[compact_url_cache];
@@ -2644,7 +2644,7 @@ static int32_t measure_packed_metadata(packed_media_measure *measure, int32_t si
     const size_t maximum = probe->allow_wide ? hls_packed_affix_bytes : mpd_url_numeric_bytes;
     if (packed->ordinary.available && !probe->disabled &&
         (probe->count == compact_url_cache || probe->count == 4 * compact_url_cache) &&
-        !packed->segments->saw_wide && !packed->parts->saw_wide)
+        !packed->segments->saw_wide && !packed->parts->saw_wide && !packed->keep_ordinary)
         packed->ordinary.available = ordinary_trial_needed(probe);
     const int32_t cached = packed->ordinary.available ? find_url_reference(&packed->ordinary.references, uri) : -1;
     if (probe->disabled && cached >= 0) {
@@ -3039,7 +3039,6 @@ static int32_t prepare_compact_expansion(const uint8_t *source, int32_t length,
     return mpd_hls_prepare_expansion_replay_utf8(source, length, &options, work->expansion, lines);
 }
 
-#ifndef MPD_HLS_PREPARED_TU
 typedef struct {
     mpd_hls_media_storage ordinary;
     int64_t narrow_floor;
@@ -3057,6 +3056,69 @@ static int64_t narrow_mixed_url_floor(const hls_packed_probe *wide, int32_t shor
     return short_storage + offsets + (text > 0 ? text : 0);
 }
 
+static inline int32_t finish_packed_storage(media_storage_measure *measure, packed_media_measure *packed,
+    bool can_use_ordinary, wide_media_storage_choice *choice, mpd_hls_packed_media_storage *output)
+{
+    hls_packed_probe *segments = packed->segments, *parts = packed->parts;
+    if (!hls_packed_finish_probe(segments, &output->segments))
+        output->media.segment_urls = segments->count > 1 ? segments->count : 0;
+    if (!hls_packed_finish_probe(parts, &output->parts))
+        output->media.part_urls = parts->count > 1 ? parts->count : 0;
+    if (can_use_ordinary && !output->segments.bytes && !output->parts.bytes) {
+        // There is no packed layout to compare with the ordinary plan.
+        if (choice)
+            choice->saw_wide = false;
+        if (packed->ordinary.available)
+            return finish_ordinary_storage(measure, packed->ordinary.bytes, &output->media);
+        // The ordinary estimator still handles any case not covered here.
+        return MPD_HLS_CAPACITY;
+    }
+    if (choice && choice->saw_wide) {
+        const bool narrow_segments = !segments->saw_wide && output->segments.bytes != 0;
+        const bool narrow_parts = !parts->saw_wide && output->parts.bytes != 0;
+        if (narrow_segments)
+            choice->narrow_floor = narrow_mixed_url_floor(parts, output->segments.bytes, measure->shared.length);
+        else if (narrow_parts)
+            choice->narrow_floor = narrow_mixed_url_floor(segments, output->parts.bytes, measure->shared.length);
+        else if (packed->ordinary.available) {
+            // Neither lane packs under the narrow limit. Its ordinary tally
+            // has already been measured in this pass.
+            choice->ordinary.rows = output->media.rows;
+            choice->ordinary_exact = finish_ordinary_storage(measure, packed->ordinary.bytes, &choice->ordinary) == 0;
+        }
+    }
+    // When every row URL is packed, playback's normalized URL cache sees
+    // only metadata. Use its exact text budget when there is no prior prefix.
+    if (!packed->conservative_urls && (output->segments.bytes || !segments->count) && (output->parts.bytes || !parts->count))
+        packed->metadata_bytes = measure->bytes;
+    int64_t segment_bytes = output->segments.bytes ? output->segments.bytes : segments->bytes;
+    int64_t part_bytes = output->parts.bytes ? output->parts.bytes : parts->bytes;
+    if (!packed->conservative_urls) {
+        // Stable input keeps the first URL complete and stores a shared
+        // directory once. Count both before deducting known relative tails.
+        if (!output->segments.bytes && output->parts.bytes && segments->shared_rows > 2)
+            segment_bytes -= (int64_t)(segments->shared_rows - 2) * (int64_t)measure->shared.length;
+        if (!output->parts.bytes && output->segments.bytes && parts->shared_rows > 2)
+            part_bytes -= (int64_t)(parts->shared_rows - 2) * (int64_t)measure->shared.length;
+    }
+    if (ckd_add(&output->media.text_bytes, packed->metadata_bytes, segment_bytes) ||
+        ckd_add(&output->media.text_bytes, output->media.text_bytes, part_bytes))
+        return MPD_HLS_CAPACITY;
+    return add_date_range_storage(measure, &output->media.text_bytes);
+}
+
+static int64_t measured_media_workspace(const mpd_hls_media_storage *size)
+{
+    return (int64_t)size->text_bytes +
+        ((int64_t)size->segment_urls + size->part_urls) * (int64_t)sizeof(mpd_hls_line) +
+        ((int64_t)size->segment_runs + size->part_runs) * (int64_t)sizeof(mpd_hls_compact_run) +
+        (int64_t)size->rows.maps * (int64_t)sizeof(mpd_hls_live_map) +
+        (int64_t)size->rows.keys * (int64_t)sizeof(mpd_hls_live_key) +
+        (int64_t)size->rows.declarations * (int64_t)sizeof(mpd_hls_live_declaration) +
+        (int64_t)size->history_spans * (int64_t)sizeof(mpd_hls_compact_span);
+}
+
+#ifndef MPD_HLS_PREPARED_TU
 // Keep the two URL probes in separate stack frames for the freestanding build.
 __attribute__((noinline))
 static int32_t measure_packed_parts(const uint8_t *source, int32_t length, media_storage_measure *measure,
@@ -3073,51 +3135,7 @@ static int32_t measure_packed_parts(const uint8_t *source, int32_t length, media
         choice->saw_wide = segments->saw_wide || parts.saw_wide;
     if (status < 0)
         return status;
-    if (!hls_packed_finish_probe(segments, &output->segments))
-        output->media.segment_urls = segments->count > 1 ? segments->count : 0;
-    if (!hls_packed_finish_probe(&parts, &output->parts))
-        output->media.part_urls = parts.count > 1 ? parts.count : 0;
-    if (can_use_ordinary && !output->segments.bytes && !output->parts.bytes) {
-        // There is no packed layout to compare with the ordinary plan.
-        if (choice)
-            choice->saw_wide = false;
-        if (packed.ordinary.available)
-            return finish_ordinary_storage(measure, packed.ordinary.bytes, &output->media);
-        // The ordinary estimator still handles any case not covered here.
-        return MPD_HLS_CAPACITY;
-    }
-    if (choice && choice->saw_wide) {
-        const bool narrow_segments = !segments->saw_wide && output->segments.bytes != 0;
-        const bool narrow_parts = !parts.saw_wide && output->parts.bytes != 0;
-        if (narrow_segments)
-            choice->narrow_floor = narrow_mixed_url_floor(&parts, output->segments.bytes, measure->shared.length);
-        else if (narrow_parts)
-            choice->narrow_floor = narrow_mixed_url_floor(segments, output->parts.bytes, measure->shared.length);
-        else if (packed.ordinary.available) {
-            // Neither lane packs under the narrow limit. Its ordinary tally
-            // has already been measured in this pass.
-            choice->ordinary.rows = output->media.rows;
-            choice->ordinary_exact = finish_ordinary_storage(measure, packed.ordinary.bytes, &choice->ordinary) == 0;
-        }
-    }
-    // When every row URL is packed, playback's normalized URL cache sees
-    // only metadata. Use its exact text budget when there is no prior prefix.
-    if (!packed.conservative_urls && (output->segments.bytes || !segments->count) && (output->parts.bytes || !parts.count))
-        packed.metadata_bytes = measure->bytes;
-    int64_t segment_bytes = output->segments.bytes ? output->segments.bytes : segments->bytes;
-    int64_t part_bytes = output->parts.bytes ? output->parts.bytes : parts.bytes;
-    if (!packed.conservative_urls) {
-        // Stable input keeps the first URL complete and stores a shared
-        // directory once. Count both before deducting known relative tails.
-        if (!output->segments.bytes && output->parts.bytes && segments->shared_rows > 2)
-            segment_bytes -= (int64_t)(segments->shared_rows - 2) * (int64_t)measure->shared.length;
-        if (!output->parts.bytes && output->segments.bytes && parts.shared_rows > 2)
-            part_bytes -= (int64_t)(parts.shared_rows - 2) * (int64_t)measure->shared.length;
-    }
-    if (ckd_add(&output->media.text_bytes, packed.metadata_bytes, segment_bytes) ||
-        ckd_add(&output->media.text_bytes, output->media.text_bytes, part_bytes))
-        return MPD_HLS_CAPACITY;
-    return add_date_range_storage(measure, &output->media.text_bytes);
+    return finish_packed_storage(measure, &packed, can_use_ordinary, choice, output);
 }
 
 // Keep URL probe storage separate from the timing and metadata estimators.
@@ -3175,17 +3193,6 @@ static int32_t measure_full_packed_media(const uint8_t *source, int32_t length,
     media->history_spans = retained.history_spans;
     measure_run_capacities(media, &measure.timing);
     return 0;
-}
-
-static int64_t measured_media_workspace(const mpd_hls_media_storage *size)
-{
-    return (int64_t)size->text_bytes +
-        ((int64_t)size->segment_urls + size->part_urls) * (int64_t)sizeof(mpd_hls_line) +
-        ((int64_t)size->segment_runs + size->part_runs) * (int64_t)sizeof(mpd_hls_compact_run) +
-        (int64_t)size->rows.maps * (int64_t)sizeof(mpd_hls_live_map) +
-        (int64_t)size->rows.keys * (int64_t)sizeof(mpd_hls_live_key) +
-        (int64_t)size->rows.declarations * (int64_t)sizeof(mpd_hls_live_declaration) +
-        (int64_t)size->history_spans * (int64_t)sizeof(mpd_hls_compact_span);
 }
 
 // The old plan accounts for already shared ordinary URLs as well as other
