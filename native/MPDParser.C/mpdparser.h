@@ -12,6 +12,7 @@
 #include "mpd-hls-resolved.h"
 #include "mpd-hls-compact.h"
 #include "mpd-hls-live.h"
+#include "mpd-hls-remote.h"
 #include "mpd-url.h"
 
 #endif

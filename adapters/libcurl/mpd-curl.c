@@ -131,3 +131,45 @@ void mpd_curl_release_manifest(mpd_curl_manifest *manifest)
     free(manifest->effective_url);
     *manifest = (mpd_curl_manifest){0};
 }
+
+static int32_t open_playlist(void *data, mpd_hls_live_text url, mpd_hls_loaded_playlist *result)
+{
+    mpd_curl_playlist_context *context = data;
+    if (!context)
+        return MPD_HLS_INVALID;
+    if (!url.bytes || url.length <= 0 || memchr(url.bytes, 0, (size_t)url.length)) {
+        context->last_error = CURLE_URL_MALFORMAT;
+        return MPD_HLS_REMOTE_LOAD_FAILED;
+    }
+
+    char *terminated = malloc((size_t)url.length + 1);
+    if (!terminated) {
+        context->last_error = CURLE_OUT_OF_MEMORY;
+        return MPD_HLS_REMOTE_LOAD_FAILED;
+    }
+    memcpy(terminated, url.bytes, (size_t)url.length);
+    terminated[url.length] = '\0';
+
+    mpd_curl_manifest downloaded;
+    context->last_error = mpd_curl_fetch_manifest(terminated, context->max_bytes, &downloaded);
+    free(terminated);
+    if (context->last_error != CURLE_OK)
+        return MPD_HLS_REMOTE_LOAD_FAILED;
+
+    *result = (mpd_hls_loaded_playlist){
+        {downloaded.bytes, downloaded.length}, {(const uint8_t *)downloaded.effective_url, downloaded.url_length}
+    };
+    return 0;
+}
+
+static void close_playlist(void *context, const mpd_hls_loaded_playlist *playlist)
+{
+    (void)context;
+    free((void *)playlist->body.bytes);
+    free((void *)playlist->effective_url.bytes);
+}
+
+mpd_hls_playlist_loader mpd_curl_make_playlist_loader(mpd_curl_playlist_context *context)
+{
+    return (mpd_hls_playlist_loader){context, open_playlist, close_playlist};
+}

@@ -6,6 +6,18 @@ The DASH and HLS APIs accept UTF-8 bytes and caller-owned workspaces. Supply the
 
 Pass the UTF-8 response body and final URL from your HTTP client to the parser. The [optional libcurl adapter](../adapters/libcurl) provides this pair through `mpd_curl_fetch_manifest`. Add `adapters/libcurl` with CMake and link the `mpdparser_curl` target, or compile `mpd-curl.c` into your application and link your own libcurl. The adapter requires libcurl 7.85 or newer. The native parser and its NuGet package are independent of this target.
 
+For an HLS URL, call **mpd_hls_parse_url_utf8** with an `mpd_hls_playlist_loader` and an `mpd_hls_remote_visitor`. The loader returns UTF-8 bytes and the effective URL for each request. The `resolve_media_playlists` flag enables loading all referenced media playlists from a master. Supply a selector to limit this to chosen tracks. The selector receives the parsed master and its resolved URLs and can inspect a master even when the flag is off. The parser visits selected children in master order and uses the effective URL of each response to resolve its segments. A media URL supplied as the root goes straight to the media callback.
+
+The libcurl adapter supplies a compatible loader with `mpd_curl_make_playlist_loader`.
+
+```c
+mpd_curl_playlist_context transport = {.max_bytes = 8 * 1024 * 1024};
+mpd_hls_playlist_loader loader = mpd_curl_make_playlist_loader(&transport);
+int32_t status = mpd_hls_parse_url_utf8(url, url_length, true, &loader, &workspace, &visitor);
+```
+
+Provide master tracks and URL storage in the workspace, selection bytes when using a selector, and one reusable media workspace for child results. For variable substitution use separate master and media expansion workspaces. The parser passes the expanded master variables to child `EXT-X-DEFINE:IMPORT`. A child failure reaches the media callback with its status and a null snapshot. Returning zero continues with the next selected track. A loader that shares repeated URLs can reuse the same downloaded body across requests.
+
 Initialize libcurl once in the application with `curl_global_init`. Each adapter call fetches one HTTP(S) document, follows up to five redirects and enforces the caller's byte limit on the decoded body. The adapter returns a libcurl status code. The byte limit returns `CURLE_FILESIZE_EXCEEDED`, and the caller releases a successful result with `mpd_curl_release_manifest`.
 
 ```c

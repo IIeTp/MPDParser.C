@@ -4,6 +4,8 @@
 #include <curl/curl.h>
 #include <stdint.h>
 
+#include "mpd-hls-remote.h"
+
 typedef struct {
     uint8_t *bytes;
     int32_t length;
@@ -17,5 +19,14 @@ typedef struct {
 // On error the result is empty. The caller owns a successful result.
 CURLcode mpd_curl_fetch_manifest(const char *url, int32_t max_bytes, mpd_curl_manifest *result);
 void mpd_curl_release_manifest(mpd_curl_manifest *manifest);
+
+typedef struct {
+    int32_t max_bytes;
+    CURLcode last_error;
+} mpd_curl_playlist_context;
+
+// Keep context alive during the remote parse. last_error records the most
+// recent request, with details available when the parser reports a load error.
+mpd_hls_playlist_loader mpd_curl_make_playlist_loader(mpd_curl_playlist_context *context);
 
 #endif

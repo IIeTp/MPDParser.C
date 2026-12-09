@@ -9,5 +9,6 @@ set_target_properties(mpdparser_curl PROPERTIES
     C_STANDARD_REQUIRED ON
     C_EXTENSIONS OFF
     POSITION_INDEPENDENT_CODE ON)
-target_include_directories(mpdparser_curl PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+target_include_directories(mpdparser_curl PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../native/MPDParser.C")
 target_link_libraries(mpdparser_curl PUBLIC CURL::libcurl)

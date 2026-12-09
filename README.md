@@ -35,7 +35,7 @@ dotnet add package MPDParser.C --version 0.0.2
 
 The **Publish Release** workflow builds and tests the package, publishes it to the authenticated `https://nuget.pkg.github.com/IIeTp/index.json` source, attaches it to the GitHub release, and updates the public feed. [.NET usage](packaging/NuGet.md) · [GitHub releases](https://github.com/IIeTp/MPDParser.C/releases)
 
-For remote DASH and HLS manifests, supply the response body and URL after redirects from your HTTP client, or build the [optional libcurl adapter](docs/native-port.md#downloading-manifests) separately.
+For remote HLS, pass a URL and loader to `mpd_hls_parse_url_utf8` to parse the master and selected media playlists. For byte-based DASH and HLS calls, pass the response body and effective URL. An [optional libcurl adapter](docs/native-port.md#downloading-manifests) can supply either input.
 
 ## Build and verify on Windows
 

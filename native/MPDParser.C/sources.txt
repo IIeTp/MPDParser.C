@@ -3,6 +3,7 @@ hls-c/hls-keys.c
 hls-c/hls-playlist.c
 hls-c/hls-events.c
 hls-c/hls-resolved.c
+hls-c/hls-remote.c
 hls-c/hls-live.c
 hls-c/hls-compact.c
 hls-c/hls-master-fields.c
