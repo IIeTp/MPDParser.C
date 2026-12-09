@@ -50,12 +50,22 @@ typedef struct {
 } hls_url_reference_cache;
 
 typedef struct {
+    int64_t first, skipped;
+    int32_t segments;
+    bool header_only;
+} source_history_window;
+
+typedef struct {
     mpd_hls_stream_row_fn callback;
     void *context;
     const mpd_hls_stream_row_workspace *rows;
     const mpd_hls_stream_metadata_workspace *metadata;
+    const mpd_hls_stream_history *history;
+    const source_history_window *window;
     int32_t pending;
+    bool segment_first;
     mpd_hls_live_segment previous_segment;
+    mpd_hls_live_segment retained_part;
     const mpd_hls_live_segment *previous_part;
     mpd_hls_live_key current_key;
     mpd_hls_live_map current_map;
@@ -1001,6 +1011,8 @@ static int32_t prepare_remap(live_state *state, const mpd_hls_live_snapshot *pre
     const mpd_hls_compact_snapshot *previous = state->compact_previous;
     const int64_t sequence = state->output.media_sequence;
     const int64_t skipped = state->output.skipped_segments;
+    if (state->visit && state->visit->history)
+        return 0;
     if (!previous)
         return skipped ? MPD_HLS_LIVE_MISSING_HISTORY : 0;
     if (sequence < previous->media.media_sequence)
@@ -1216,6 +1228,8 @@ static int32_t append_compact_row(const live_state *state, bool part, mpd_hls_li
         } else {
             visit->callback(visit->context, false, state->output.segment_count, row);
             visit->previous_segment = *row;
+            if (visit->segment_first)
+                flush_live_parts(state);
         }
         return 0;
     }
@@ -1508,7 +1522,8 @@ static int32_t supersede_parts(const live_state *state, int32_t map)
         const live_media_visit *visit = state->visit;
         for (int32_t i = visit->pending; i > 0 && visit->rows->parts[i - 1].map == map; --i)
             visit->rows->parts[i - 1].flags |= MPD_HLS_LIVE_SUPERSEDED;
-        flush_live_parts(state);
+        if (!visit->segment_first)
+            flush_live_parts(state);
         return 0;
     }
     const mpd_hls_compact_rows *parts = &state->compact->parts;
@@ -1737,7 +1752,8 @@ static mpd_hls_live_declaration *find_date_range(live_state *state, mpd_hls_live
     if (!state->date_index_ready) {
         const int32_t maximum = state->max_date_index;
         // A new maximum cannot match a previous ID. Delta may already have rows.
-        if (!state->compact_previous && (maximum < 0 || date_id_after(id, rows[maximum].id))) {
+        const bool has_history = state->compact_previous || (state->visit && state->visit->history);
+        if (!has_history && (maximum < 0 || date_id_after(id, rows[maximum].id))) {
             state->max_date_index = count;
             return NULL;
         }

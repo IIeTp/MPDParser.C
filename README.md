@@ -12,6 +12,8 @@ Use **mpd_hls_visit_media_source_with_context_utf8** for row-by-row HLS playback
 
 Use **mpd_hls_visit_prepared_media_source_with_metadata_utf8** to receive MAP and KEY records through callbacks. Segment and part references use the same ordinals as the metadata callbacks.
 
+Use **mpd_hls_visit_delta_source_utf8** with a prepared complete playlist as the history source. It replays the skipped rows before reading new rows. Both inputs can share the same source buffers.
+
 For seekable DASH segment lists with up to 256 distinct packed URLs, **mpd_dash_plan_stream_dictionary_list_track_utf8** stores each URL once and uses one byte per selected row to reference it. Use the dictionary point or visitor function to read the result. For lists that exceed the dictionary limit, retry with **mpd_dash_plan_stream_compact_ranges_track_utf8**.
 
 To consume a DASH `SegmentList` with bounded URL storage, call **mpd_dash_read_stream_snapshot_utf8** and **mpd_dash_visit_stream_list_track_utf8**. Each callback receives the resolved URL and byte range in plan order. The visitor uses eight-byte index slots and reuses the same URL buffer across callbacks.

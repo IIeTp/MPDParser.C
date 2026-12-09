@@ -157,6 +157,23 @@ int32_t mpd_hls_visit_prepared_media_source_utf8(const mpd_hls_prepared_media_so
     mpd_hls_stream_row_fn callback, void *context, mpd_hls_live_snapshot *result);
 
 typedef struct {
+    const mpd_hls_prepared_media_source *prepared;
+    const mpd_hls_live_workspace *workspace;
+    const mpd_hls_stream_row_workspace *rows;
+} mpd_hls_stream_history;
+
+// Replay the skipped interval from a complete prepared playlist, then visit
+// the update. The two sources may share their input windows and source
+// scratch. Keep history and update row and metadata buffers disjoint from
+// each other and from source storage. The update must declare EXT-X-SKIP.
+// Each lane uses final output ordinals, beginning with retained rows.
+// A negative result can follow callbacks from a partial replay.
+int32_t mpd_hls_visit_delta_source_utf8(const mpd_hls_seekable_source *source,
+    const uint8_t *effective_url, int32_t url_length, const mpd_hls_stream_history *history,
+    const mpd_hls_live_workspace *workspace, const mpd_hls_stream_row_workspace *rows,
+    mpd_hls_stream_row_fn callback, void *context, mpd_hls_live_snapshot *result);
+
+typedef struct {
     uint8_t *map_url, *key_text;
     int32_t map_url_capacity, key_text_capacity;
     void (*map)(void *context, int32_t ordinal, const mpd_hls_live_map *map);
