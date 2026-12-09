@@ -774,6 +774,7 @@ static bool check_dash_ready(const char *path, const mpd_dash_snapshot *snapshot
     work.runs = array_malloc((size_t)run_capacity, sizeof(*work.runs));
     // The full reference planner can normalize raw timeline rows in place.
     work.source_runs = work.runs;
+    mpd_dash_timeline_run final_run;
     const mpd_dash_list_plan_workspace list = {
         .references = array_malloc((size_t)references, sizeof(mpd_dash_list_row)), .reference_capacity = references,
         .hash = array_malloc((size_t)hash, sizeof(uint32_t)), .hash_capacity = hash
@@ -857,6 +858,17 @@ static bool check_dash_ready(const char *path, const mpd_dash_snapshot *snapshot
                 ok = work.segments[i].number == i + 2 && work.segments[i].time == times[i];
         }
 
+        const bool compare_alternative = ok && track == 0 && strstr(path, "multi_baseurl_template");
+        if (ok && prepared && defaults.first == 0 && defaults.now_utc_ticks == 0 &&
+            recipe.plan.run_count == 1 && work.run_capacity > 1 && track == document->track_count - 1 &&
+            !compare_alternative) {
+            // With no leading skip or clock, the recipe consumes the full staged window.
+            // Its successful timing checks make its run coalescing identical to the staging pass.
+            release_corpus_heap(work.runs);
+            work.runs = &final_run;
+            work.source_runs = NULL;
+            work.run_capacity = 1;
+        }
         if (ok && !check_recipe_template(snapshot, source, track, &defaults, &work, &plan, compare_single,
                 &recipe, prepared)) {
             fprintf(stderr, "%s DASH template comparisons differ for track %d.\n", path, track);
@@ -877,7 +889,7 @@ static bool check_dash_ready(const char *path, const mpd_dash_snapshot *snapshot
             }
         }
 
-        if (ok && track == 0 && strstr(path, "multi_baseurl_template")) {
+        if (ok && compare_alternative) {
             mpd_dash_plan_options alternative = defaults;
             alternative.alternative = 1;
             mpd_dash_track_plan other;
@@ -910,7 +922,8 @@ static bool check_dash_ready(const char *path, const mpd_dash_snapshot *snapshot
     release_corpus_heap(work.urls);
     release_corpus_heap(work.scratch);
     release_corpus_heap(work.parts);
-    release_corpus_heap(work.runs);
+    if (work.runs != &final_run)
+        release_corpus_heap(work.runs);
     release_corpus_heap(list.references);
     release_corpus_heap(list.hash);
     return ok;
