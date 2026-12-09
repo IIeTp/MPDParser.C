@@ -38,6 +38,7 @@ enum { max_depth = 128 };
 static struct {
     test_library candidate;
     typeof(&mpd_dash_read_snapshot_utf8) dash_snapshot;
+    typeof(&mpd_dash_track_metadata_utf8) dash_metadata;
     typeof(&mpd_dash_read_source_snapshot_utf8) dash_source_snapshot;
     typeof(&mpd_dash_plan_source_track_utf8) dash_plan_source;
     typeof(&mpd_dash_plan_compact_snapshot_track_utf8) dash_plan_compact;
@@ -71,6 +72,8 @@ static void fail(const char *reason)
     exit(EXIT_FAILURE);
 }
 
+#include "corpus-content.h"
+
 static void *array_malloc(size_t count, size_t width)
 {
     if (count == 0)
@@ -101,6 +104,7 @@ static void load_api(const test_path_char *candidate_path)
 
     api.candidate = candidate;
     api.dash_snapshot = (typeof(api.dash_snapshot))get_export(candidate, "mpd_dash_read_snapshot_utf8");
+    api.dash_metadata = (typeof(api.dash_metadata))get_export(candidate, "mpd_dash_track_metadata_utf8");
     api.dash_source_snapshot = (typeof(api.dash_source_snapshot))test_library_symbol(candidate, "mpd_dash_read_source_snapshot_utf8");
     api.dash_plan_source = (typeof(api.dash_plan_source))test_library_symbol(candidate, "mpd_dash_plan_source_track_utf8");
     if ((api.dash_source_snapshot == NULL) != (api.dash_plan_source == NULL))
@@ -714,12 +718,73 @@ static int32_t dash_test_scratch_span(int32_t attribute, int32_t base_text, int3
     return bound >= previous ? previous : bound < minimum_span ? minimum_span : (int32_t)bound;
 }
 
+static void content_dash_attribute(const mpd_dash_snapshot *snapshot, int32_t index)
+{
+    content_integer(index > 0);
+    if (index <= 0)
+        return;
+    if (index >= snapshot->document.token_count || snapshot->tokens[index].kind != MPD_XML_ATTRIBUTE)
+        fail("Invalid DASH metadata attribute token.");
+    const mpd_xml_token token = snapshot->tokens[index];
+    content_span(snapshot->document.source, snapshot->document.source_length, token.offset, token.length);
+}
+
+static void content_dash_metadata(const mpd_dash_snapshot *snapshot, int32_t ordinal, const mpd_dash_plan_workspace *work)
+{
+    const mpd_dash_track track = snapshot->tracks[ordinal];
+    const mpd_dash_document document = snapshot->document;
+    mpd_dash_metadata metadata;
+    int32_t roles[32];
+    const int32_t status = api.dash_metadata(document.source, document.source_length, snapshot->tokens,
+        snapshot->names, document.token_count, track.period, track.adaptation, track.representation,
+        &metadata, roles, sizeof roles / sizeof *roles, work->scratch, work->scratch_capacity);
+    CONTENT_INTEGERS(track.period_ordinal, status);
+    if (status != 0)
+        return;
+    CONTENT_INTEGERS(metadata.bandwidth, metadata.width, metadata.height, metadata.flags, metadata.role_count);
+    const int32_t fields[] = {metadata.period_id, metadata.adaptation_id, metadata.representation_id,
+        metadata.mime_type, metadata.content_type, metadata.codecs, metadata.language, metadata.label};
+    for (size_t i = 0; i < sizeof fields / sizeof *fields; ++i)
+        content_dash_attribute(snapshot, fields[i]);
+    if (metadata.role_count < 0 || (size_t)metadata.role_count > sizeof roles / sizeof *roles)
+        fail("Invalid DASH role count in the corpus.");
+    for (int32_t i = 0; i < metadata.role_count; ++i)
+        content_dash_attribute(snapshot, roles[i]);
+}
+
+static void content_dash_location(const mpd_dash_plan_workspace *work, const mpd_dash_track_plan *plan,
+    mpd_dash_location location)
+{
+    content_integer(location.flags);
+    if (location.flags & MPD_DASH_LOCATION_RANGE)
+        CONTENT_INTEGERS(location.first_byte, location.last_byte);
+    content_span(work->urls, plan->url_bytes, location.offset, location.length);
+}
+
+static void content_dash_plan(const mpd_dash_plan_workspace *work, const mpd_dash_track_plan *plan)
+{
+    CONTENT_INTEGERS(plan->kind, plan->timescale, plan->presentation_time_offset, plan->segment_count);
+    content_dash_location(work, plan, plan->base_url);
+    content_dash_location(work, plan, plan->media);
+    content_dash_location(work, plan, plan->initialization);
+    content_dash_location(work, plan, plan->index);
+    for (int32_t i = 0; i < plan->segment_count; ++i) {
+        const mpd_dash_plan_segment row = work->segments[i];
+        CONTENT_INTEGERS(row.number, row.time, row.duration);
+        content_dash_location(work, plan, row.resource);
+    }
+}
+
 static bool check_dash_ready(const char *path, const mpd_dash_snapshot *snapshot, const dash_source_plan *source,
     uint64_t *segments_out, uint64_t *urls_out)
 {
     corpus_heap.phase = "dash-plan";
     static const uint8_t base[] = "https://example.test/a/b/manifest.mpd?token=t%2Fx#position";
     const mpd_dash_document *document = &snapshot->document;
+    const mpd_dash_live_metadata live = snapshot->live;
+    CONTENT_INTEGERS(document->track_count, live.flags, live.availability_start_utc_ticks, live.publish_utc_ticks,
+        live.buffer_depth_ticks, live.update_period_ticks, live.availability_time_offset_ticks,
+        live.presentation_duration_ticks);
     bool clock = strstr(path, "synthetic/dynamic-") != NULL;
     bool sliced_timeline = strstr(path, "timeline-single-sliced.mpd") != NULL;
     bool sliced_list = strstr(path, "segmentlist-small-table.mpd") != NULL;
@@ -875,6 +940,8 @@ static bool check_dash_ready(const char *path, const mpd_dash_snapshot *snapshot
             work.urls = array_malloc((size_t)work.url_capacity, 1);
         } while (true);
 
+        content_dash_metadata(snapshot, track, &work);
+        content_integer((uint64_t)status);
         if (required_query) {
             release_recipe_check(&recipe);
             ok = status == MPD_DASH_UNSUPPORTED_DECLARATION && !plan.segment_count && !plan.url_bytes;
@@ -897,6 +964,8 @@ static bool check_dash_ready(const char *path, const mpd_dash_snapshot *snapshot
             mpd_dash_location row = work.segments[i].resource;
             ok = row.length > 0 && check_location(&work, &plan, row);
         }
+        if (ok)
+            content_dash_plan(&work, &plan);
         if (ok && strstr(path, "hex-number-") && plan.segment_count >= 1) {
             mpd_dash_location first = work.segments[0].resource;
             const char *suffix = strstr(path, "-upper.mpd") ? "000059D7.m4s" : "000059d7.m4s";
@@ -1002,9 +1071,13 @@ static bool check_stream_timeline(const char *path, const uint8_t *input, int32_
 
     uint64_t segments = 0, urls = 0;
     mpd_dash_snapshot snapshot;
-    return api.dash_snapshot(compact, written, INT32_MAX, scratch, NULL, &snapshot) == 0 &&
+    const uint64_t expected = content_fingerprint;
+    content_fingerprint = content_seed;
+    const bool equal = api.dash_snapshot(compact, written, INT32_MAX, scratch, NULL, &snapshot) == 0 &&
         snapshot.document.track_count == tracks && check_dash_ready(path, &snapshot, NULL, &segments, &urls) &&
-        segments == expected_segments && urls == expected_urls;
+        segments == expected_segments && urls == expected_urls && content_fingerprint == expected;
+    content_fingerprint = expected;
+    return equal;
 }
 
 
@@ -1239,6 +1312,18 @@ static void free_hls_test_urls(const hls_test_url_buffers *buffers)
     release_corpus_heap(buffers->expected);
 }
 
+static void content_hls_track(const uint8_t *bytes, int32_t length, const mpd_hls_master_track *track)
+{
+    const hls_master_fields *fields = &track->attributes;
+    CONTENT_INTEGERS(track->kind, fields->bandwidth, fields->average_bandwidth, fields->width,
+        fields->height, fields->flags, fields->rendition_type);
+    content_double(fields->frame_rate);
+    for (size_t i = 0; i < sizeof fields->fields / sizeof *fields->fields; ++i) {
+        const mpd_hls_line field = fields->fields[i];
+        content_span(bytes, length, field.start, field.length);
+    }
+}
+
 static bool check_native_master(const uint8_t *bytes, int32_t length, int32_t *projected, uint64_t *url_bytes)
 {
     corpus_heap.phase = "hls-master";
@@ -1254,6 +1339,7 @@ static bool check_native_master(const uint8_t *bytes, int32_t length, int32_t *p
         master.document.playlist.source_length == length && master.document.playlist.event_count == size.events &&
         master.document.playlist.track_count == size.tracks && master.document.url_count == size.urls &&
         master.document.url_bytes == size.text_bytes;
+    CONTENT_INTEGERS(size.tracks, size.urls);
     hls_test_url_buffers buffers = {0};
     corpus_heap.phase = "hls-url-comparison";
     int32_t next_track = 0;
@@ -1281,6 +1367,8 @@ static bool check_native_master(const uint8_t *bytes, int32_t length, int32_t *p
             for (; next_track < row.source_index && next_track < size.tracks; ++next_track) {
                 if (api.hls_master_track(&master, next_track, &attributes, &track) != 0 || track.uri.length != 0)
                     ok = false;
+                else
+                    content_hls_track(bytes, length, &track);
             }
             ok = ok && row.source_index == next_track && next_track < size.tracks &&
                 api.hls_master_track(&master, next_track, &attributes, &track) == 0 &&
@@ -1290,15 +1378,23 @@ static bool check_native_master(const uint8_t *bytes, int32_t length, int32_t *p
                 const int32_t resolved = api.resolve_url(hls_base, hls_base_length, bytes + track.uri.start,
                     track.uri.length, MPD_URL_HLS, buffers.expected, buffers.capacity);
                 ok = resolved == full && memcmp(buffers.expected, buffers.actual, (size_t)full) == 0;
+                if (ok)
+                    content_hls_track(bytes, length, &track);
             }
             ++next_track;
         } else {
             ok = row.source_index >= 0 && row.source_index < size.events;
         }
+        if (ok) {
+            content_integer((uint64_t)row.kind);
+            content_text(buffers.actual, full);
+        }
     }
     for (; ok && next_track < size.tracks; ++next_track) {
         mpd_hls_master_track track;
         ok = api.hls_master_track(&master, next_track, NULL, &track) == 0 && track.uri.length == 0;
+        if (ok)
+            content_hls_track(bytes, length, &track);
     }
     if (ok) {
         *projected = size.tracks;
@@ -1317,16 +1413,19 @@ static bool same_hls_text(mpd_hls_live_text left, mpd_hls_live_text right)
         (left.length == 0 || memcmp(left.bytes, right.bytes, (size_t)left.length) == 0);
 }
 
-static bool same_hls_url(mpd_hls_live_text left_prefix, mpd_hls_live_text left,
+static bool check_hls_content_url(mpd_hls_live_text left_prefix, mpd_hls_live_text left,
     mpd_hls_live_text right_prefix, mpd_hls_live_text right, hls_test_url_buffers *buffers)
 {
     const int32_t length = api.hls_prefix_write(left_prefix, left, NULL, 0);
     if (length < 0 || length != api.hls_prefix_write(right_prefix, right, NULL, 0))
         return false;
     reserve_hls_test_urls(buffers, length);
-    return api.hls_prefix_write(left_prefix, left, buffers->actual, buffers->capacity) == length &&
+    const bool equal = api.hls_prefix_write(left_prefix, left, buffers->actual, buffers->capacity) == length &&
         api.hls_prefix_write(right_prefix, right, buffers->expected, buffers->capacity) == length &&
-        !memcmp(buffers->actual, buffers->expected, (size_t)length);
+        (length == 0 || !memcmp(buffers->actual, buffers->expected, (size_t)length));
+    if (equal)
+        content_text(buffers->actual, length);
+    return equal;
 }
 
 static bool read_hls_rows(const mpd_hls_compact_snapshot *view, const mpd_hls_compact_snapshot *baseline,
@@ -1361,6 +1460,16 @@ static bool check_compact_snapshot(const mpd_hls_compact_snapshot *baseline, con
         !same_hls_text(expected->playlist_type, actual->playlist_type) ||
         !same_hls_text(expected->removed_date_ranges, actual->removed_date_ranges))
         return false;
+    CONTENT_INTEGERS(actual->segment_count, actual->part_count, actual->media_sequence,
+        actual->discontinuity_sequence, actual->skipped_segments, actual->target_duration, actual->flags,
+        actual->map_count, actual->key_count, actual->declaration_count);
+    content_double(actual->duration);
+    content_double(actual->part_target);
+    content_double(actual->hold_back);
+    content_double(actual->part_hold_back);
+    content_double(actual->can_skip_until);
+    content_text(actual->playlist_type.bytes, actual->playlist_type.length);
+    content_text(actual->removed_date_ranges.bytes, actual->removed_date_ranges.length);
     for (int32_t part = 0; part <= 1; ++part) {
         const int32_t count = part ? expected->part_count : expected->segment_count;
         for (int32_t i = 0; i < count; ++i) {
@@ -1371,33 +1480,46 @@ static bool check_compact_snapshot(const mpd_hls_compact_snapshot *baseline, con
                 row.range.start != old.range.start || row.range.end != old.range.end ||
                 row.map != old.map || row.key != old.key || row.part_index != old.part_index)
                 return false;
+            CONTENT_INTEGERS(row.sequence, row.flags, row.program_date_time, row.discontinuity,
+                row.range.start, row.range.end, row.map, row.key, row.part_index);
+            content_double(row.duration);
+            content_text(row.url.bytes, row.url.length);
         }
     }
     const mpd_hls_live_text prefix = view->segments.prefix, expected_prefix = baseline->segments.prefix;
     for (int32_t i = 0; i < actual->map_count; ++i) {
         const mpd_hls_live_map a = actual->maps[i], b = expected->maps[i];
-        if (!same_hls_url(prefix, a.url, expected_prefix, b.url, buffers) ||
+        if (!check_hls_content_url(prefix, a.url, expected_prefix, b.url, buffers) ||
             a.key != b.key || a.flags != b.flags || a.range.start != b.range.start || a.range.end != b.range.end)
             return false;
+        CONTENT_INTEGERS(a.key, a.flags, a.range.start, a.range.end);
     }
     for (int32_t i = 0; i < actual->key_count; ++i) {
         const mpd_hls_live_key *a = actual->keys + i, *b = expected->keys + i;
         if (a->has_iv != b->has_iv || (a->has_iv && memcmp(a->iv, b->iv, sizeof a->iv) != 0))
             return false;
+        content_integer((uint64_t)a->has_iv);
+        if (a->has_iv)
+            content_text(a->iv, sizeof a->iv);
         for (int32_t field = 0; field < MPD_HLS_LIVE_KEY_FIELD_COUNT; ++field) {
             const bool equal = field == MPD_HLS_LIVE_KEY_URI
-                ? same_hls_url(prefix, a->fields[field], expected_prefix, b->fields[field], buffers)
+                ? check_hls_content_url(prefix, a->fields[field], expected_prefix, b->fields[field], buffers)
                 : same_hls_text(a->fields[field], b->fields[field]);
             if (!equal)
                 return false;
+            if (field != MPD_HLS_LIVE_KEY_URI)
+                content_text(a->fields[field].bytes, a->fields[field].length);
         }
     }
     for (int32_t i = 0; i < actual->declaration_count; ++i) {
         const mpd_hls_live_declaration *a = actual->declarations + i, *b = expected->declarations + i;
         if (a->kind != b->kind || a->last_msn != b->last_msn || a->last_part != b->last_part ||
-            !same_hls_url(prefix, a->url, expected_prefix, b->url, buffers) ||
+            !check_hls_content_url(prefix, a->url, expected_prefix, b->url, buffers) ||
             !same_hls_text(a->attributes, b->attributes) || !same_hls_text(a->id, b->id))
             return false;
+        CONTENT_INTEGERS(a->kind, a->last_msn, a->last_part);
+        content_text(a->attributes.bytes, a->attributes.length);
+        content_text(a->id.bytes, a->id.length);
     }
     return true;
 }
@@ -1471,8 +1593,11 @@ static bool check_native_media(const char *path, const uint8_t *bytes, int32_t l
             ok = result == 0 && check_compact_snapshot(&view, &packed_view, &buffers);
             free_hls_test_urls(&buffers);
             free_media_workspace(packed);
-        } else if (measured != MPD_HLS_MEDIA_UNSUPPORTED) {
-            ok = false;
+        } else {
+            corpus_heap.phase = "hls-url-comparison";
+            hls_test_url_buffers buffers = {0};
+            ok = measured == MPD_HLS_MEDIA_UNSUPPORTED && check_compact_snapshot(&view, &view, &buffers);
+            free_hls_test_urls(&buffers);
         }
     }
     if (!ok)
@@ -1495,8 +1620,8 @@ static bool check_native_hls(const char *path, const uint8_t *bytes, int32_t len
 static bool report_native_case(const char *path, bool dash, int32_t length, int32_t projected,
     uint64_t segments, uint64_t url_bytes, bool ok)
 {
-    printf("document,%s,%s,%d,%d,%llu,%llu,%d\n", path, dash ? "DASH" : "HLS", length, projected,
-        (unsigned long long)segments, (unsigned long long)url_bytes, ok);
+    printf("document,%s,%s,%d,%d,%llu,%llu,%016llx,%d\n", path, dash ? "DASH" : "HLS", length, projected,
+        (unsigned long long)segments, (unsigned long long)url_bytes, (unsigned long long)content_fingerprint, ok);
     report_fixture_memory(path, dash, length);
     if (!ok)
         fprintf(stderr, "%s standalone document parse failed.\n", path);
@@ -1682,7 +1807,7 @@ int test_main(int argc, test_path_char **argv)
         fputs("fixture,format,input_bytes,workload,samples,iterations,median_ns,min_ns,max_ns,"
             "parse_source_bytes,parse_workspace_bytes\n", speed_csv);
     } else {
-        puts("document,fixture,format,input_bytes,projected,segments,url_bytes,passed");
+        puts("document,fixture,format,input_bytes,projected,segments,url_bytes,content_fingerprint,passed");
     }
     char path[2048];
     int cases = 0;
@@ -1699,6 +1824,7 @@ int test_main(int argc, test_path_char **argv)
         const size_t name_length = strlen(path);
         const bool dash = name_length > 4 && strcmp(path + name_length - 4, ".mpd") == 0;
         begin_fixture_memory();
+        content_fingerprint = content_seed;
         if (dash && api.dash_source_snapshot && !speed_csv) {
             equal = run_native_dash_file(path, separator) && equal;
         } else {

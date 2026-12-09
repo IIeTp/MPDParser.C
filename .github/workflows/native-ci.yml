@@ -100,6 +100,27 @@ jobs:
           cmake --build $env:NATIVE_BUILD --parallel --target mpdparser_c mpdparser_c_test
           if ($LASTEXITCODE -ne 0) { throw 'Native build failed.' }
 
+      - name: Check Windows x64 Release disassembly
+        if: matrix.rid == 'win-x64'
+        run: |
+          python tools/check-native-disassembly.py --objdump "$env:LLVM_BIN/llvm-objdump.exe" "$env:NATIVE_BUILD/dash-xml-c.obj"
+          if ($LASTEXITCODE -ne 0) { throw 'Windows x64 disassembly check failed.' }
+
+      - name: Check Linux x64 Release disassembly
+        if: matrix.rid == 'linux-x64'
+        run: |
+          $objdump = Get-Command llvm-objdump-22,llvm-objdump -CommandType Application -ErrorAction SilentlyContinue |
+              Select-Object -First 1
+          if (!$objdump) {
+              sudo apt-get update -qq
+              if ($LASTEXITCODE -ne 0) { throw 'Unable to update the Ubuntu package index.' }
+              sudo apt-get install -y --no-install-recommends llvm-22
+              if ($LASTEXITCODE -ne 0) { throw 'Unable to install LLVM objdump.' }
+              $objdump = Get-Command llvm-objdump-22 -CommandType Application -ErrorAction Stop
+          }
+          python3 tools/check-native-disassembly.py --objdump $objdump.Source "$env:NATIVE_BUILD/CMakeFiles/mpdparser_c_objects.dir/dash-c/dash-xml.c.o"
+          if ($LASTEXITCODE -ne 0) { throw 'Linux x64 disassembly check failed.' }
+
       - name: Test DASH and HLS manifest corpus
         run: |
           $work = Join-Path $env:RUNNER_TEMP 'mpdparser-c-corpus'

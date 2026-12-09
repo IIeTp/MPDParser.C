@@ -214,6 +214,7 @@ typedef struct {
     typeof(&mpd_hls_measure_packed_media_utf8) measure_packed;
     typeof(&mpd_hls_read_packed_media_utf8) read_packed;
     typeof(&mpd_hls_write_compact_media_row_utf8) write_row;
+    typeof(&mpd_hls_write_prefixed_url_utf8) write_url;
 } media_test_api;
 
 static const uint8_t run_base[] = "https://cdn.test/live/index.m3u8";
@@ -246,18 +247,62 @@ static bool regular_rows(const media_test_api *api, const mpd_hls_compact_snapsh
             MPD_HLS_LIVE_SUPERSEDED | MPD_HLS_LIVE_INDEPENDENT);
 }
 
+static bool matching_url(const media_test_api *api, mpd_hls_live_text prefix, mpd_hls_live_text url,
+    const char *expected)
+{
+    uint8_t bytes[64];
+    const int32_t length = api->write_url(prefix, url, bytes, sizeof bytes);
+    return length == (int32_t)strlen(expected) && memcmp(bytes, expected, (size_t)length) == 0;
+}
+
+static bool transitioning_metadata(const media_test_api *api, const mpd_hls_compact_snapshot *view)
+{
+    static const struct {
+        const char *map_url;
+        const char *key_url;
+        mpd_hls_byte_range map_range;
+        char raw_iv[4];
+        uint8_t iv[16];
+    } expected[] = {
+        {"https://cdn.test/live/init.mp4", "https://cdn.test/live/k.bin", {32, 48}, "0x1", {[15] = 1}},
+        {"https://cdn.test/live/next-init.mp4", "https://cdn.test/keys/other.bin?token=a%2Fb",
+            {2, 26}, "0x2", {[15] = 2}}
+    };
+    if (view->media.map_count != 2 || view->media.key_count != 2)
+        return false;
+    for (int32_t i = 0; i < 2; ++i) {
+        const mpd_hls_live_map *map = view->media.maps + i;
+        const mpd_hls_live_key *key = view->media.keys + i;
+        const mpd_hls_live_text method = key->fields[MPD_HLS_LIVE_KEY_METHOD];
+        const mpd_hls_live_text raw_iv = key->fields[MPD_HLS_LIVE_KEY_RAW_IV];
+        if (map->key != i || map->flags != (MPD_HLS_LIVE_HAS_RANGE | MPD_HLS_LIVE_RANGE_VALID) ||
+            map->range.start != expected[i].map_range.start || map->range.end != expected[i].map_range.end ||
+            !matching_url(api, view->segments.prefix, map->url, expected[i].map_url) ||
+            !matching_url(api, view->segments.prefix, key->fields[MPD_HLS_LIVE_KEY_URI], expected[i].key_url) ||
+            method.length != 7 || memcmp(method.bytes, "AES-128", 7) != 0 ||
+            raw_iv.length != 3 || memcmp(raw_iv.bytes, expected[i].raw_iv, 3) != 0 ||
+            key->has_iv != 1 || memcmp(key->iv, expected[i].iv, sizeof key->iv) != 0) {
+            fprintf(stderr, "HLS MAP/KEY content mismatch at row %d\n", i);
+            return false;
+        }
+    }
+    return true;
+}
+
 static bool transitioning_rows(const media_test_api *api, const mpd_hls_compact_snapshot *view)
 {
     uint8_t url[64];
     mpd_hls_live_segment row;
     return view->media.segment_count == 5 && view->media.part_count == 8 &&
-        view->media.map_count == 2 && view->media.key_count == 2 &&
-        api->write_row(view, false, 1, &row, url, sizeof url) > 0 &&
+        transitioning_metadata(api, view) &&
+        api->write_row(view, false, 1, &row, url, sizeof url) == sizeof "https://cdn.test/live/clip.mp4" - 1 &&
+        memcmp(url, "https://cdn.test/live/clip.mp4", sizeof "https://cdn.test/live/clip.mp4" - 1) == 0 &&
+        row.sequence == 8 && row.discontinuity == 2 &&
         row.range.start == 48 && row.range.end == 56 && row.map == 0 && row.key == 0 &&
         api->write_row(view, false, 2, &row, url, sizeof url) > 0 &&
         row.program_date_time == INT64_C(638713011060000000) && row.range.start == 56 &&
         api->write_row(view, false, 3, &row, url, sizeof url) > 0 &&
-        row.program_date_time == -1 && row.discontinuity == 3 && row.map == 1 && row.key == 1 &&
+        row.sequence == 10 && row.program_date_time == -1 && row.discontinuity == 3 && row.map == 1 && row.key == 1 &&
         api->write_row(view, false, 4, &row, url, sizeof url) > 0 &&
         row.duration == 5 && (row.flags & MPD_HLS_LIVE_GAP) &&
         api->write_row(view, true, 6, &row, url, sizeof url) > 0 &&
@@ -407,14 +452,16 @@ static bool large_run(const media_test_api *api, bool parts)
 static bool changing_runs(const media_test_api *api)
 {
     static const uint8_t input[] = RUN_HEADER "#EXT-X-MEDIA-SEQUENCE:7\n#EXT-X-DISCONTINUITY-SEQUENCE:2\n"
-        "#EXT-X-KEY:METHOD=AES-128,URI=\"k.bin\",IV=0x1\n#EXT-X-MAP:URI=\"init.mp4\"\n"
+        "#EXT-X-KEY:METHOD=AES-128,URI=\"k.bin\",IV=0x1\n"
+        "#EXT-X-MAP:URI=\"init.mp4\",BYTERANGE=\"16@32\"\n"
         REPEATED_PART REPEATED_PART "#EXTINF:4,\n#EXT-X-BYTERANGE:8@40\nclip.mp4\n"
-        "#EXT-X-KEY:IV=0x1,URI=\"./k.bin\",METHOD=AES-128\n#EXT-X-MAP:URI=\"./init.mp4\"\n"
+        "#EXT-X-KEY:IV=0x1,URI=\"./k.bin\",METHOD=AES-128\n"
+        "#EXT-X-MAP:URI=\"./init.mp4\",BYTERANGE=\"16@32\"\n"
         REPEATED_PART REPEATED_PART "#EXTINF:4,\n#EXT-X-BYTERANGE:8\nother/../clip.mp4\n"
         "#EXT-X-PROGRAM-DATE-TIME:2025-01-01T04:05:06Z\n"
         REPEATED_PART REPEATED_PART "#EXTINF:4,\n#EXT-X-BYTERANGE:8\nclip.mp4\n"
-        "#EXT-X-DISCONTINUITY\n#EXT-X-KEY:METHOD=AES-128,URI=\"other.bin\",IV=0x2\n"
-        "#EXT-X-MAP:URI=\"next-init.mp4\"\n"
+        "#EXT-X-DISCONTINUITY\n#EXT-X-KEY:METHOD=AES-128,URI=\"../keys/other.bin?token=a%2Fb\",IV=0x2\n"
+        "#EXT-X-MAP:URI=\"next-init.mp4\",BYTERANGE=\"24@2\"\n"
         "#EXT-X-PART:DURATION=1,URI=\"part.m4s\",GAP=YES,BYTERANGE=\"3@17\"\n"
         "#EXT-X-PART:DURATION=1,URI=\"part.m4s\",INDEPENDENT=YES,BYTERANGE=\"3\"\n"
         "#EXTINF:5,\nclip.mp4\n#EXT-X-GAP\n#EXTINF:5,\nclip.mp4\n";
@@ -469,7 +516,9 @@ int test_main(int argc, test_path_char **argv)
         (typeof(measure_packed))test_library_symbol(library, "mpd_hls_measure_packed_media_utf8");
     typeof(&mpd_hls_read_packed_media_utf8) read_packed =
         (typeof(read_packed))test_library_symbol(library, "mpd_hls_read_packed_media_utf8");
-    if (!measure || !read || !write_row || !measure_packed || !read_packed) {
+    typeof(&mpd_hls_write_prefixed_url_utf8) write_url =
+        (typeof(write_url))test_library_symbol(library, "mpd_hls_write_prefixed_url_utf8");
+    if (!measure || !read || !write_row || !measure_packed || !read_packed || !write_url) {
         fputs("Exact media storage API unavailable.\n", stderr);
         return 1;
     }
@@ -505,7 +554,7 @@ int test_main(int argc, test_path_char **argv)
         !date_range_storage_check(measure, read, false) || !date_range_storage_check(measure, read, true) ||
         !indexed_date_range_storage_check(measure, read))
         return 1;
-    const media_test_api api = {measure, read, measure_packed, read_packed, write_row};
+    const media_test_api api = {measure, read, measure_packed, read_packed, write_row, write_url};
     if (!large_run(&api, false) || !large_run(&api, true) || !changing_runs(&api) ||
         !changing_part_period(&api) || !superseded_parts(&api))
         return 1;

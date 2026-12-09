@@ -3,6 +3,7 @@
 
 import argparse
 import csv
+import re
 from itertools import zip_longest
 from math import isfinite
 from pathlib import Path
@@ -10,8 +11,11 @@ from pathlib import Path
 
 RUNTIMES = ("win-x64", "win-arm64", "linux-x64", "linux-arm64")
 RESULT_FIELDS = [
-    "document", "fixture", "format", "input_bytes", "projected", "segments", "url_bytes", "passed",
+    "document", "fixture", "format", "input_bytes", "projected", "segments", "url_bytes",
+    "content_fingerprint", "passed",
 ]
+CONTENT_FIELDS = ["fixture", "content_fingerprint"]
+EXPECTED_CONTENT = Path(__file__).with_name("MPDParser.NativeCorpus") / "expected-content.csv"
 MEMORY_FIELDS = [
     "fixture", "format", "input_bytes", "peak_tracked_heap_bytes", "peak_source_buffer_bytes",
     "peak_other_tracked_heap_bytes", "heap_growth_calls", "peak_phase",
@@ -39,7 +43,7 @@ def read_results(path):
             raise ValueError(f"{path}: corpus check did not pass: {row}")
         if row[0] != "document":
             continue
-        if len(row) != len(RESULT_FIELDS) or row[1] in fixtures:
+        if len(row) != len(RESULT_FIELDS) or row[1] in fixtures or not re.fullmatch(r"[0-9a-f]{16}", row[-2]):
             raise ValueError(f"{path}: malformed or duplicate document row: {row}")
         fixtures[row[1]] = (row[2], row[3])
     if not fixtures:
@@ -56,6 +60,23 @@ def read_csv(path, fields):
     if any(None in row or None in row.values() for row in rows):
         raise ValueError(f"{path}: malformed CSV row")
     return rows
+
+
+def check_manifest_content(rows):
+    assertions = read_csv(EXPECTED_CONTENT, CONTENT_FIELDS)
+    expected = {row["fixture"]: row["content_fingerprint"] for row in assertions}
+    if len(expected) != len(assertions):
+        raise ValueError(f"{EXPECTED_CONTENT}: duplicate manifest expectation")
+    actual = {row[1]: row[-2] for row in rows[1:] if row[0] == "document"}
+    if actual.keys() != expected.keys():
+        missing = sorted(expected.keys() - actual.keys())
+        extra = sorted(actual.keys() - expected.keys())
+        raise ValueError(f"Manifest expectations differ from the corpus. Missing results: {missing}. "
+                         f"Missing expectations: {extra}.")
+    changed = [f"{path}: expected {expected[path]}, got {actual[path]}"
+               for path in expected if actual[path] != expected[path]]
+    if changed:
+        raise ValueError("Manifest content changed:\n" + "\n".join(changed))
 
 
 def read_fixture_metrics(path, fields, fixtures):
@@ -176,14 +197,15 @@ def write_release_reports(inputs, output, fixtures, memory_reports):
 
 def summarize(inputs, output, release=False):
     baseline, fixtures = read_results(inputs / "report-win-x64" / "corpus-native.csv")
+    check_manifest_content(baseline)
     output.mkdir(parents=True, exist_ok=True)
     with (output / "corpus-results.csv").open("w", encoding="utf-8", newline="") as stream:
         csv.writer(stream).writerows(row for row in baseline if row[0] == "document")
     summary = [
         "## Native manifest corpus",
         "",
-        f"All {len(fixtures)} manifests and {len(baseline) - len(fixtures) - 1} extra checks "
-        "have matching report rows on all runtimes.",
+        f"All {len(fixtures)} manifests match the expected content fingerprints. "
+        f"Manifest results and {len(baseline) - len(fixtures) - 1} extra checks agree across all runtimes.",
         "",
         "| Runtime | Peak tracked heap (bytes) | Fixture | Phase | Peak process resident bytes |",
         "| --- | ---: | --- | --- | ---: |",
@@ -221,11 +243,22 @@ def summarize(inputs, output, release=False):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("inputs", type=Path)
-    parser.add_argument("output", type=Path)
+    parser.add_argument("inputs", type=Path, nargs="?")
+    parser.add_argument("output", type=Path, nargs="?")
     parser.add_argument("--release", action="store_true", help="Require timing and runner reports for all runtimes")
+    parser.add_argument("--check-content", type=Path, metavar="CORPUS_CSV",
+                        help="Check fingerprints in a single native corpus report")
     args = parser.parse_args()
     try:
-        summarize(args.inputs, args.output, args.release)
+        if args.check_content:
+            if args.inputs or args.output or args.release:
+                parser.error("--check-content takes only a corpus CSV")
+            rows, fixtures = read_results(args.check_content)
+            check_manifest_content(rows)
+            print(f"{len(fixtures)} manifest content fingerprints match.")
+        else:
+            if not args.inputs or not args.output:
+                parser.error("supply inputs and output, or use --check-content")
+            summarize(args.inputs, args.output, args.release)
     except (OSError, ValueError) as error:
         parser.exit(1, f"{error}\n")
