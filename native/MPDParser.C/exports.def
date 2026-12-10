@@ -138,3 +138,5 @@ EXPORTS
     mpd_hls_remote_advance @172
     mpd_hls_remote_cancel @173
     mpd_hls_group_yandex_sources_utf8 @174
+    mpd_hls_prepare_source_urls_utf8 @175
+    mpd_hls_write_source_url_utf8 @176

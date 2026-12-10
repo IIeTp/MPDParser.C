@@ -5,6 +5,7 @@
 
 static_assert(sizeof(mpd_hls_source_group) == 8 && sizeof(mpd_hls_source_ref) == 12, "HLS source grouping ABI");
 static_assert(sizeof(mpd_hls_source_scratch) == 64, "HLS source grouping workspace ABI");
+static_assert(sizeof(mpd_hls_source_url_template) == 16, "HLS source URL template ABI");
 
 static bool span_equal(mpd_url_span a, mpd_url_span b)
 {
@@ -360,8 +361,9 @@ int32_t mpd_hls_group_yandex_sources_utf8(const mpd_hls_streamed_master *master,
     const mpd_hls_url_workspace *urls, mpd_hls_live_text effective_url, mpd_hls_source_group *groups,
     mpd_hls_source_ref *sources, mpd_hls_source_scratch *scratch, int32_t capacity)
 {
-    if (!master || !urls || capacity < 0 || master->document.playlist.track_count < 0 ||
-        master->document.url_count < 0 || master->document.url_count > urls->row_capacity)
+    if (!master || capacity < 0 || master->document.playlist.track_count < 0 ||
+        master->document.url_count < 0 || (urls && master->document.url_count > urls->row_capacity) ||
+        (!urls && master->document.url_count != 0))
         return MPD_HLS_INVALID;
     const mpd_hls_document *document = &master->document.playlist;
     const int32_t count = document->track_count;
@@ -370,18 +372,20 @@ int32_t mpd_hls_group_yandex_sources_utf8(const mpd_hls_streamed_master *master,
     if (count == 0)
         return 0;
     if (!groups || !sources || !scratch || !master->tracks || !document->source || document->source_length <= 0 ||
-        (master->document.url_count > 0 && !urls->rows))
+        (master->document.url_count > 0 && (!urls || !urls->rows)))
         return MPD_HLS_INVALID;
 
     for (int32_t i = 0; i < count; ++i)
         sources[i] = (mpd_hls_source_ref){i, -1, -1};
-    for (int32_t i = 0; i < master->document.url_count; ++i) {
-        const mpd_hls_resolved_url *row = urls->rows + i;
-        if (row->kind != MPD_HLS_URL_TRACK)
-            continue;
-        if (row->source_index < 0 || row->source_index >= count || sources[row->source_index].url_index >= 0)
-            return MPD_HLS_INVALID;
-        sources[row->source_index].url_index = i;
+    if (urls) {
+        for (int32_t i = 0; i < master->document.url_count; ++i) {
+            const mpd_hls_resolved_url *row = urls->rows + i;
+            if (row->kind != MPD_HLS_URL_TRACK)
+                continue;
+            if (row->source_index < 0 || row->source_index >= count || sources[row->source_index].url_index >= 0)
+                return MPD_HLS_INVALID;
+            sources[row->source_index].url_index = i;
+        }
     }
 
     const source_catalog catalog = {document->source, master->tracks, scratch, count};
@@ -399,4 +403,116 @@ int32_t mpd_hls_group_yandex_sources_utf8(const mpd_hls_streamed_master *master,
         group_sources(&catalog, false);
     }
     return link_sources(count, groups, sources, scratch, group);
+}
+
+static bool fits_slice(mpd_hls_line line, int32_t length)
+{
+    return line.start >= 0 && line.start <= length && line.length >= 0 && line.length <= length - line.start;
+}
+
+static mpd_url_span source_uri(const mpd_hls_streamed_master *master, int32_t source)
+{
+    const mpd_hls_document *document = &master->document.playlist;
+    if (!master->tracks || !document->source || source < 0 || source >= document->track_count)
+        return (mpd_url_span){0};
+    const mpd_hls_line uri = master->tracks[source].track.uri;
+    if (!fits_slice(uri, document->source_length) || uri.length == 0)
+        return (mpd_url_span){0};
+    const uint8_t *begin = document->source + uri.start, *end = begin + uri.length;
+    mpd_trim_utf8(&begin, &end);
+    return (mpd_url_span){begin, (size_t)(end - begin)};
+}
+
+int32_t mpd_hls_prepare_source_urls_utf8(const mpd_hls_streamed_master *master, mpd_hls_live_text effective_url,
+    const mpd_hls_source_group *groups, int32_t group_count, mpd_hls_source_url_template *templates,
+    uint8_t *bytes, int32_t byte_capacity)
+{
+    if (!master || group_count < 0 || group_count > master->document.playlist.track_count ||
+        (group_count && !groups) || effective_url.length < 0 || (effective_url.length && !effective_url.bytes) ||
+        byte_capacity < 0 || (byte_capacity && !bytes) || (!templates && bytes))
+        return MPD_HLS_INVALID;
+
+    mpd_url_base base;
+    mpd_url_prepare_base(&base, effective_url.bytes, (size_t)effective_url.length);
+    int32_t used = 0;
+    for (int32_t i = 0; i < group_count; ++i) {
+        if (templates)
+            templates[i] = (mpd_hls_source_url_template){0};
+        if (groups[i].source_count == 1)
+            continue;
+        const mpd_url_span uri = source_uri(master, groups[i].first_source);
+        // References without an explicit path may inherit the base query.
+        if (!uri.length || uri.bytes[0] == '?' || uri.bytes[0] == '#')
+            continue;
+
+        if (templates && (!bytes || used >= byte_capacity))
+            return MPD_HLS_CAPACITY;
+        uint8_t *output = templates ? bytes + used : NULL;
+        const int32_t length = mpd_url_resolve_from_base(&base, uri.bytes, (int32_t)uri.length,
+            MPD_URL_HLS, output, templates ? byte_capacity - used : 0);
+        if (length < 0)
+            return length;
+        if (length > INT32_MAX - used)
+            return MPD_HLS_CAPACITY;
+        if (templates) {
+            const uint8_t *suffix = mpd_find_either_byte(uri.bytes, uri.bytes + uri.length, '?', '#');
+            const size_t suffix_length = (size_t)(uri.bytes + uri.length - suffix);
+            // Only reuse a resolved URL whose query and fragment were preserved.
+            if (suffix_length <= (size_t)length && mpd_bytes_equal(suffix,
+                output + (size_t)length - suffix_length, suffix_length)) {
+                const mpd_hls_line omit = redundant_parameter((mpd_url_span){output, (size_t)length});
+                templates[i] = (mpd_hls_source_url_template){{used, length}, omit};
+            }
+        }
+        used += length;
+    }
+    return used;
+}
+
+// Copy a span of the representative after virtually removing its query member.
+static void copy_shared_url(uint8_t *output, const uint8_t *base, mpd_hls_line omit, int32_t start, int32_t length)
+{
+    if (start < omit.start) {
+        const int32_t before = omit.start - start;
+        const int32_t head = before < length ? before : length;
+        __builtin_memcpy(output, base + start, (size_t)head);
+        output += head;
+        start += head;
+        length -= head;
+    }
+    if (length > 0)
+        __builtin_memcpy(output, base + start + omit.length, (size_t)length);
+}
+
+int32_t mpd_hls_write_source_url_utf8(const mpd_hls_streamed_master *master, mpd_hls_live_text effective_url,
+    int32_t source, const mpd_hls_source_url_template *entry, mpd_hls_live_text shared, uint8_t *output, int32_t capacity)
+{
+    if (!master || !entry || capacity < 0 || (!output && capacity) || !fits_slice(entry->url, shared.length) ||
+        !fits_slice(entry->omit, entry->url.length) || (entry->url.length && !shared.bytes))
+        return MPD_HLS_INVALID;
+    const mpd_url_span uri = source_uri(master, source);
+    if (!uri.length)
+        return MPD_HLS_INVALID;
+    if (entry->url.length == 0)
+        return mpd_resolve_url_utf8(effective_url.bytes, effective_url.length, uri.bytes, (int32_t)uri.length,
+            MPD_URL_HLS, output, capacity);
+
+    const mpd_hls_line member = redundant_parameter(uri);
+    const int32_t length = entry->url.length - entry->omit.length;
+    const int32_t tail = (int32_t)uri.length - member.start - member.length;
+    if (tail > length || member.length > INT32_MAX - length)
+        return MPD_HLS_INVALID;
+    const int32_t needed = length + member.length;
+    if (!output)
+        return needed;
+    if (needed > capacity)
+        return MPD_HLS_CAPACITY;
+
+    const uint8_t *base = shared.bytes + entry->url.start;
+    const int32_t head = length - tail;
+    copy_shared_url(output, base, entry->omit, 0, head);
+    if (member.length)
+        __builtin_memcpy(output + head, uri.bytes + member.start, (size_t)member.length);
+    copy_shared_url(output + head + member.length, base, entry->omit, head, tail);
+    return needed;
 }

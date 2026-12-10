@@ -63,6 +63,8 @@ typedef struct {
 // tracks, urls and text_bytes values from mpd_hls_measure_master_storage_utf8.
 // The document still reports event_count, and source indices retain their
 // original meaning. Keep the source, track table and URL workspace alive.
+// With urls NULL, retain only the track table and raw URI slices. With tracks
+// and urls both NULL and track_capacity zero, return just the counts.
 int32_t mpd_hls_read_streamed_master_utf8(const uint8_t *source, int32_t length,
     const uint8_t *effective_url, int32_t url_length, mpd_hls_streamed_master_ref *tracks, int32_t track_capacity,
     const mpd_hls_url_workspace *urls, mpd_hls_streamed_master *result);

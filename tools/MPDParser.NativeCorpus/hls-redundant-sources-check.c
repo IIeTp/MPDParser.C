@@ -114,14 +114,10 @@ static int32_t observe_media(void *context, int32_t track, mpd_hls_live_text url
     return 0;
 }
 
-static void load_source(const mpd_hls_streamed_master *master, const mpd_hls_url_workspace *urls,
-    mpd_hls_source_ref source, request_state *requests)
+static void load_url(const uint8_t *url, int32_t length, request_state *requests)
 {
-    const mpd_hls_resolved_url *row = urls->rows + source.url_index;
-    const mpd_hls_live_text stored = {urls->bytes + row->url.start, row->url.length};
-    uint8_t url[128], media_bytes[256];
-    const int32_t length = mpd_hls_write_prefixed_url_utf8(master->url_prefix, stored, url, sizeof(url));
     assert(length > 0);
+    uint8_t media_bytes[256];
     mpd_hls_line segment;
     mpd_hls_compact_run run;
     const mpd_hls_remote_workspace workspace = {
@@ -133,6 +129,16 @@ static void load_source(const mpd_hls_streamed_master *master, const mpd_hls_url
     assert(mpd_hls_remote_start_utf8(url, length, &loader, &workspace, &observer, &operation) == MPD_HLS_REMOTE_PENDING);
     assert(mpd_hls_remote_advance(&operation) == MPD_HLS_REMOTE_PENDING);
     assert(mpd_hls_remote_advance(&operation) == 0);
+}
+
+static void load_source(const mpd_hls_streamed_master *master, const mpd_hls_url_workspace *urls,
+    mpd_hls_source_ref source, request_state *requests)
+{
+    const mpd_hls_resolved_url *row = urls->rows + source.url_index;
+    const mpd_hls_live_text stored = {urls->bytes + row->url.start, row->url.length};
+    uint8_t url[128];
+    const int32_t length = mpd_hls_write_prefixed_url_utf8(master->url_prefix, stored, url, sizeof(url));
+    load_url(url, length, requests);
 }
 
 static void check_catalog(const char *url, bool apply_yandex_rules)
@@ -210,11 +216,79 @@ static void check_in_band_groups(void)
     assert(sources[0].url_index == -1 && sources[1].url_index == -1 && sources[2].url_index == -1);
 }
 
+static void check_url_templates(const char *text, const char *base, int32_t tracks, int32_t expected_groups)
+{
+    enum { capacity = count };
+    const mpd_hls_live_text input = view(text), effective = view(base);
+    mpd_hls_streamed_master_ref eager_tracks[capacity], lazy_tracks[capacity];
+    mpd_hls_resolved_url rows[capacity];
+    uint8_t bytes[2048], shared[2048];
+    const mpd_hls_url_workspace urls = {rows, capacity, bytes, sizeof(bytes)};
+    mpd_hls_streamed_master eager, lazy, measured;
+    assert(mpd_hls_read_streamed_master_utf8(input.bytes, input.length, effective.bytes, effective.length,
+        eager_tracks, capacity, &urls, &eager) == 0);
+    assert(mpd_hls_read_streamed_master_utf8(input.bytes, input.length, effective.bytes, effective.length,
+        NULL, 0, NULL, &measured) == 0);
+    assert(measured.document.playlist.track_count == tracks && measured.document.url_count == 0);
+    assert(mpd_hls_read_streamed_master_utf8(input.bytes, input.length, effective.bytes, effective.length,
+        lazy_tracks, tracks, NULL, &lazy) == 0);
+    assert(lazy.document.playlist.track_count == tracks && lazy.document.url_count == 0 && lazy.document.url_bytes == 0);
+
+    mpd_hls_source_group groups[capacity];
+    mpd_hls_source_ref sources[capacity];
+    mpd_hls_source_scratch scratch[capacity];
+    mpd_hls_source_url_template templates[capacity];
+    const int32_t groups_written = mpd_hls_group_yandex_sources_utf8(&lazy, NULL, effective,
+        groups, sources, scratch, tracks);
+    assert(groups_written == expected_groups);
+    const int32_t size = mpd_hls_prepare_source_urls_utf8(&lazy, effective, groups, groups_written, NULL, NULL, 0);
+    assert(size >= 0 && (size_t)size <= sizeof(shared) && size < eager.document.url_bytes);
+    assert(mpd_hls_prepare_source_urls_utf8(&lazy, effective, groups, groups_written, templates, shared, size) == size);
+
+    for (int32_t row = 0; row < eager.document.url_count; ++row) {
+        assert(rows[row].kind == MPD_HLS_URL_TRACK);
+        const int32_t source = rows[row].source_index;
+        const mpd_hls_source_url_template *entry = templates + sources[source].group;
+        const mpd_hls_live_text workspace = {shared, size};
+        uint8_t old_url[512], new_url[512];
+        const mpd_hls_live_text stored = {bytes + rows[row].url.start, rows[row].url.length};
+        const int32_t length = mpd_hls_write_prefixed_url_utf8(eager.url_prefix, stored, old_url, sizeof(old_url));
+        assert(length > 0);
+        assert(mpd_hls_write_source_url_utf8(&lazy, effective, source, entry, workspace, NULL, 0) == length);
+        memset(new_url, 0x5a, sizeof(new_url));
+        assert(mpd_hls_write_source_url_utf8(&lazy, effective, source, entry, workspace, new_url, length - 1) ==
+            MPD_HLS_CAPACITY);
+        assert(new_url[0] == 0x5a);
+        assert(mpd_hls_write_source_url_utf8(&lazy, effective, source, entry, workspace, new_url, length) == length);
+        assert(memcmp(old_url, new_url, (size_t)length) == 0);
+    }
+
+    if (text == master) {
+        request_state requests = {0};
+        int32_t index = groups[0].first_source;
+        uint8_t url[128];
+        for (int32_t i = 0; i < 2; ++i) {
+            const int32_t length = mpd_hls_write_source_url_utf8(&lazy, effective, index, templates,
+                (mpd_hls_live_text){shared, size}, url, sizeof(url));
+            load_url(url, length, &requests);
+            index = sources[index].next_source;
+        }
+        assert(requests.starts == 2 && requests.parses == 2 && requests.closes == 2);
+    }
+}
+
 int main(void)
 {
     check_catalog(provider, true);
     check_catalog(generic, false);
     check_catalog("https://strm.yandex.ru.evil.example/movie/master.m3u8", false);
     check_in_band_groups();
+    check_url_templates(master, provider, count, 11);
+    check_url_templates("#EXTM3U\n"
+        "#EXT-X-STREAM-INF:BANDWIDTH=2000000\n../movie/v.m3u8?redundant=0001&session=s#part\n"
+        "#EXT-X-STREAM-INF:BANDWIDTH=2000000\n../movie/v.m3u8?session=s&redundant=1002#part\n"
+        "#EXT-X-STREAM-INF:BANDWIDTH=3000000\n?redundant=1#part\n"
+        "#EXT-X-STREAM-INF:BANDWIDTH=3000000\n?redundant=2#part\n",
+        "https://strm.yandex.ru/index/master.m3u8?base=1", 4, 2);
     puts("Equivalent HLS source alternatives group without changing requests or dropping rendition choices");
 }

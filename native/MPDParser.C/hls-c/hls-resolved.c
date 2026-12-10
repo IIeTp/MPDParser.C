@@ -266,17 +266,21 @@ static int32_t stream_master(const uint8_t *source, int32_t length, url_writer *
             mpd_hls_streamed_master_ref track;
             const hls_master_event role = read_master_track_ref(source, events + i, measured.events + i, &pending, &track);
             if (role == master_track_reference) {
-                if (writer->work) {
+                if (tracks) {
                     if (measured.tracks == track_capacity)
                         return MPD_HLS_CAPACITY;
                     tracks[measured.tracks] = track;
+                } else if (writer && writer->work) {
+                    return MPD_HLS_CAPACITY;
                 }
-                const int32_t status = write_url(writer, source, track.track.uri, MPD_HLS_URL_TRACK,
-                    measured.tracks);
-                if (status < 0)
-                    return status;
+                if (writer) {
+                    const int32_t status = write_url(writer, source, track.track.uri, MPD_HLS_URL_TRACK,
+                        measured.tracks);
+                    if (status < 0)
+                        return status;
+                }
                 ++measured.tracks;
-            } else if (role == master_track_declaration) {
+            } else if (role == master_track_declaration || !writer) {
                 continue;
             } else if (!resume) {
                 mpd_hls_line uri;
@@ -304,6 +308,11 @@ static int32_t stream_master(const uint8_t *source, int32_t length, url_writer *
             }
         }
         measured.events += count;
+    }
+
+    if (!writer) {
+        *result = measured;
+        return 0;
     }
 
     // Auxiliary URLs follow all track URLs and share the same adjacent-reference cache.
@@ -353,14 +362,16 @@ int32_t mpd_hls_read_streamed_master_utf8(const uint8_t *source, int32_t length,
     if (!result)
         return MPD_HLS_INVALID;
     *result = (mpd_hls_streamed_master){0};
-    if (!valid_master_input(source, length, effective_url, url_length) || !valid_url_workspace(urls) ||
+    if (!valid_master_input(source, length, effective_url, url_length) || (urls && !valid_url_workspace(urls)) ||
         track_capacity < 0 || (track_capacity && !tracks))
         return MPD_HLS_INVALID;
 
     mpd_hls_streamed_master view = {.tracks = tracks};
-    url_writer writer = make_url_writer(effective_url, url_length, urls, &view.url_prefix);
+    url_writer writer;
+    if (urls)
+        writer = make_url_writer(effective_url, url_length, urls, &view.url_prefix);
     mpd_hls_master_storage used;
-    const int32_t status = stream_master(source, length, &writer, tracks, track_capacity, &used);
+    const int32_t status = stream_master(source, length, urls ? &writer : NULL, tracks, track_capacity, &used);
     if (status < 0)
         return status;
     view.document = (mpd_hls_resolved_document){
