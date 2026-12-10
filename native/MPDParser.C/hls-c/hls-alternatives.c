@@ -98,16 +98,21 @@ static uint64_t uri_hash(mpd_url_span uri, mpd_hls_line omit, int32_t kind)
 
 static bool same_uri(mpd_url_span a, mpd_hls_line skip_a, mpd_url_span b, mpd_hls_line skip_b)
 {
-    const size_t start_a = (size_t)skip_a.start, start_b = (size_t)skip_b.start;
+    if (skip_a.start > skip_b.start) {
+        const mpd_url_span uri = a;
+        const mpd_hls_line skip = skip_a;
+        a = b;
+        skip_a = skip_b;
+        b = uri;
+        skip_b = skip;
+    }
+    const size_t first = (size_t)skip_a.start, second = (size_t)skip_b.start;
     const size_t omit_a = (size_t)skip_a.length, omit_b = (size_t)skip_b.length;
     const size_t length = a.length - omit_a;
     if (length != b.length - omit_b)
         return false;
-    const size_t first = start_a < start_b ? start_a : start_b;
-    const size_t second = start_a < start_b ? start_b : start_a;
     return mpd_bytes_equal(a.bytes, b.bytes, first) &&
-        mpd_bytes_equal(a.bytes + first + (first == start_a ? omit_a : 0),
-            b.bytes + first + (first == start_b ? omit_b : 0), second - first) &&
+        mpd_bytes_equal(a.bytes + first + omit_a, b.bytes + first, second - first) &&
         mpd_bytes_equal(a.bytes + second + omit_a, b.bytes + second + omit_b, length - second);
 }
 
