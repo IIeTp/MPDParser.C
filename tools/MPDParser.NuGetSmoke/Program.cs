@@ -5,7 +5,7 @@ internal static class Program
     [DllImport("mpdparser_c", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
     private static extern int mpd_validate_utf8([In] byte[] input, int length);
 
-    private static void Main(string[] args)
+    private static async Task Main(string[] args)
     {
         string runtimeIdentifier = RuntimeInformation.RuntimeIdentifier;
         if (args.Length != 1 || args[0] != runtimeIdentifier)
@@ -22,5 +22,6 @@ internal static class Program
         }
 
         Console.WriteLine($"NuGet P/Invoke check passed on {runtimeIdentifier}.");
+        await HlsSessionCheck.RunAsync().ConfigureAwait(false);
     }
 }
