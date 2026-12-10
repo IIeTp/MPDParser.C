@@ -14,7 +14,6 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
-    <SuppressDependenciesWhenPacking>true</SuppressDependenciesWhenPacking>
     <NativeAssets Condition="'$(NativeAssets)' == ''">../.artifacts/native</NativeAssets>
   </PropertyGroup>
   <ItemGroup>
