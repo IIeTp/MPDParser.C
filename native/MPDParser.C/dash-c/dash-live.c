@@ -3,6 +3,7 @@
 #include "../mpd-utf8.h"
 #include "../mpd-date-time.h"
 #include "../mpd-bytes.h"
+#include "../mpd-log-internal.h"
 
 #include <stdckdint.h>
 
@@ -376,16 +377,28 @@ static int32_t read_snapshot(const uint8_t *source, int32_t length, int32_t max_
     return 0;
 }
 
+static int32_t log_snapshot(int32_t status, const mpd_dash_snapshot *result)
+{
+    if (status < 0)
+        return mpd_log_result(MPD_LOG_DASH, status, MPD_LOG_DEBUG, "dash", "DASH snapshot");
+    const char *event = status == MPD_DASH_SNAPSHOT_REUSED ? "Reusing DASH snapshot" : "Parsed DASH snapshot";
+    mpd_log_values(MPD_LOG_DEBUG, "dash", event, "tracks", result->document.track_count,
+        "bytes", result->document.source_length);
+    return status;
+}
+
 int32_t mpd_dash_read_snapshot_utf8(const uint8_t *source, int32_t length, int32_t max_items,
     const mpd_dash_workspace *workspace, const mpd_dash_snapshot *previous, mpd_dash_snapshot *result)
 {
-    return read_snapshot(source, length, max_items, workspace, previous, 0, NULL, NULL, result);
+    const int32_t status = read_snapshot(source, length, max_items, workspace, previous, 0, NULL, NULL, result);
+    return log_snapshot(status, result);
 }
 
 int32_t mpd_dash_read_sparse_snapshot_utf8(const uint8_t *source, int32_t length, int32_t max_items,
     const mpd_dash_workspace *workspace, const mpd_dash_snapshot *previous, mpd_dash_snapshot *result)
 {
-    return read_snapshot(source, length, max_items, workspace, previous, sparse_snapshot_tag, NULL, NULL, result);
+    const int32_t status = read_snapshot(source, length, max_items, workspace, previous, sparse_snapshot_tag, NULL, NULL, result);
+    return log_snapshot(status, result);
 }
 
 int32_t dash_read_projected_xml_snapshot(const uint8_t *source, int32_t length, int32_t max_items,

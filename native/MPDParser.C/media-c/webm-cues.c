@@ -1,4 +1,5 @@
 #include "mpd_media.h"
+#include "../mpd-log-internal.h"
 
 enum {
     WEBM_MISSING = -1,
@@ -137,7 +138,7 @@ static int32_t classify_absent(const uint8_t *input, int32_t length)
     return mpd_contains_be32_marker(input, length, UINT32_C(0x1c53bb6b)) ? WEBM_MALFORMED : WEBM_MISSING;
 }
 
-int32_t mpd_parse_webm_cues_window(const uint8_t *input, int32_t length, int64_t range_start,
+static int32_t parse_webm_cues_window(const uint8_t *input, int32_t length, int64_t range_start,
     mpd_webm_range *ranges, int32_t capacity, int32_t max_elements, int32_t max_ranges, int32_t max_depth,
     int32_t first, int32_t end_exclusive)
 {
@@ -166,6 +167,8 @@ int32_t mpd_parse_webm_cues_window(const uint8_t *input, int32_t length, int64_t
         if (element.id == WEBM_CUES) {
             cues_start = element.payload;
             cues_end = element.unknown_size ? length : element.end;
+            mpd_log_values(MPD_LOG_TRACE, "matroska", "Found Cues element",
+                "payload_offset", cues_start, "payload_size", cues_end - cues_start);
             break;
         }
 
@@ -240,4 +243,31 @@ int32_t mpd_parse_webm_cues_window(const uint8_t *input, int32_t length, int64_t
         ranges[written - 1].end = next_after_window > 0 ? media_start + (int64_t)next_after_window - 1 : file_end;
     }
     return written;
+}
+
+int32_t mpd_parse_webm_cues_window(const uint8_t *input, int32_t length, int64_t range_start,
+    mpd_webm_range *ranges, int32_t capacity, int32_t max_elements, int32_t max_ranges, int32_t max_depth,
+    int32_t first, int32_t end_exclusive)
+{
+    const int32_t status = parse_webm_cues_window(input, length, range_start, ranges, capacity, max_elements,
+        max_ranges, max_depth, first, end_exclusive);
+    switch (status) {
+    case WEBM_MISSING:
+        mpd_log_emit(MPD_LOG_TRACE, "matroska", "WebM Cues not found in the supplied bytes", status);
+        break;
+    case WEBM_CAPACITY:
+        mpd_log_emit(MPD_LOG_TRACE, "matroska", "WebM Cues workspace too small", status);
+        break;
+    case WEBM_LIMIT:
+        mpd_log_emit(MPD_LOG_ERROR, "matroska", "WebM Cues element, range or depth limit exceeded", status);
+        break;
+    case WEBM_MALFORMED:
+        mpd_log_emit(MPD_LOG_ERROR, "matroska", "Invalid WebM Cues data or arguments", status);
+        break;
+    default:
+        mpd_log_values(MPD_LOG_DEBUG, "matroska", "Parsed WebM Cues window",
+            "first", first, "ranges", status);
+        break;
+    }
+    return status;
 }

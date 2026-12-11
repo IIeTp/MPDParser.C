@@ -1,5 +1,6 @@
 #include "hls-expansion-lines.h"
 #include "mpd_hls.h"
+#include "../mpd-log-internal.h"
 
 static_assert(sizeof(mpd_hls_expansion_requirements) == 24 &&
     offsetof(mpd_hls_expansion_requirements, expanded_bytes) == 20, "HLS expansion requirements ABI");
@@ -179,7 +180,7 @@ static int32_t measure_variable_token(void *state, variable_token token)
     return 0;
 }
 
-int32_t mpd_hls_measure_expansion_utf8(const uint8_t *source, int32_t length,
+static int32_t measure_expansion(const uint8_t *source, int32_t length,
     const mpd_hls_variable_options *options, mpd_hls_variable *scratch, int32_t scratch_capacity,
     mpd_hls_expansion_requirements *result)
 {
@@ -222,6 +223,19 @@ int32_t mpd_hls_measure_expansion_utf8(const uint8_t *source, int32_t length,
         measurement.sizes.expanded_bytes = (int32_t)measurement.expanded_length;
     *result = measurement.sizes;
     return 0;
+}
+
+int32_t mpd_hls_measure_expansion_utf8(const uint8_t *source, int32_t length,
+    const mpd_hls_variable_options *options, mpd_hls_variable *scratch, int32_t scratch_capacity,
+    mpd_hls_expansion_requirements *result)
+{
+    const int32_t status = measure_expansion(source, length, options, scratch, scratch_capacity, result);
+    if (status < 0)
+        return mpd_log_result(MPD_LOG_HLS_VARIABLES, status, MPD_LOG_TRACE, "hls.variables", "HLS variable expansion sizing");
+    if (result->edits)
+        mpd_log_values(MPD_LOG_TRACE, "hls.variables", "Measured HLS variable expansion",
+            "substitutions", result->edits, "expanded_bytes", result->expanded_bytes);
+    return status;
 }
 
 typedef struct {
@@ -303,7 +317,7 @@ static int32_t prepare_expansion_utf8(const uint8_t *source, int32_t length,
     return 0;
 }
 
-int32_t mpd_hls_expand_with_context_utf8(const uint8_t *source, int32_t length,
+static int32_t expand_with_context(const uint8_t *source, int32_t length,
     const mpd_hls_variable_options *options, const mpd_hls_variable_workspace *work, mpd_hls_expansion *result)
 {
     if (!result)
@@ -328,6 +342,18 @@ int32_t mpd_hls_expand_with_context_utf8(const uint8_t *source, int32_t length,
     }
     *result = (mpd_hls_expansion){source, prepared.expanded_bytes, prepared.variable_count};
     return 0;
+}
+
+int32_t mpd_hls_expand_with_context_utf8(const uint8_t *source, int32_t length,
+    const mpd_hls_variable_options *options, const mpd_hls_variable_workspace *work, mpd_hls_expansion *result)
+{
+    const int32_t status = expand_with_context(source, length, options, work, result);
+    if (status < 0)
+        return mpd_log_result(MPD_LOG_HLS_VARIABLES, status, MPD_LOG_TRACE, "hls.variables", "HLS variable expansion");
+    if (result->source != source)
+        mpd_log_values(MPD_LOG_DEBUG, "hls.variables", "Expanded playlist variables",
+            "input_bytes", length, "output_bytes", result->source_length);
+    return status;
 }
 
 typedef struct {
@@ -461,8 +487,8 @@ static int32_t expand_source_token(void *context, variable_token token)
     return replay->length > replay->capacity ? MPD_HLS_CAPACITY : 0;
 }
 
-int32_t hls_expand_source_block(hls_source_expansion *state, bool restart, const uint8_t *raw, int32_t raw_length,
-    const uint8_t **expanded, int32_t *expanded_length)
+int32_t hls_expand_source_block(hls_source_expansion *state, bool restart, bool raw_validated,
+    const uint8_t *raw, int32_t raw_length, const uint8_t **expanded, int32_t *expanded_length)
 {
     if (restart) {
         if (!valid_variable_options(&state->options))
@@ -470,7 +496,7 @@ int32_t hls_expand_source_block(hls_source_expansion *state, bool restart, const
         state->expanded_length = 0;
         state->variable_count = state->query_used = state->definition_bytes = 0;
     }
-    if (mpd_validate_utf8(raw, raw_length) < 0)
+    if (!raw_validated && mpd_validate_utf8(raw, raw_length) < 0)
         return MPD_HLS_INVALID;
     state->expanded_length += raw_length;
     const mpd_hls_source_variable_workspace *work = state->workspace;

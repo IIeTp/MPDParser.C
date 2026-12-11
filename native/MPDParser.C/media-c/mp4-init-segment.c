@@ -1,4 +1,5 @@
 #include "mpd_media.h"
+#include "../mpd-log-internal.h"
 
 enum {
     MPD_INIT_ESDS_CAPACITY = 4,
@@ -247,7 +248,7 @@ static int read_track(mpd_init_reader *reader, mpd_init_box parent, mpd_init_tra
     return reader->status == MPD_BOX_SUCCESS;
 }
 
-int32_t mpd_parse_mp4_init_segment(const uint8_t *input, int32_t length, int32_t max_depth,
+static int32_t read_mp4_init_segment(const uint8_t *input, int32_t length, int32_t max_depth,
     int32_t max_boxes, int32_t max_pssh_bytes, mpd_esds_frame *frames, int32_t frame_capacity,
     mpd_init_segment *result, mpd_init_track *tracks, int32_t track_capacity)
 {
@@ -270,6 +271,7 @@ int32_t mpd_parse_mp4_init_segment(const uint8_t *input, int32_t length, int32_t
             break;
         case MPD_FOURCC('m', 'o', 'o', 'v'):
             movie = box;
+            mpd_log_values(MPD_LOG_TRACE, "mov", "Found moov box", "payload_offset", box.offset, "payload_size", box.length);
             break;
         case MPD_FOURCC('p', 's', 's', 'h'):
             read_pssh(&reader, box, result);
@@ -316,4 +318,17 @@ int32_t mpd_parse_mp4_init_segment(const uint8_t *input, int32_t length, int32_t
         return reader.status;
 
     return result->track_count > track_capacity ? MPD_BOX_CAPACITY : MPD_BOX_SUCCESS;
+}
+
+int32_t mpd_parse_mp4_init_segment(const uint8_t *input, int32_t length, int32_t max_depth,
+    int32_t max_boxes, int32_t max_pssh_bytes, mpd_esds_frame *frames, int32_t frame_capacity,
+    mpd_init_segment *result, mpd_init_track *tracks, int32_t track_capacity)
+{
+    const int32_t status = read_mp4_init_segment(input, length, max_depth, max_boxes, max_pssh_bytes,
+        frames, frame_capacity, result, tracks, track_capacity);
+    if (status != MPD_BOX_SUCCESS)
+        return mpd_log_result(MPD_LOG_BOX, status, MPD_LOG_DEBUG, "mov", "MP4 initialization segment");
+    mpd_log_values(MPD_LOG_DEBUG, "mov", "Parsed MP4 initialization segment",
+        "tracks", result->track_count, "timescale", result->timescale);
+    return status;
 }

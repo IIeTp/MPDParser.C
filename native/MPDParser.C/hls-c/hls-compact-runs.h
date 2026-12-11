@@ -44,7 +44,8 @@ static inline bool hls_compact_run_row(const mpd_hls_compact_run *run, int32_t o
     *row = (mpd_hls_live_segment){
         .duration = run->duration, .sequence = geometry.sequence, .program_date_time = run->program_date_time,
         .range = geometry.range, .discontinuity = run->discontinuity, .part_index = geometry.part_index,
-        .map = run->map, .key = run->key, .flags = run->flags
+        .map = run->map, .key = run->key, .flags = run->flags,
+        .declared_bitrate_kbps = run->part_index < 0 ? run->bitrate_kbps : 0
     };
     return true;
 }
@@ -53,7 +54,8 @@ static inline bool hls_compact_run_row(const mpd_hls_compact_run *run, int32_t o
 static inline bool hls_compact_metadata_matches(const mpd_hls_compact_run *run, const mpd_hls_live_segment *row)
 {
     return run->program_date_time == row->program_date_time && run->discontinuity == row->discontinuity &&
-        run->map == row->map && run->key == row->key && run->flags == row->flags;
+        run->map == row->map && run->key == row->key && run->flags == row->flags &&
+        (row->part_index >= 0 || run->bitrate_kbps == row->declared_bitrate_kbps);
 }
 
 static inline bool hls_compact_extend_geometry(mpd_hls_compact_run *run, int32_t index, const mpd_hls_live_segment *row)
@@ -100,7 +102,8 @@ static inline mpd_hls_compact_run hls_compact_start_run(const mpd_hls_live_segme
         .first = index, .parts_per_sequence = row->part_index < 0 ? 0 : -1,
         .sequence = row->sequence, .program_date_time = row->program_date_time, .duration = row->duration,
         .range = row->range, .discontinuity = row->discontinuity, .part_index = row->part_index,
-        .map = row->map, .key = row->key, .flags = row->flags
+        .map = row->map, .key = row->key, .flags = row->flags,
+        .bitrate_kbps = row->declared_bitrate_kbps
     };
 }
 

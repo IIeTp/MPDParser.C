@@ -43,7 +43,7 @@ typedef struct {
     int32_t variable_count, query_used, definition_bytes;
 } hls_source_expansion;
 
-int32_t hls_expand_source_block(hls_source_expansion *state, bool restart, const uint8_t *raw, int32_t raw_length,
-    const uint8_t **expanded, int32_t *expanded_length);
+int32_t hls_expand_source_block(hls_source_expansion *state, bool restart, bool raw_validated,
+    const uint8_t *raw, int32_t raw_length, const uint8_t **expanded, int32_t *expanded_length);
 
 #endif

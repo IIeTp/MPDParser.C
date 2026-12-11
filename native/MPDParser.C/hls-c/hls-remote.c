@@ -1,4 +1,5 @@
 #include "../mpd-hls-remote.h"
+#include "../mpd-log-internal.h"
 #include "../mpd-url-internal.h"
 #include "mpd_hls.h"
 
@@ -53,6 +54,9 @@ static int32_t visit_media(const mpd_hls_loaded_playlist *playlist, int32_t trac
 {
     mpd_hls_compact_snapshot snapshot;
     const int32_t status = read_media(playlist, variables, work, &snapshot);
+    if (status != 0 && track >= 0)
+        mpd_log_fields(MPD_LOG_WARNING, "hls.remote", "Could not parse child HLS playlist", status,
+            "track", track, NULL, 0);
     const int32_t reported = visitor->media(visitor->context, track, playlist->effective_url, status,
         status == 0 ? &snapshot : NULL);
     if (reported != 0)
@@ -64,16 +68,24 @@ static int32_t visit_child(const mpd_hls_playlist_loader *loader, mpd_hls_live_t
     const mpd_hls_variable_options *variables, const mpd_hls_remote_workspace *work,
     const mpd_hls_remote_visitor *visitor)
 {
-    if (!absolute_url(url))
+    if (!absolute_url(url)) {
+        mpd_log_fields(MPD_LOG_WARNING, "hls.remote", "Child HLS playlist address is not absolute", MPD_HLS_INVALID,
+            "track", track, NULL, 0);
         return visitor->media(visitor->context, track, url, MPD_HLS_INVALID, NULL);
+    }
     mpd_hls_loaded_playlist child = {0};
     int32_t status = loader->open(loader->context, url, &child);
-    if (status != 0)
+    if (status != 0) {
+        mpd_log_fields(MPD_LOG_WARNING, "hls.remote", "Could not open child HLS playlist", status, "track", track, NULL, 0);
         return visitor->media(visitor->context, track, url, status, NULL);
+    }
     if (valid_playlist(&child))
         status = visit_media(&child, track, variables, work, visitor);
-    else
+    else {
+        mpd_log_fields(MPD_LOG_WARNING, "hls.remote", "Invalid response for child HLS playlist", MPD_HLS_INVALID,
+            "track", track, NULL, 0);
         status = visitor->media(visitor->context, track, url, MPD_HLS_INVALID, NULL);
+    }
     if (loader->close)
         loader->close(loader->context, &child);
     return status;
@@ -171,8 +183,10 @@ int32_t mpd_hls_parse_url_utf8(const uint8_t *url, int32_t url_length, bool reso
 
     mpd_hls_loaded_playlist root = {0};
     int32_t status = loader->open(loader->context, request, &root);
-    if (status != 0)
+    if (status != 0) {
+        mpd_log_emit(MPD_LOG_ERROR, "hls.remote", "Load HLS root playlist", status);
         return status;
+    }
     status = MPD_HLS_INVALID;
     if (valid_playlist(&root)) {
         const int32_t kind = mpd_classify_hls_playlist_utf8(root.body.bytes, root.body.length,
@@ -186,6 +200,7 @@ int32_t mpd_hls_parse_url_utf8(const uint8_t *url, int32_t url_length, bool reso
     }
     if (loader->close)
         loader->close(loader->context, &root);
+    mpd_log_emit(status == 0 ? MPD_LOG_DEBUG : MPD_LOG_ERROR, "hls.remote", "Read remote HLS playlists", status);
     return status;
 }
 
@@ -203,10 +218,13 @@ int32_t mpd_hls_remote_start_utf8(const uint8_t *url, int32_t url_length, const 
         !workspace || !observer || !observer->media || !absolute_url(request))
         return MPD_HLS_INVALID;
     const int32_t status = loader->start(loader->context, 0, request);
-    if (status != 0)
+    if (status != 0) {
+        mpd_log_emit(MPD_LOG_ERROR, "hls.remote", "Start HLS root request", status);
         return checked_status(status);
+    }
     *operation = (mpd_hls_remote_operation){.loader = loader, .workspace = workspace,
         .observer = observer, .root_pending = true};
+    mpd_log_emit(MPD_LOG_DEBUG, "hls.remote", "Started HLS root request", 0);
     return MPD_HLS_REMOTE_PENDING;
 }
 
@@ -227,7 +245,7 @@ void mpd_hls_remote_cancel(mpd_hls_remote_operation *operation)
 static int32_t end_operation(mpd_hls_remote_operation *operation, int32_t status)
 {
     mpd_hls_remote_cancel(operation);
-    return status;
+    return mpd_log_result(MPD_LOG_HLS, status, MPD_LOG_DEBUG, "hls.remote", "Remote HLS operation");
 }
 
 static int32_t advance_root(mpd_hls_remote_operation *operation)
@@ -281,6 +299,9 @@ static int32_t start_children(mpd_hls_remote_operation *operation)
         operation->row[index] = position;
         operation->load_status[index] = absolute_url(url) ?
             checked_status(loader->start(loader->context, index + 1, url)) : MPD_HLS_INVALID;
+        if (operation->load_status[index] == 0)
+            mpd_log_values(MPD_LOG_DEBUG, "hls.remote", "Opened HLS child request",
+                "track", row->source_index, "slot", index + 1);
         ++operation->count;
     }
     return 0;
@@ -314,6 +335,9 @@ static int32_t advance_child(mpd_hls_remote_operation *operation)
         if (status == 0)
             status = MPD_HLS_INVALID;
     }
+    if (status != 0)
+        mpd_log_fields(MPD_LOG_WARNING, "hls.remote", "Could not load or parse child HLS playlist", status,
+            "track", row->source_index, "slot", index + 1);
     return checked_status(observer->media(observer->context, row->source_index, url, status,
         status == 0 ? &snapshot : NULL));
 }

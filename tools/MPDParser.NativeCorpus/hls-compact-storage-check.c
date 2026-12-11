@@ -499,6 +499,40 @@ static bool changing_part_period(const media_test_api *api)
         row.sequence == 4 && row.part_index == 2 && (row.flags & MPD_HLS_LIVE_SUPERSEDED);
 }
 
+static bool bitrate_runs(const media_test_api *api)
+{
+    static const uint8_t input[] = "#EXTM3U\n#EXT-X-TARGETDURATION:4\n"
+        "#EXTINF:4,\nchunk.mp4\n"
+        "#EXT-X-BITRATE:1200\n#EXTINF:4,\nchunk.mp4\n#EXTINF:4,\nchunk.mp4\n"
+        "#EXT-X-BITRATE:2400\n#EXTINF:4,\nchunk.mp4\n";
+    mpd_hls_media_storage plan;
+    if (api->measure(input, sizeof input - 1, run_base, sizeof run_base - 1, &plan) != 0 ||
+        plan.rows.segments != 4 || plan.segment_runs != 3 || plan.segment_urls != 0) {
+        fputs("HLS bitrate changes must split segment runs.\n", stderr);
+        return false;
+    }
+
+    uint8_t bytes[128];
+    mpd_hls_compact_run timing[3];
+    if ((uint32_t)plan.text_bytes > sizeof bytes)
+        return false;
+    const mpd_hls_compact_workspace workspace = {
+        .media = {.bytes = bytes, .byte_capacity = plan.text_bytes},
+        .segments = {.runs = timing, .capacity = 4, .run_capacity = plan.segment_runs}
+    };
+    mpd_hls_compact_snapshot view;
+    if (read_runs(api, input, sizeof input - 1, &workspace, NULL, &view) != 0 || view.segments.run_count != 3)
+        return false;
+    static const uint32_t expected[] = {0, 1200, 1200, 2400};
+    for (int32_t i = 0; i < 4; ++i) {
+        mpd_hls_live_segment row;
+        if (api->write_row(&view, false, i, &row, NULL, 0) <= 0 ||
+            mpd_hls_segment_bitrate_kbps(&row) != expected[i] || (row.flags & MPD_HLS_LIVE_SUPERSEDED))
+            return false;
+    }
+    return true;
+}
+
 int test_main(int argc, test_path_char **argv)
 {
     if (argc != 2)
@@ -556,7 +590,7 @@ int test_main(int argc, test_path_char **argv)
         return 1;
     const media_test_api api = {measure, read, measure_packed, read_packed, write_row, write_url};
     if (!large_run(&api, false) || !large_run(&api, true) || !changing_runs(&api) ||
-        !changing_part_period(&api) || !superseded_parts(&api))
+        !changing_part_period(&api) || !superseded_parts(&api) || !bitrate_runs(&api))
         return 1;
     puts("HLS exact arena test passed");
     return 0;

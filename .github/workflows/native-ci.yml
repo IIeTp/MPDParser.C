@@ -176,8 +176,18 @@ jobs:
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
+          name: package-check-${{ matrix.rid }}
+          path: ${{ runner.temp }}/mpdparser-c-checks/logging-check*
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
           name: ${{ matrix.rid }}
-          path: ${{ env.NATIVE_LIBRARY }}
+          path: |
+            ${{ env.NATIVE_LIBRARY }}
+            ${{ env.NATIVE_BUILD }}/*.lib
           if-no-files-found: error
           retention-days: 7
           overwrite: true
@@ -267,7 +277,9 @@ jobs:
           if ($env:RELEASE_VERSION -and $env:RELEASE_VERSION -cnotmatch '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$') {
               throw 'Release version must be a stable three-component version.'
           }
-          dotnet pack packaging/MPDParser.C.csproj -c Release -o "$env:RUNNER_TEMP/packages" "-p:PackageVersion=$env:PACKAGE_VERSION" "-p:NativeAssets=$env:RUNNER_TEMP/native-assets"
+          dotnet restore packaging/MPDParser.C.csproj
+          if ($LASTEXITCODE -ne 0) { throw 'NuGet packaging restore failed.' }
+          dotnet pack packaging/MPDParser.C.csproj --no-build -c Release -o "$env:RUNNER_TEMP/packages" "-p:PackageVersion=$env:PACKAGE_VERSION" "-p:NativeAssets=$env:RUNNER_TEMP/native-assets"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: MPDParser.C-nuget
@@ -276,7 +288,7 @@ jobs:
           overwrite: true
 
   nuget-smoke:
-    name: NuGet P/Invoke (${{ matrix.rid }})
+    name: NuGet native smoke (${{ matrix.rid }})
     needs: pack
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 10
@@ -284,21 +296,32 @@ jobs:
       fail-fast: false
       matrix: *runtime-matrix
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          persist-credentials: false
-      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
-        with:
-          dotnet-version: 10.0.x
+          name: package-check-${{ matrix.rid }}
+          path: ${{ runner.temp }}/checks
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: MPDParser.C-nuget
           path: ${{ runner.temp }}/packages
-      - name: Restore package and call native code
-        env:
-          MpdParserPackageVersion: ${{ env.PACKAGE_VERSION }}
+      - name: Extract package and call native C API
         run: |
-          $project = 'tools/MPDParser.NuGetSmoke/MPDParser.NuGetSmoke.csproj'
-          dotnet restore $project --source "$env:RUNNER_TEMP/packages" --packages "$env:RUNNER_TEMP/nuget-packages"
-          if ($LASTEXITCODE -ne 0) { throw 'NuGet restore failed.' }
-          dotnet run --project $project -c Release --no-restore -- ${{ matrix.rid }}
+          $package = Join-Path $env:RUNNER_TEMP "packages/MPDParser.C.$env:PACKAGE_VERSION.nupkg"
+          $root = Join-Path $env:RUNNER_TEMP 'native-package'
+          [IO.Compression.ZipFile]::ExtractToDirectory($package, $root)
+          $include = Join-Path $root 'build/native/include'
+          foreach ($header in 'mpdparser.h','mpd-hls-session.h','mpd-log-stderr.h','dash-c/mpd_dash.h','hls-c/mpd_hls_utf8.h') {
+              if (!(Test-Path -LiteralPath "$include/$header" -PathType Leaf)) { throw "Missing C header $header." }
+          }
+          if ($IsWindows -and !(Test-Path -LiteralPath "$root/build/native/${{ matrix.rid }}/lib/mpdparser.lib" -PathType Leaf)) {
+              throw 'Missing Windows import library.'
+          }
+          if ((Test-Path -LiteralPath "$root/lib") -or (Test-Path -LiteralPath "$root/ref")) {
+              throw 'The C package contains managed assets.'
+          }
+          $checkName = if ($IsWindows) { 'checks/logging-check.exe' } else { 'checks/logging-check' }
+          $check = Join-Path $env:RUNNER_TEMP $checkName
+          if (!$IsWindows) { chmod +x $check }
+          $library = Join-Path $root 'runtimes/${{ matrix.rid }}/native/${{ matrix.library }}'
+          & $check $library
+          if ($LASTEXITCODE -ne 0) { throw 'Packaged native C API check failed.' }

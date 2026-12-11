@@ -2,6 +2,7 @@
 #include "../mpd-bytes.h"
 #include "../mpd-dash-live.h"
 #include "../mpd-decimal-integer.h"
+#include "../mpd-log-internal.h"
 #include "../mpd-url-internal.h"
 #include "../mpd-url-numeric.h"
 #include "../mpd-utf8.h"
@@ -4181,17 +4182,40 @@ static int32_t plan_snapshot_impl(const mpd_dash_snapshot *snapshot, int32_t ord
     return status;
 }
 
+static int32_t log_track_plan(int32_t status, int32_t ordinal, const mpd_dash_track_plan *result)
+{
+    if (status == MPD_DASH_UNSUPPORTED_DECLARATION) {
+        mpd_log_emit(MPD_LOG_ERROR, "dash.plan", "Unsupported DASH addressing or URL parameter declaration", status);
+        return status;
+    }
+    if (status < 0)
+        return mpd_log_result(MPD_LOG_DASH, status, MPD_LOG_DEBUG, "dash.plan", "DASH track plan");
+    const char *description;
+    switch (result->kind) {
+    case MPD_DASH_ADDRESS_TEMPLATE: description = "Planned DASH SegmentTemplate"; break;
+    case MPD_DASH_ADDRESS_LIST: description = "Planned DASH SegmentList"; break;
+    case MPD_DASH_ADDRESS_BASE: description = "Planned DASH SegmentBase"; break;
+    default: description = "Planned a single DASH media resource"; break;
+    }
+    mpd_log_values(MPD_LOG_DEBUG, "dash.plan", description, "track", ordinal, "segments", result->segment_count);
+    return status;
+}
+
 int32_t mpd_dash_plan_snapshot_track_with_list_utf8(const mpd_dash_snapshot *snapshot, int32_t ordinal,
     const mpd_dash_plan_options *options, const mpd_dash_plan_workspace *workspace,
     const mpd_dash_list_plan_workspace *list, mpd_dash_track_plan *result)
 {
-    return plan_snapshot_impl(snapshot, ordinal, options, workspace, list, NULL, NULL, NULL, NULL, NULL, NULL, NULL, false, result);
+    const int32_t status = plan_snapshot_impl(snapshot, ordinal, options, workspace, list, NULL, NULL, NULL,
+        NULL, NULL, NULL, NULL, false, result);
+    return log_track_plan(status, ordinal, result);
 }
 
 int32_t mpd_dash_plan_ordered_list_snapshot_track_utf8(const mpd_dash_snapshot *snapshot, int32_t ordinal,
     const mpd_dash_plan_options *options, const mpd_dash_plan_workspace *workspace, mpd_dash_track_plan *result)
 {
-    return plan_snapshot_impl(snapshot, ordinal, options, workspace, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, true, result);
+    const int32_t status = plan_snapshot_impl(snapshot, ordinal, options, workspace, NULL, NULL, NULL, NULL,
+        NULL, NULL, NULL, NULL, true, result);
+    return log_track_plan(status, ordinal, result);
 }
 
 static int32_t visit_template_track(const mpd_dash_snapshot *snapshot, int32_t ordinal,
@@ -4449,14 +4473,15 @@ int32_t mpd_dash_plan_source_track_utf8(const mpd_dash_stream_snapshot *snapshot
     const mpd_dash_list_plan_workspace *list, uint8_t *input, int32_t input_capacity, mpd_dash_track_plan *result)
 {
     if (!snapshot)
-        return MPD_DASH_INVALID;
+        return log_track_plan(MPD_DASH_INVALID, ordinal, result);
     if (!(snapshot->snapshot.live.reserved & dash_stream_snapshot_tag))
         return mpd_dash_plan_snapshot_track_with_list_utf8(&snapshot->snapshot, ordinal, options, workspace, list, result);
     if (!valid_stream_list_input(snapshot, input, input_capacity, true))
-        return MPD_DASH_INVALID;
+        return log_track_plan(MPD_DASH_INVALID, ordinal, result);
     const stream_list_input stream = {.snapshot = snapshot, .input = input, .input_capacity = input_capacity};
-    return plan_snapshot_impl(&snapshot->snapshot, ordinal, options, workspace, list, NULL, NULL, NULL, NULL,
+    const int32_t status = plan_snapshot_impl(&snapshot->snapshot, ordinal, options, workspace, list, NULL, NULL, NULL, NULL,
         &stream, NULL, NULL, false, result);
+    return log_track_plan(status, ordinal, result);
 }
 
 int32_t mpd_dash_plan_stream_affine_list_track_utf8(const mpd_dash_stream_snapshot *snapshot, int32_t ordinal,
@@ -5107,7 +5132,11 @@ int32_t mpd_dash_plan_compact_snapshot_track_utf8(const mpd_dash_snapshot *snaps
     const mpd_dash_plan_options *options, const mpd_dash_plan_workspace *workspace,
     const mpd_dash_compact_workspace *compact, mpd_dash_compact_plan *result)
 {
-    return plan_compact_snapshot_track(snapshot, ordinal, options, workspace, compact, NULL, result);
+    const int32_t status = plan_compact_snapshot_track(snapshot, ordinal, options, workspace, compact, NULL, result);
+    if (status < 0)
+        return mpd_log_result(MPD_LOG_DASH, status, MPD_LOG_DEBUG, "dash.plan", "Compact DASH track plan");
+    mpd_log_values(MPD_LOG_DEBUG, "dash.plan", "Planned compact DASH track", "track", ordinal, "runs", result->run_count);
+    return status;
 }
 
 static inline int32_t read_compact_values(int32_t count, int64_t first_number, const mpd_dash_compact_run *runs,
@@ -5313,8 +5342,13 @@ int32_t mpd_dash_plan_recipe_snapshot_track_reusing_runs_utf8(const mpd_dash_sna
     const mpd_dash_recipe_workspace *recipe, const mpd_dash_compact_run *previous_runs,
     int32_t previous_run_count, bool *reused_runs, mpd_dash_recipe_plan *result)
 {
-    return plan_recipe_snapshot_track(snapshot, ordinal, options, workspace, recipe, previous_runs,
+    const int32_t status = plan_recipe_snapshot_track(snapshot, ordinal, options, workspace, recipe, previous_runs,
         previous_run_count, reused_runs, NULL, false, result);
+    if (status < 0)
+        return mpd_log_result(MPD_LOG_DASH, status, MPD_LOG_DEBUG, "dash.plan", "DASH track recipe");
+    const char *event = reused_runs && *reused_runs ? "Planned DASH track recipe with retained runs" : "Planned DASH track recipe";
+    mpd_log_values(MPD_LOG_DEBUG, "dash.plan", event, "track", ordinal, "segments", result->track.segment_count);
+    return status;
 }
 
 int32_t dash_plan_sequence_recipe(const mpd_dash_snapshot *snapshot, int32_t ordinal,

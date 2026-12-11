@@ -82,7 +82,7 @@ static bool compact_fields_at(const mpd_hls_compact_run *run, int32_t ordinal,
     if (span && ((row->map >= 0 && (ckd_add(&row->map, row->map, span->map_delta) || row->map < 0)) ||
         (row->key >= 0 && (ckd_add(&row->key, row->key, span->key_delta) || row->key < 0))))
         return false;
-    if (ordinal - run->first < run->superseded_count)
+    if (row->part_index >= 0 && ordinal - run->first < run->superseded_count)
         row->flags |= MPD_HLS_LIVE_SUPERSEDED;
     return true;
 }
@@ -279,7 +279,7 @@ static int32_t visit_compact_media_range(const mpd_hls_compact_snapshot *snapsho
             mpd_hls_live_segment last;
             // With fixed metadata and no part grouping, the checked values
             // are monotone between the two endpoints.
-            if (candidate->parts_per_sequence == 0 && candidate->superseded_count == 0 &&
+            if (candidate->parts_per_sequence == 0 && candidate->part_index < 0 &&
                 compact_fields_at(candidate, ordinal, span, &linear) &&
                 compact_fields_at(candidate, end - 1, span, &last)) {
                 linear_rows = true;
@@ -469,7 +469,7 @@ int32_t mpd_hls_visit_compact_media_rows_utf8(const mpd_hls_compact_snapshot *sn
             mpd_hls_live_segment fields;
             // Range columns contain full segments and own their geometry.
             if (next <= ordinal || current->parts_per_sequence || current->range_step ||
-                current->superseded_count ||
+                current->part_index >= 0 ||
                 !compact_fields_at(current, ordinal, span, &fields))
                 return MPD_HLS_INVALID;
             const int32_t first_in_run = ordinal;

@@ -140,3 +140,17 @@ EXPORTS
     mpd_hls_group_yandex_sources_utf8 @174
     mpd_hls_prepare_source_urls_utf8 @175
     mpd_hls_write_source_url_utf8 @176
+    mpd_log_set_level @177
+    mpd_log_get_level @178
+    mpd_log_set_callback @179
+    mpd_hls_session_create @180
+    mpd_hls_session_destroy @181
+    mpd_hls_session_cancel @182
+    mpd_hls_session_get_catalog @183
+    mpd_hls_session_time_remaining @184
+    mpd_hls_session_tracks_related @185
+    mpd_hls_session_begin_catalog @186
+    mpd_hls_session_begin_load @187
+    mpd_hls_session_begin_retry @188
+    mpd_hls_session_advance @189
+    mpd_hls_session_results @190

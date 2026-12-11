@@ -34,7 +34,7 @@ typedef struct {
     const uint8_t *block;
     int32_t block_length;
     int32_t fetched, buffered, consumed, retained, borrowed, longest_media;
-    bool pending_uri, declaration_capacity;
+    bool pending_uri, declaration_capacity, raw_validated;
 } hls_source_reader;
 
 static bool source_overlap(const uint8_t *a, int32_t a_size, const uint8_t *b, int32_t b_size)
@@ -119,7 +119,7 @@ static int32_t next_source_block(hls_source_reader *reader, const uint8_t **begi
         reader->block = window;
         reader->block_length = complete;
         if (reader->expansion) {
-            const int32_t status = hls_expand_source_block(reader->expansion, first, window, complete,
+            const int32_t status = hls_expand_source_block(reader->expansion, first, reader->raw_validated, window, complete,
                 &reader->block, &reader->block_length);
             if (status < 0)
                 return status;
@@ -394,13 +394,15 @@ static bool source_workspaces_overlap(const mpd_hls_seekable_source *first, cons
 static int32_t read_seekable_media_events(live_state *state, const mpd_hls_seekable_source *source,
     hls_source_expansion *expansion, const uint8_t *effective_url, int32_t url_length)
 {
-    hls_source_reader reader = {.source = source, .expansion = expansion};
     source_media_visit *visit = (source_media_visit *)state->visit;
     const bool delta = visit && visit->history;
     const bool header_required = delta || (visit && visit->window);
     source_declaration_visit *declarations = visit && visit->media.declarations ? visit->media.declarations->context : NULL;
     const bool unprepared_visit = visit && visit->scan_source;
     const bool scan_source = delta || declarations || unprepared_visit;
+    // Prepared playback reuses the UTF-8 validation of the unchanged source.
+    const hls_source_reader initial = {.source = source, .expansion = expansion, .raw_validated = !scan_source};
+    hls_source_reader reader = initial;
     // History playback can overwrite a shared input window before we replay the update.
     const bool rewind = delta && (expansion || visit->history->expansion ||
         source_workspaces_overlap(source, &visit->history->source->prepared->source));
@@ -459,7 +461,7 @@ static int32_t read_seekable_media_events(live_state *state, const mpd_hls_seeka
         reader.pending_uri = false;
         status = 1;
     } else {
-        reader = (hls_source_reader){.source = source, .expansion = expansion};
+        reader = initial;
         status = next_source_block(&reader, &cursor, &end);
     }
     hls_source_scan scan = {.utf8 = true};
@@ -687,7 +689,8 @@ static int32_t prepare_media_source(const mpd_hls_seekable_source *source, hls_s
 int32_t mpd_hls_prepare_media_source_utf8(const mpd_hls_seekable_source *source,
     const uint8_t *effective_url, int32_t url_length, mpd_hls_prepared_media_source *prepared)
 {
-    return prepare_media_source(source, NULL, effective_url, url_length, prepared);
+    const int32_t status = prepare_media_source(source, NULL, effective_url, url_length, prepared);
+    return mpd_log_result(MPD_LOG_HLS, status, MPD_LOG_TRACE, "hls.media", "HLS source preparation");
 }
 
 int32_t mpd_hls_prepare_media_source_with_context_utf8(const mpd_hls_seekable_source *source,
@@ -695,13 +698,14 @@ int32_t mpd_hls_prepare_media_source_with_context_utf8(const mpd_hls_seekable_so
     mpd_hls_prepared_media_source *prepared)
 {
     if (!variables)
-        return prepare_media_source(source, NULL, effective_url, url_length, prepared);
+        return mpd_hls_prepare_media_source_utf8(source, effective_url, url_length, prepared);
     hls_source_expansion expansion = make_source_expansion(effective_url, url_length, variables->options,
         variables->workspace);
-    return prepare_media_source(source, &expansion, effective_url, url_length, prepared);
+    const int32_t status = prepare_media_source(source, &expansion, effective_url, url_length, prepared);
+    return mpd_log_result(MPD_LOG_HLS, status, MPD_LOG_TRACE, "hls.media", "HLS source preparation with variables");
 }
 
-int32_t mpd_hls_read_prepared_compact_media_source_utf8(const mpd_hls_prepared_media_source *prepared,
+static int32_t read_prepared_compact_media_source(const mpd_hls_prepared_media_source *prepared,
     const mpd_hls_compact_workspace *workspace,
     mpd_hls_compact_snapshot *result)
 {
@@ -718,6 +722,13 @@ int32_t mpd_hls_read_prepared_compact_media_source_utf8(const mpd_hls_prepared_m
     return read_compact_media(NULL, 0, &prepared->source, NULL, prepared->private_flags == source_direct_declarations,
         prepared->effective_url, prepared->url_length,
         NULL, &work, NULL, NULL, result);
+}
+
+int32_t mpd_hls_read_prepared_compact_media_source_utf8(const mpd_hls_prepared_media_source *prepared,
+    const mpd_hls_compact_workspace *workspace, mpd_hls_compact_snapshot *result)
+{
+    const int32_t status = read_prepared_compact_media_source(prepared, workspace, result);
+    return log_media(status, "HLS media playlist from source", status == 0 ? &result->media : NULL);
 }
 
 static int32_t visit_prepared_media_source(const mpd_hls_prepared_media_source *prepared, hls_source_expansion *expansion,
@@ -833,6 +844,7 @@ static void visit_history_row(void *context, bool part, int32_t ordinal, const m
         state->discontinuity = row->discontinuity;
         state->map = map;
         state->key = key;
+        state->bitrate_kbps = row->declared_bitrate_kbps;
         if (row->sequence == state->sequence - 1) {
             if ((row->flags & MPD_HLS_LIVE_HAS_RANGE) && row->url.length <= visit->rows->url_capacity) {
                 uint8_t *saved = visit->rows->segment_urls[*count & 1];
@@ -924,8 +936,9 @@ static int32_t visit_delta_source(const mpd_hls_seekable_source *source,
     }
     const mpd_hls_prepared_media_source update = {.source = *source, .effective_url = effective_url,
         .url_length = url_length, .private_flags = expansion ? source_context_supplied : 0};
-    return visit_prepared_media_source(&update, expansion, workspace, rows, NULL, input, NULL, false, NULL,
+    const int32_t status = visit_prepared_media_source(&update, expansion, workspace, rows, NULL, input, NULL, false, NULL,
         callback, context, result);
+    return log_media(status, "HLS delta playlist from source", result);
 }
 
 int32_t mpd_hls_visit_delta_source_utf8(const mpd_hls_seekable_source *source,
@@ -963,7 +976,9 @@ int32_t mpd_hls_visit_prepared_media_source_utf8(const mpd_hls_prepared_media_so
     const mpd_hls_live_workspace *workspace, const mpd_hls_stream_row_workspace *rows,
     mpd_hls_stream_row_fn callback, void *context, mpd_hls_live_snapshot *result)
 {
-    return visit_prepared_media_source(prepared, NULL, workspace, rows, NULL, NULL, NULL, false, NULL, callback, context, result);
+    const int32_t status = visit_prepared_media_source(prepared, NULL, workspace, rows, NULL, NULL, NULL, false, NULL,
+        callback, context, result);
+    return log_media(status, "HLS media playlist visited from source", result);
 }
 
 int32_t mpd_hls_visit_prepared_media_source_with_metadata_utf8(const mpd_hls_prepared_media_source *prepared,
@@ -977,7 +992,9 @@ int32_t mpd_hls_visit_prepared_media_source_with_metadata_utf8(const mpd_hls_pre
             *result = (mpd_hls_live_snapshot){0};
         return MPD_HLS_INVALID;
     }
-    return visit_prepared_media_source(prepared, NULL, workspace, rows, metadata, NULL, NULL, false, NULL, callback, context, result);
+    const int32_t status = visit_prepared_media_source(prepared, NULL, workspace, rows, metadata, NULL, NULL, false, NULL,
+        callback, context, result);
+    return log_media(status, "HLS media playlist and metadata from source", result);
 }
 
 int32_t mpd_hls_visit_media_source_with_context_utf8(const mpd_hls_seekable_source *source,
@@ -997,16 +1014,19 @@ int32_t mpd_hls_visit_media_source_with_context_utf8(const mpd_hls_seekable_sour
         const mpd_hls_prepared_media_source direct = {.source = *source, .effective_url = effective_url,
             .url_length = url_length,
             .private_flags = source_context_supplied | source_scan_during_visit | source_direct_declarations};
-        return visit_prepared_media_source(&direct, &expansion, workspace, rows, NULL, NULL, NULL, false, NULL,
+        const int32_t status = visit_prepared_media_source(&direct, &expansion, workspace, rows, NULL, NULL, NULL, false, NULL,
             callback, context, result);
+        return log_media(status, "HLS media playlist with variables from source", result);
     }
     mpd_hls_prepared_media_source prepared;
     const int32_t status = prepare_media_source(source, &expansion, effective_url, url_length, &prepared);
     if (status < 0) {
         *result = (mpd_hls_live_snapshot){0};
-        return status;
+        return mpd_log_result(MPD_LOG_HLS, status, MPD_LOG_TRACE, "hls.media", "HLS source preparation with variables");
     }
-    return visit_prepared_media_source(&prepared, &expansion, workspace, rows, NULL, NULL, NULL, false, NULL, callback, context, result);
+    const int32_t visited = visit_prepared_media_source(&prepared, &expansion, workspace, rows, NULL, NULL, NULL, false, NULL,
+        callback, context, result);
+    return log_media(visited, "HLS media playlist with variables from source", result);
 }
 
 int32_t mpd_hls_visit_media_source_with_declarations_utf8(const mpd_hls_seekable_source *source,
@@ -1033,8 +1053,9 @@ int32_t mpd_hls_visit_media_source_with_declarations_utf8(const mpd_hls_seekable
     visit.visit.context = &visit;
     const mpd_hls_prepared_media_source prepared = {.source = *source, .effective_url = effective_url,
         .url_length = url_length, .private_flags = source_direct_declarations};
-    return visit_prepared_media_source(&prepared, NULL, workspace, rows, NULL, NULL, NULL, false, &visit,
+    const int32_t status = visit_prepared_media_source(&prepared, NULL, workspace, rows, NULL, NULL, NULL, false, &visit,
         callback, context, result);
+    return log_media(status, "HLS media playlist and declarations from source", result);
 }
 
 [[gnu::noinline]] static int32_t finish_seekable_packed_storage(const mpd_hls_seekable_source *source,
@@ -1160,7 +1181,8 @@ static int32_t read_prepared_packed_media_source(const mpd_hls_prepared_packed_m
 int32_t mpd_hls_read_prepared_packed_media_source_utf8(const mpd_hls_prepared_packed_media_source *prepared,
     const mpd_hls_compact_workspace *workspace, mpd_hls_compact_snapshot *result)
 {
-    return read_prepared_packed_media_source(prepared, NULL, workspace, result);
+    const int32_t status = read_prepared_packed_media_source(prepared, NULL, workspace, result);
+    return log_media(status, "Packed HLS media playlist from source", status == 0 ? &result->media : NULL);
 }
 
 int32_t mpd_hls_read_prepared_packed_media_source_with_context_utf8(
@@ -1171,5 +1193,6 @@ int32_t mpd_hls_read_prepared_packed_media_source_with_context_utf8(
     hls_source_expansion expansion = {.workspace = expansion_workspace};
     if (options)
         expansion.options = *options;
-    return read_prepared_packed_media_source(prepared, &expansion, workspace, result);
+    const int32_t status = read_prepared_packed_media_source(prepared, &expansion, workspace, result);
+    return log_media(status, "Packed HLS media playlist with variables", status == 0 ? &result->media : NULL);
 }

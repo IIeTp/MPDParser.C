@@ -4,21 +4,21 @@
     <PackageId>MPDParser.C</PackageId>
     <VersionPrefix>0.0.2</VersionPrefix>
     <Authors>IIeTp</Authors>
-    <Description>Native C23 MPEG-DASH and HLS parser for .NET on Windows and Linux.</Description>
+    <Description>Native C23 MPEG-DASH and HLS parser for Windows and Linux.</Description>
     <PackageProjectUrl>https://github.com/IIeTp/MPDParser.C</PackageProjectUrl>
     <RepositoryUrl>https://github.com/IIeTp/MPDParser.C.git</RepositoryUrl>
     <RepositoryType>git</RepositoryType>
     <PackageReadmeFile>NuGet.md</PackageReadmeFile>
     <EnableDefaultItems>false</EnableDefaultItems>
-    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-    <ImplicitUsings>enable</ImplicitUsings>
-    <Nullable>enable</Nullable>
-    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <IncludeBuildOutput>false</IncludeBuildOutput>
+    <SuppressDependenciesWhenPacking>true</SuppressDependenciesWhenPacking>
     <NativeAssets Condition="'$(NativeAssets)' == ''">../.artifacts/native</NativeAssets>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="Hls/*.cs" />
     <None Include="NuGet.md" Pack="true" PackagePath="/" />
+    <None Include="../native/MPDParser.C/**/*.h" Pack="true" PackagePath="build/native/include/" />
+    <None Include="$(NativeAssets)/win-x64/mpdparser.lib" Pack="true" PackagePath="build/native/win-x64/lib/" />
+    <None Include="$(NativeAssets)/win-arm64/mpdparser.lib" Pack="true" PackagePath="build/native/win-arm64/lib/" />
     <None Include="$(NativeAssets)/win-x64/mpdparser_c.dll" Pack="true" PackagePath="runtimes/win-x64/native/" />
     <None Include="$(NativeAssets)/win-arm64/mpdparser_c.dll" Pack="true" PackagePath="runtimes/win-arm64/native/" />
     <None Include="$(NativeAssets)/linux-x64/libmpdparser_c.so" Pack="true" PackagePath="runtimes/linux-x64/native/" />

@@ -1,5 +1,6 @@
 #include "dash-xml-nesting.h"
 #include "dash-plan-internal.h"
+#include "../mpd-log-internal.h"
 
 int32_t mpd_scan_dash_xml_sparse_document_utf8(const uint8_t *source, int32_t length,
     mpd_xml_token *output, int32_t capacity);
@@ -71,6 +72,7 @@ static int32_t read_document(const uint8_t *source, int32_t length, int32_t max_
         if (written <= 0)
             return written < 0 ? written : MPD_DASH_INVALID;
 
+        const int32_t removed = length - written;
         source = clean;
         length = written;
         if (remove_one && cleanup == dash_c0_single_valid_xml &&
@@ -80,6 +82,9 @@ static int32_t read_document(const uint8_t *source, int32_t length, int32_t max_
         } else {
             count = scan(source, length, workspace->tokens, workspace->token_capacity);
         }
+        if (count > 0)
+            mpd_log_values(MPD_LOG_WARNING, "dash.xml", "Removed invalid XML control bytes",
+                "first_offset", first_control, "removed_bytes", removed);
     }
     if (count <= 0)
         return count < 0 ? count : MPD_DASH_INVALID;
@@ -150,8 +155,12 @@ static int32_t read_document(const uint8_t *source, int32_t length, int32_t max_
 int32_t mpd_dash_read_utf8(const uint8_t *source, int32_t length, int32_t max_items,
     const mpd_dash_workspace *workspace, mpd_dash_document *result)
 {
-    return read_document(source, length, max_items, workspace, mpd_scan_dash_xml_document_utf8,
+    const int32_t status = read_document(source, length, max_items, workspace, mpd_scan_dash_xml_document_utf8,
         NULL, NULL, NULL, result);
+    if (status < 0)
+        return mpd_log_result(MPD_LOG_DASH, status, MPD_LOG_DEBUG, "dash", "DASH document");
+    mpd_log_values(MPD_LOG_DEBUG, "dash", "Parsed DASH document", "tracks", result->track_count, "bytes", length);
+    return status;
 }
 
 int32_t dash_read_snapshot_document(const uint8_t *source, int32_t length, int32_t max_items,

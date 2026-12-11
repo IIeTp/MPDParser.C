@@ -6,6 +6,7 @@
 #include "hls-url-packed.h"
 #include "mpd_hls.h"
 #include "../mpd-bytes.h"
+#include "../mpd-log-internal.h"
 
 #include <float.h>
 #include <stdckdint.h>
@@ -22,8 +23,16 @@ enum {
     date_index_buckets = 128, date_index_threshold = 32
 };
 
+enum {
+    hls_warn_duration = 1u,
+    hls_warn_range = 2u,
+    hls_warn_bitrate = 4u,
+    hls_warn_date = 8u
+};
+
 static_assert(sizeof(mpd_hls_live_text) == 16, "HLS UTF-8 text ABI");
 static_assert(sizeof(mpd_hls_live_segment) == 80, "HLS segment ABI");
+static_assert(offsetof(mpd_hls_live_segment, declared_bitrate_kbps) == 76, "HLS bitrate ABI");
 static_assert(sizeof(mpd_hls_live_map) == 40, "HLS map ABI");
 static_assert(sizeof(mpd_hls_live_key) == 136, "HLS key ABI");
 static_assert(sizeof(mpd_hls_live_declaration) == 72, "HLS declaration ABI");
@@ -100,7 +109,9 @@ typedef struct {
     int32_t map_slots, key_slots, remap_bytes;
     int64_t sequence, program_date_time;
     int32_t discontinuity, map, key, part_start;
+    uint32_t bitrate_kbps;
     int32_t media_sequence_event, discontinuity_event, skip_event;
+    uint8_t logged_warnings;
     bool source_header;
     int32_t old_map, old_map_output, old_key, old_key_output;
     double duration;
@@ -110,6 +121,14 @@ typedef struct {
     bool capture_segment_decimal, capture_part_decimal;
     bool date_index_ready, own_source_declarations;
 } live_state;
+
+static void warn_playlist(live_state *state, uint8_t warning, const char *message)
+{
+    if (!(state->logged_warnings & warning)) {
+        state->logged_warnings |= warning;
+        mpd_log_values(MPD_LOG_WARNING, "hls.media", message, "sequence", state->sequence, NULL, 0);
+    }
+}
 
 #define LIVE_LIT(text, literal) \
     ((text).length == sizeof(literal) - 1 && \
@@ -364,6 +383,14 @@ static bool read_sequence(mpd_hls_live_text text, int64_t max, int64_t *result)
 {
     return text.length > 0 && mpd_hls_read_sequence_utf8(text.bytes, text.bytes + text.length, max, result);
 }
+
+#ifndef MPD_HLS_PREPARED_TU
+static uint32_t read_bitrate(mpd_hls_live_text value)
+{
+    int64_t bitrate;
+    return read_sequence(value, UINT32_MAX, &bitrate) ? (uint32_t)bitrate : 0;
+}
+#endif
 
 static bool read_decimal_with_fields(mpd_hls_live_text text, double *result, hls_decimal *decimal)
 {
@@ -852,6 +879,7 @@ static int32_t retain_run(live_state *state, const mpd_hls_compact_run *run, int
     if (!part) {
         state->map = *map;
         state->key = *key;
+        state->bitrate_kbps = run->bitrate_kbps;
     }
     return 0;
 }
@@ -1528,8 +1556,11 @@ static int32_t append_part(live_state *state, const uint8_t *attrs, const hls_sn
     status = resolve_row(state, true, implicit_size != 0, borrow_url, slice(attrs, tag->uri), &part->url);
     if (status < 0)
         return status;
-    if (implicit_size)
+    if (implicit_size) {
         finish_implicit_range(state, part, implicit_size, true, count - 1);
+        if (!(part->flags & MPD_HLS_LIVE_HAS_RANGE))
+            warn_playlist(state, hls_warn_range, "Cannot infer HLS part byte range offset, ignoring range");
+    }
     status = append_compact_row(state, true, part, decimal, status > 0);
     if (status < 0)
         return status;
@@ -1579,7 +1610,8 @@ static int32_t supersede_parts(const live_state *state, int32_t map)
         .range = state->pending_range,
         .duration = state->duration, .sequence = state->sequence, .program_date_time = state->program_date_time,
         .discontinuity = state->discontinuity, .part_index = -1, .map = state->map, .key = state->key,
-        .flags = state->duration_valid ? MPD_HLS_LIVE_DURATION_VALID : 0
+        .flags = state->duration_valid ? MPD_HLS_LIVE_DURATION_VALID : 0,
+        .declared_bitrate_kbps = state->bitrate_kbps
     };
     const hls_range_result range = state->pending_range_result;
     const int64_t implicit_size = range.implicit_size;
@@ -1590,8 +1622,11 @@ static int32_t supersede_parts(const live_state *state, int32_t map)
         return status;
 
     const bool literal = status > 0;
-    if (implicit_size)
+    if (implicit_size) {
         finish_implicit_range(state, &segment, implicit_size, false, count - 1);
+        if (!(segment.flags & MPD_HLS_LIVE_HAS_RANGE))
+            warn_playlist(state, hls_warn_range, "Cannot infer EXT-X-BYTERANGE offset, ignoring range");
+    }
     if (state->gap)
         segment.flags |= MPD_HLS_LIVE_GAP;
     if (state->part_start != state->output.part_count) {
@@ -2004,12 +2039,21 @@ static int32_t read_events(live_state *state, const uint8_t *source, const hls_m
             break;
         case MPD_HLS_EVENT_EXTINF:
             state->duration_valid = read_extinf(value, &state->duration, decimal);
+            if (!state->duration_valid)
+                warn_playlist(state, hls_warn_duration, "Invalid EXTINF duration, keeping segment without valid duration");
+            break;
+        case MPD_HLS_EVENT_BITRATE:
+            state->bitrate_kbps = read_bitrate(value);
+            if (state->bitrate_kbps == 0)
+                warn_playlist(state, hls_warn_bitrate, "Ignoring EXT-X-BITRATE with no positive value in range");
             break;
         case MPD_HLS_EVENT_BYTERANGE: {
             mpd_hls_live_text range = value;
             if (state->transient_line && value.length == 0)
                 range = (mpd_hls_live_text){0};
             state->pending_range_result = read_range(&state->pending_range, range);
+            if (state->pending_range_result.flags == 0 && state->pending_range_result.implicit_size == 0)
+                warn_playlist(state, hls_warn_range, "Invalid EXT-X-BYTERANGE, ignoring range");
             break;
         }
         case MPD_HLS_EVENT_MAP:
@@ -2022,6 +2066,8 @@ static int32_t read_events(live_state *state, const uint8_t *source, const hls_m
             int64_t date = read_date(value);
             if (date >= 0)
                 state->program_date_time = date;
+            else
+                warn_playlist(state, hls_warn_date, "Invalid EXT-X-PROGRAM-DATE-TIME, ignoring timestamp");
             break;
         }
         case MPD_HLS_EVENT_MEDIA_SEQUENCE:
@@ -2277,7 +2323,7 @@ static int32_t classify_media(const uint8_t *source, int32_t length)
 #ifndef MPD_HLS_PREPARED_TU
 static int32_t measure_retained_history(const uint8_t *source, int32_t length, const uint8_t *effective_url,
     int32_t url_length, const mpd_hls_compact_snapshot *previous, const mpd_hls_compact_workspace *work,
-    mpd_hls_expansion_lines lines, mpd_hls_media_storage *storage)
+    mpd_hls_expansion_lines lines, mpd_hls_media_storage *storage, uint32_t *bitrate_kbps)
 {
     if (!valid_previous(previous))
         return MPD_HLS_INVALID;
@@ -2315,6 +2361,7 @@ static int32_t measure_retained_history(const uint8_t *source, int32_t length, c
         .rows = {.maps = state.output.map_count, .keys = state.output.key_count, .declarations = state.output.declaration_count},
         .text_bytes = bytes, .history_spans = view.history_count + view.part_history_count
     };
+    *bitrate_kbps = state.bitrate_kbps;
     return 0;
 }
 
@@ -2343,7 +2390,7 @@ typedef struct {
     int64_t base, last, program_date_time;
     uint64_t duration_bits;
     int32_t runs, discontinuity;
-    uint32_t flags;
+    uint32_t flags, bitrate_kbps;
     bool enabled;
 } media_range_measure;
 
@@ -2354,7 +2401,7 @@ typedef struct {
     int64_t implicit_size, program_date_time;
     double duration;
     int32_t epoch, part_start;
-    uint32_t range_flags;
+    uint32_t range_flags, bitrate_kbps;
     bool invalid_duration, gap, retained_segment;
 } media_timing_measure;
 
@@ -2483,12 +2530,14 @@ static void measure_range_column(media_range_measure *column, const mpd_hls_live
     // Segment sizing advances the sequence by one. Its epoch covers both MAP
     // and KEY changes, and this layout keeps range geometry out of the runs.
     if (!index || column->program_date_time != row->program_date_time || column->duration_bits != duration ||
-        column->discontinuity != row->discontinuity || column->flags != row->flags) {
+        column->discontinuity != row->discontinuity || column->flags != row->flags ||
+        column->bitrate_kbps != row->declared_bitrate_kbps) {
         ++column->runs;
         column->program_date_time = row->program_date_time;
         column->duration_bits = duration;
         column->discontinuity = row->discontinuity;
         column->flags = row->flags;
+        column->bitrate_kbps = row->declared_bitrate_kbps;
     }
 }
 
@@ -2498,7 +2547,8 @@ static void measure_range_column(media_range_measure *column, const mpd_hls_live
     mpd_hls_live_segment row = {
         .sequence = counts->segments, .part_index = -1, .discontinuity = timing->epoch,
         .duration = timing->duration, .program_date_time = timing->program_date_time,
-        .range = timing->segment_range, .flags = timing->range_flags
+        .range = timing->segment_range, .flags = timing->range_flags,
+        .declared_bitrate_kbps = timing->bitrate_kbps
     };
     if (!timing->invalid_duration)
         row.flags |= MPD_HLS_LIVE_DURATION_VALID;
@@ -3045,6 +3095,9 @@ static inline bool count_media_tag(media_tag_measure *previous, mpd_hls_live_tex
                 measure->timing.program_date_time = date;
             break;
         }
+        case MPD_HLS_EVENT_BITRATE:
+            measure->timing.bitrate_kbps = read_bitrate(value);
+            break;
         case MPD_HLS_EVENT_BYTERANGE: {
             // An empty expanded range is treated as absent during playback.
             const mpd_hls_live_text range = transient && value.length == 0 ? ((mpd_hls_live_text){0}) : value;
@@ -3248,7 +3301,7 @@ static int32_t measure_ordinary_storage(const uint8_t *source, int32_t length,
     return 0;
 }
 
-int32_t mpd_hls_measure_media_storage_utf8(const uint8_t *source, int32_t length,
+static int32_t measure_media_playlist(const uint8_t *source, int32_t length,
     const uint8_t *effective_url, int32_t url_length, mpd_hls_media_storage *result)
 {
     if (!result)
@@ -3257,6 +3310,13 @@ int32_t mpd_hls_measure_media_storage_utf8(const uint8_t *source, int32_t length
     if (!valid_buffer(effective_url, url_length))
         return MPD_HLS_INVALID;
     return measure_ordinary_storage(source, length, effective_url, url_length, result, false);
+}
+
+int32_t mpd_hls_measure_media_storage_utf8(const uint8_t *source, int32_t length,
+    const uint8_t *effective_url, int32_t url_length, mpd_hls_media_storage *result)
+{
+    const int32_t status = measure_media_playlist(source, length, effective_url, url_length, result);
+    return mpd_log_result(MPD_LOG_HLS, status, MPD_LOG_TRACE, "hls.media", "HLS media playlist sizing");
 }
 
 #endif
@@ -3396,15 +3456,17 @@ static int32_t measure_full_packed_media(const uint8_t *source, int32_t length,
     if (status < 0)
         return status;
     mpd_hls_media_storage retained = {0};
+    uint32_t bitrate_kbps = 0;
     if (previous) {
-        status = measure_retained_history(source, length, effective_url, url_length, previous, expansion, lines, &retained);
+        status = measure_retained_history(source, length, effective_url, url_length, previous, expansion, lines,
+            &retained, &bitrate_kbps);
         if (status < 0)
             return status;
     }
 
     const bool can_use_ordinary = !lines.edit_count && !previous;
     media_storage_measure measure = {.date_conservative = retained.rows.declarations != 0,
-        .timing = {.program_date_time = -1, .range_flags = MPD_HLS_LIVE_RANGE_VALID,
+        .timing = {.program_date_time = -1, .range_flags = MPD_HLS_LIVE_RANGE_VALID, .bitrate_kbps = bitrate_kbps,
             .ranges.enabled = range_columns && can_use_ordinary}};
     mpd_url_prepare_base(&measure.base, effective_url, (size_t)url_length);
     measure.shared = mpd_url_shared_directory(&measure.base);
@@ -3783,12 +3845,24 @@ static int32_t read_compact_media(const uint8_t *source, int32_t length,
     return 0;
 }
 
+static int32_t log_media(int32_t status, const char *source, const mpd_hls_live_snapshot *result)
+{
+    if (status < 0)
+        return mpd_log_result(MPD_LOG_HLS, status, MPD_LOG_DEBUG, "hls.media", source);
+    mpd_log_values(MPD_LOG_DEBUG, "hls.media", source, "segments", result->segment_count, "parts", result->part_count);
+    if (result->flags & MPD_HLS_LIVE_DELTA)
+        mpd_log_values(MPD_LOG_VERBOSE, "hls.media", "Applied HLS delta update",
+            "media_sequence", result->media_sequence, "skipped_segments", result->skipped_segments);
+    return status;
+}
+
 #ifndef MPD_HLS_PREPARED_TU
 int32_t mpd_hls_read_compact_media_utf8(const uint8_t *source, int32_t length,
     const uint8_t *effective_url, int32_t url_length, const mpd_hls_compact_snapshot *previous,
     const mpd_hls_compact_workspace *workspace, mpd_hls_compact_snapshot *result)
 {
-    return read_compact_media(source, length, effective_url, url_length, previous, workspace, NULL, NULL, result);
+    const int32_t status = read_compact_media(source, length, effective_url, url_length, previous, workspace, NULL, NULL, result);
+    return log_media(status, "HLS media playlist", status == 0 ? &result->media : NULL);
 }
 
 int32_t mpd_hls_read_packed_media_utf8(const uint8_t *source, int32_t length,
@@ -3796,10 +3870,10 @@ int32_t mpd_hls_read_packed_media_utf8(const uint8_t *source, int32_t length,
     const mpd_hls_compact_workspace *workspace, const mpd_hls_packed_media_storage *storage,
     mpd_hls_compact_snapshot *result)
 {
-    if (!storage)
-        return MPD_HLS_INVALID;
     uint8_t row_url[hls_packed_affix_bytes];
-    return read_compact_media(source, length, effective_url, url_length, previous, workspace, storage, row_url, result);
+    const int32_t status = storage ? read_compact_media(source, length, effective_url, url_length,
+        previous, workspace, storage, row_url, result) : MPD_HLS_INVALID;
+    return log_media(status, "Packed HLS media playlist", status == 0 ? &result->media : NULL);
 }
 #else
 #include "hls-prepared-impl.h"

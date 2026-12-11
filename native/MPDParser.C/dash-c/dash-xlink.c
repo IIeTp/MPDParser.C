@@ -1,5 +1,6 @@
 #include "../mpd-dash-xlink.h"
 #include "../mpd-bytes.h"
+#include "../mpd-log-internal.h"
 #include "dash-file.h"
 #include "dash-xml-view.h"
 
@@ -137,7 +138,7 @@ static bool overlap(const void *first, int32_t first_size, const void *second, i
     return a <= b ? b - a < (uint32_t)first_size : a - b < (uint32_t)second_size;
 }
 
-int32_t mpd_dash_replace_period_xlink_utf8(const mpd_dash_snapshot *snapshot, int32_t period,
+static int32_t replace_period_xlink(const mpd_dash_snapshot *snapshot, int32_t period,
     const uint8_t *fragment, int32_t fragment_length, const mpd_dash_workspace *scratch,
     uint8_t *output, int32_t capacity)
 {
@@ -186,4 +187,17 @@ int32_t mpd_dash_replace_period_xlink_utf8(const mpd_dash_snapshot *snapshot, in
     }
     __builtin_memcpy(target + added + extra, view.text + old_end, (size_t)suffix);
     return (int32_t)bytes;
+}
+
+int32_t mpd_dash_replace_period_xlink_utf8(const mpd_dash_snapshot *snapshot, int32_t period,
+    const uint8_t *fragment, int32_t fragment_length, const mpd_dash_workspace *scratch,
+    uint8_t *output, int32_t capacity)
+{
+    const int32_t status = replace_period_xlink(snapshot, period, fragment, fragment_length, scratch, output, capacity);
+    if (status < 0)
+        return mpd_log_result(MPD_LOG_DASH, status, MPD_LOG_DEBUG, "dash.xlink", "DASH XLink Period replacement");
+    mpd_log_values(output ? MPD_LOG_VERBOSE : MPD_LOG_TRACE, "dash.xlink",
+        output ? "Replaced DASH XLink Period" : "Measured DASH XLink replacement",
+        "period_token", period, "output_bytes", status);
+    return status;
 }

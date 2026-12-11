@@ -1,5 +1,6 @@
 #include "mpd_media.h"
 #include "../mpd-dash-plan.h"
+#include "../mpd-log-internal.h"
 
 static int32_t classify_absent(const uint8_t *input, int32_t length)
 {
@@ -152,7 +153,7 @@ static int32_t read_sidx(const uint8_t *payload, int32_t length, int32_t box_end
     return MPD_INDEX_SUCCESS;
 }
 
-int32_t mpd_parse_sidx_window(const uint8_t *input, int32_t length, int64_t range_start,
+static int32_t parse_sidx_window(const uint8_t *input, int32_t length, int64_t range_start,
     mpd_sidx_header *header, mpd_sidx_entry *entries, int32_t capacity, int32_t max_boxes,
     int32_t max_subsegments, int32_t first, int32_t end_exclusive)
 {
@@ -176,12 +177,26 @@ int32_t mpd_parse_sidx_window(const uint8_t *input, int32_t length, int64_t rang
 
         offset += size;
         if (mpd_be32(box + 4) == MPD_FOURCC('s', 'i', 'd', 'x')) {
+            mpd_log_values(MPD_LOG_TRACE, "mov.sidx", "Found SIDX box", "window_offset", offset - size, "size", size);
             return read_sidx(box + header_size, size - header_size, offset, range_start, header,
                 entries, capacity, max_subsegments, first, end_exclusive);
         }
     } while (length - offset >= 8);
 
     return classify_absent(input, length);
+}
+
+int32_t mpd_parse_sidx_window(const uint8_t *input, int32_t length, int64_t range_start,
+    mpd_sidx_header *header, mpd_sidx_entry *entries, int32_t capacity, int32_t max_boxes,
+    int32_t max_subsegments, int32_t first, int32_t end_exclusive)
+{
+    const int32_t status = parse_sidx_window(input, length, range_start, header, entries, capacity,
+        max_boxes, max_subsegments, first, end_exclusive);
+    if (status != MPD_INDEX_SUCCESS)
+        return mpd_log_result(MPD_LOG_INDEX, status, MPD_LOG_DEBUG, "mov.sidx", "MP4 SIDX");
+    mpd_log_values(entries ? MPD_LOG_DEBUG : MPD_LOG_TRACE, "mov.sidx", "Parsed SIDX index",
+        "entries", header->count, "timescale", header->timescale);
+    return status;
 }
 
 static bool fits_index_url(mpd_dash_location location, int32_t length)
@@ -200,7 +215,7 @@ static int64_t common_index_divisor(int64_t first, int64_t second)
     return first;
 }
 
-int32_t mpd_dash_complete_segment_base_sidx_utf8(const mpd_dash_track_plan *base, const uint8_t *stored_urls,
+static int32_t complete_segment_base_sidx(const mpd_dash_track_plan *base, const uint8_t *stored_urls,
     const uint8_t *input, int32_t length, int64_t file_offset, const mpd_dash_plan_options *options,
     mpd_sidx_entry *entries, int32_t entry_capacity, mpd_dash_plan_segment *segments, int32_t segment_capacity,
     mpd_dash_track_plan *result)
@@ -238,7 +253,7 @@ int32_t mpd_dash_complete_segment_base_sidx_utf8(const mpd_dash_track_plan *base
     mpd_sidx_header header;
     const int32_t limit = options->max_declarations;
     const int32_t last = options->last ? options->last : INT32_MAX;
-    const int32_t status = mpd_parse_sidx_window(input, length, file_offset, &header,
+    const int32_t status = parse_sidx_window(input, length, file_offset, &header,
         entries, entry_capacity, limit, limit, 0, last);
     if (status != MPD_INDEX_SUCCESS)
         return status;
@@ -291,4 +306,18 @@ int32_t mpd_dash_complete_segment_base_sidx_utf8(const mpd_dash_track_plan *base
     }
     *result = plan;
     return MPD_INDEX_SUCCESS;
+}
+
+int32_t mpd_dash_complete_segment_base_sidx_utf8(const mpd_dash_track_plan *base, const uint8_t *stored_urls,
+    const uint8_t *input, int32_t length, int64_t file_offset, const mpd_dash_plan_options *options,
+    mpd_sidx_entry *entries, int32_t entry_capacity, mpd_dash_plan_segment *segments, int32_t segment_capacity,
+    mpd_dash_track_plan *result)
+{
+    const int32_t status = complete_segment_base_sidx(base, stored_urls, input, length, file_offset,
+        options, entries, entry_capacity, segments, segment_capacity, result);
+    if (status != MPD_INDEX_SUCCESS)
+        return mpd_log_result(MPD_LOG_INDEX, status, MPD_LOG_DEBUG, "dash.index", "DASH SegmentBase SIDX");
+    mpd_log_values(MPD_LOG_DEBUG, "dash.index", "Resolved DASH SegmentBase index",
+        "segments", result->segment_count, "timescale", result->timescale);
+    return status;
 }

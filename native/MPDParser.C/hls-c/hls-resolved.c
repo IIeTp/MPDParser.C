@@ -1,4 +1,5 @@
 #include "../mpd-hls-resolved.h"
+#include "../mpd-log-internal.h"
 #include "hls-url-storage.h"
 #include "hls-master-internal.h"
 #include "hls-uri-attributes.h"
@@ -342,7 +343,7 @@ static int32_t stream_master(const uint8_t *source, int32_t length, url_writer *
     return 0;
 }
 
-int32_t mpd_hls_measure_master_storage_utf8(const uint8_t *source, int32_t length,
+static int32_t measure_master_storage(const uint8_t *source, int32_t length,
     const uint8_t *effective_url, int32_t url_length, mpd_hls_master_storage *result)
 {
     if (!result)
@@ -355,7 +356,14 @@ int32_t mpd_hls_measure_master_storage_utf8(const uint8_t *source, int32_t lengt
     return stream_master(source, length, &writer, NULL, 0, result);
 }
 
-int32_t mpd_hls_read_streamed_master_utf8(const uint8_t *source, int32_t length,
+int32_t mpd_hls_measure_master_storage_utf8(const uint8_t *source, int32_t length,
+    const uint8_t *effective_url, int32_t url_length, mpd_hls_master_storage *result)
+{
+    const int32_t status = measure_master_storage(source, length, effective_url, url_length, result);
+    return mpd_log_result(MPD_LOG_HLS, status, MPD_LOG_TRACE, "hls.master", "HLS master playlist sizing");
+}
+
+static int32_t read_streamed_master(const uint8_t *source, int32_t length,
     const uint8_t *effective_url, int32_t url_length, mpd_hls_streamed_master_ref *tracks, int32_t track_capacity,
     const mpd_hls_url_workspace *urls, mpd_hls_streamed_master *result)
 {
@@ -381,6 +389,19 @@ int32_t mpd_hls_read_streamed_master_utf8(const uint8_t *source, int32_t length,
     };
     *result = view;
     return 0;
+}
+
+int32_t mpd_hls_read_streamed_master_utf8(const uint8_t *source, int32_t length,
+    const uint8_t *effective_url, int32_t url_length, mpd_hls_streamed_master_ref *tracks, int32_t track_capacity,
+    const mpd_hls_url_workspace *urls, mpd_hls_streamed_master *result)
+{
+    const int32_t status = read_streamed_master(source, length, effective_url, url_length, tracks, track_capacity, urls, result);
+    const int32_t level = tracks || urls ? MPD_LOG_DEBUG : MPD_LOG_TRACE;
+    if (status < 0)
+        return mpd_log_result(MPD_LOG_HLS, status, level, "hls.master", "HLS master playlist");
+    mpd_log_values(level, "hls.master", "Parsed HLS master playlist",
+        "tracks", result->document.playlist.track_count, "events", result->document.playlist.event_count);
+    return status;
 }
 
 static bool valid_master_slice(int32_t length, mpd_hls_line slice)

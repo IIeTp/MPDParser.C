@@ -32,7 +32,10 @@ typedef struct {
     mpd_hls_byte_range range;
     int32_t discontinuity, part_index, map, key;
     uint32_t flags;
-    int32_t superseded_count; // Number of superseded PARTs at the start of this run.
+    union {
+        int32_t superseded_count; // On PART runs, the number of superseded entries at the start.
+        uint32_t bitrate_kbps; // On complete segment runs, the active EXT-X-BITRATE.
+    };
 } mpd_hls_compact_run;
 
 typedef struct {

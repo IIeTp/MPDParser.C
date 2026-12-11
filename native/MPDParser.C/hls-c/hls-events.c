@@ -20,7 +20,8 @@ enum {
     HLS_STREAM_INF = 16,
     HLS_I_FRAME_STREAM_INF = 17,
     HLS_MEDIA = 18,
-    HLS_SESSION_KEY = 19
+    HLS_SESSION_KEY = 19,
+    HLS_BITRATE = MPD_HLS_EVENT_BITRATE
 };
 
 enum {
@@ -73,6 +74,7 @@ static inline uint64_t pack_events(int32_t count, uint32_t state)
     switch (*suffix | 0x20) {
     case 'b':
         PREFIX_EVENT("byterange:", HLS_BYTERANGE)
+        PREFIX_EVENT("bitrate:", HLS_BITRATE)
         break;
     case 'd':
         PREFIX_EVENT("discontinuity-sequence:", HLS_DISCONTINUITY_SEQUENCE)

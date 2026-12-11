@@ -1,4 +1,5 @@
 #include "../mpd-hls-alternatives.h"
+#include "../mpd-log-internal.h"
 #include "mpd_hls.h"
 #include "../mpd-bytes.h"
 #include "../mpd-url-internal.h"
@@ -357,7 +358,7 @@ static int32_t link_sources(int32_t count, mpd_hls_source_group *groups, mpd_hls
     return group_count;
 }
 
-int32_t mpd_hls_group_yandex_sources_utf8(const mpd_hls_streamed_master *master,
+static int32_t build_source_groups(const mpd_hls_streamed_master *master,
     const mpd_hls_url_workspace *urls, mpd_hls_live_text effective_url, mpd_hls_source_group *groups,
     mpd_hls_source_ref *sources, mpd_hls_source_scratch *scratch, int32_t capacity)
 {
@@ -403,6 +404,19 @@ int32_t mpd_hls_group_yandex_sources_utf8(const mpd_hls_streamed_master *master,
         group_sources(&catalog, false);
     }
     return link_sources(count, groups, sources, scratch, group);
+}
+
+int32_t mpd_hls_group_yandex_sources_utf8(const mpd_hls_streamed_master *master,
+    const mpd_hls_url_workspace *urls, mpd_hls_live_text effective_url, mpd_hls_source_group *groups,
+    mpd_hls_source_ref *sources, mpd_hls_source_scratch *scratch, int32_t capacity)
+{
+    const int32_t count = build_source_groups(master, urls, effective_url, groups, sources, scratch, capacity);
+    if (count < 0)
+        return mpd_log_result(MPD_LOG_HLS, count, MPD_LOG_VERBOSE, "hls.master", "HLS source grouping");
+    if (count < master->document.playlist.track_count)
+        mpd_log_values(MPD_LOG_VERBOSE, "hls.master", "Grouped alternate HLS sources",
+            "tracks", count, "sources", master->document.playlist.track_count);
+    return count;
 }
 
 static bool fits_slice(mpd_hls_line line, int32_t length)

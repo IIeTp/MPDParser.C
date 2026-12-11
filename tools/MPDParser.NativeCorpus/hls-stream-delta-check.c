@@ -94,7 +94,7 @@ static void check_row(void *context, bool part, int32_t ordinal, const mpd_hls_l
         row->program_date_time == expected.program_date_time && row->discontinuity == expected.discontinuity &&
         row->part_index == expected.part_index && row->range.start == expected.range.start &&
         row->range.end == expected.range.end && row->map == expected.map && row->key == expected.key &&
-        row->flags == expected.flags);
+        row->flags == expected.flags && row->declared_bitrate_kbps == expected.declared_bitrate_kbps);
 }
 
 static void compare_text(mpd_hls_live_text a, mpd_hls_live_text b)
@@ -114,17 +114,20 @@ static void check_variable_replay(void)
 {
     static const uint8_t previous[] =
         "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:19\n"
+        "#EXT-X-BITRATE:1200\n"
         "#EXTINF:4,\nhttps://past.test/a.mp4\n"
-        "#EXT-X-PART:DURATION=1,URI=\"https://past.test/b0.mp4\"\n#EXTINF:4,\nhttps://past.test/b.mp4\n";
+        "#EXT-X-PART:DURATION=1,URI=\"https://past.test/b0.mp4\"\n"
+        "#EXTINF:4,\n#EXT-X-BYTERANGE:5@0\nhttps://past.test/b.mp4\n";
     static const uint8_t delta[] =
         "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:20\n#EXT-X-SKIP:SKIPPED-SEGMENTS=1\n"
         "#EXT-X-PART:DURATION=1,URI=\"https://fresh.test/c0.mp4\"\n#EXTINF:4,\nhttps://fresh.test/c.mp4\n";
     static const uint8_t prior_template[] =
         "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:19\n"
         "#EXT-X-DEFINE:IMPORT=\"origin\"\n"
+        "#EXT-X-BITRATE:1200\n"
         "#EXTINF:4,\n{$origin}a.mp4\n"
         "#EXT-X-PART:DURATION=1,URI=\"{$origin}b0.mp4\"\n"
-        "#EXTINF:4,\n{$origin}b.mp4\n"
+        "#EXTINF:4,\n#EXT-X-BYTERANGE:5@0\n{$origin}b.mp4\n"
         "# Extra history after the last requested segment can be skipped.\n"
         "# It lives beyond the blocks fetched for replay of the retained interval.\n"
         "# An unchanged prepared source can be read again for later updates.\n"
@@ -141,6 +144,11 @@ static void check_variable_replay(void)
     mpd_hls_compact_snapshot old, reference;
     assert(read_compact(&past, NULL, &previous_work, &old) == 0);
     assert(read_compact(&fresh, &old, &update_work, &reference) == 0);
+    mpd_hls_live_segment segment;
+    assert(mpd_hls_write_compact_media_row_utf8(&reference, false, 0, &segment, NULL, 0) > 0 &&
+        mpd_hls_segment_bitrate_kbps(&segment) == 0);
+    assert(mpd_hls_write_compact_media_row_utf8(&reference, false, 1, &segment, NULL, 0) > 0 &&
+        mpd_hls_segment_bitrate_kbps(&segment) == 1200);
 
     past = (source_memory){.text = prior_template, .length = sizeof prior_template - 1};
     fresh = (source_memory){.text = update_template, .length = sizeof update_template - 1};

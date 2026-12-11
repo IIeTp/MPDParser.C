@@ -8,6 +8,33 @@ Build-Native.ps1 compiles the DASH, HLS and media index translation units and us
 
 Link the import library from this build and use its headers together. Rebuild consumers when updating the DLL because the DASH planning and HLS workspace layouts have changed.
 
+## Logging
+
+Call `mpd_log_set_callback` to route messages to your application and `mpd_log_set_level(MPD_LOG_DEBUG)` to change the process-wide threshold. The numerical levels and filtering follow [FFmpeg's log levels](https://ffmpeg.org/ffmpeg.html). The initial threshold is `MPD_LOG_INFO`. Output starts disabled. Pass NULL to detach the sink, or use `MPD_LOG_QUIET` to mute it while keeping it installed. Callback calls can overlap. Keep replaced callbacks valid until concurrent parser calls finish. Copy the message if it must survive the callback.
+
+For stderr output, include `mpd-log-stderr.h` in the C application and call `mpd_log_set_callback(mpd_log_write_stderr)`. The sink uses the application's stdio. The parser DLL remains freestanding.
+
+| Level | What it reports |
+| --- | --- |
+| `error` | An operation failed. Examples include invalid DASH XML, missing HLS headers, exhausted alternatives, malformed MP4 boxes and corrupt indexes. |
+| `warning` | Processing can continue or be retried. Examples include discarded optional HLS timing, removal of invalid XML control bytes, a failed child playlist and delta history that requires a full reload. |
+| `info` | User-visible HLS session changes such as publishing a new catalog or switching a track to another source. |
+| `verbose` | Parser decisions such as buffering an MPD after streaming projection, ignoring a stale HLS update or grouping alternate sources. |
+| `debug` | Successful reads and their track, segment or index counts, selected DASH addressing, and child requests with their track and slot. |
+| `trace` | Sizing probes, caller-owned buffer shortages, and expected misses when probing for an index or a compact representation. |
+
+`fatal` and `panic` remain available as thresholds. Ordinary input and workspace failures return a status to the caller. Lexers, URL writers, timing helpers, individual segments and box payload helpers are covered by diagnostics at the enclosing operation. Warnings for malformed HLS fields are emitted once per category in a playlist. Messages use tag names, ordinals and numeric counts. They omit URLs, query values, keys and input text.
+
+## HLS sessions
+
+Include `mpd-hls-session.h`. Create a session with an absolute URL, an asynchronous loader and an allocator. Drive the session from one thread using a monotonic time in milliseconds. Use `mpd_hls_session_begin_catalog` first. While it returns `MPD_HLS_REMOTE_PENDING`, call `mpd_hls_session_advance` when transport progress is available. The catalog exposes logical track groups and their original source indices. Read a group's metadata with `mpd_hls_streamed_master_track` and test rendition-group membership with `mpd_hls_session_tracks_related`.
+
+Pass the catalog generation and selected track IDs to `mpd_hls_session_begin_load`. The session requests only the selected URLs, groups duplicate requests and shares the selected variant's playlist with its embedded renditions. The loader's slot limit is `MPD_HLS_REMOTE_PARALLEL`. Each result points to a native compact snapshot that can be read using the existing C row or visitor APIs.
+
+The options configure catalog TTL, media TTL, concurrency, cache size and maximum response size. With automatic media TTL, a VOD playlist uses catalog TTL, and a live playlist uses the part target or half the target duration. Refresh can bypass either TTL. On a segment download failure, call `mpd_hls_session_begin_retry` with the failed source and optional playback position. A replacement becomes active when the position matches, or immediately if no position was requested.
+
+Read borrowed results before starting the next operation. Closing or cancelling an operation releases pending loader slots. Destroy the session to release its cache and catalog. The caller supplies networking, memory allocation and the clock.
+
 ## Planning and reading DASH tracks
 
 Use `mpd_dash_plan_snapshot_tracks_utf8` to plan several tracks from one immutable snapshot. Each request selects expanded, compact, or recipe output and supplies its options and workspaces. Supply one temporary array of `mpd_dash_timeline_run` for requests whose `source_runs` is null. Within a batch, the planner can reuse inherited addressing, the inferred period prefix, resolved BaseURL prefixes, and matching timing windows. The cache uses the immutable snapshot and the request inputs for the duration of the call. Keep all completed result arenas alive and separate from the shared scratch. Use the `completed` count to identify valid results if a later request fails.

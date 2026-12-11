@@ -5,6 +5,8 @@ hls-c/hls-events.c
 hls-c/hls-resolved.c
 hls-c/hls-alternatives.c
 hls-c/hls-remote.c
+hls-c/hls-session.c
+hls-c/hls-session-storage.c
 hls-c/hls-live.c
 hls-c/hls-compact.c
 hls-c/hls-master-fields.c
@@ -44,5 +46,6 @@ dash-c/dash-identity.c
 dash-c/dash-catalog.c
 dash-c/dash-addressing.c
 mpd-url.c
+mpd-log.c
 mpd-runtime.c
 hls-c/hls-prepared.c

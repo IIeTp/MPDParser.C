@@ -1,6 +1,7 @@
 #ifndef MPDPARSER_H
 #define MPDPARSER_H
 
+#include "mpd-log.h"
 #include "mpd-dash-utf8.h"
 #include "mpd-dash-live.h"
 #include "mpd-dash-xlink.h"
@@ -13,6 +14,7 @@
 #include "mpd-hls-compact.h"
 #include "mpd-hls-live.h"
 #include "mpd-hls-remote.h"
+#include "mpd-hls-session.h"
 #include "mpd-url.h"
 
 #endif

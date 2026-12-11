@@ -52,7 +52,15 @@ typedef struct {
     int32_t map; // Index in snapshot.maps, -1 if absent.
     int32_t key; // Index in snapshot.keys, -1 if absent.
     uint32_t flags;
+    uint32_t declared_bitrate_kbps; // Active EXT-X-BITRATE, zero if absent. Stored for delta replay.
 } mpd_hls_live_segment;
+
+// The tag applies to complete segments without EXT-X-BYTERANGE.
+static inline uint32_t mpd_hls_segment_bitrate_kbps(const mpd_hls_live_segment *segment)
+{
+    return (segment->flags & (MPD_HLS_LIVE_RANGE_VALID | MPD_HLS_LIVE_HAS_RANGE)) == MPD_HLS_LIVE_RANGE_VALID
+        ? segment->declared_bitrate_kbps : 0;
+}
 
 typedef struct {
     mpd_hls_live_text url;

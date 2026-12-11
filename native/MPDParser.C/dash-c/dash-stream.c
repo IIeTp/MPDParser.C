@@ -4,6 +4,7 @@
 #include "dash-file.h"
 #include "dash-xml-nesting.h"
 #include "../mpd-decimal-integer.h"
+#include "../mpd-log-internal.h"
 
 #include <stdckdint.h>
 
@@ -546,7 +547,7 @@ static bool ensure_input(mpd_dash_stream_workspace *stream, int32_t capacity,
     return true;
 }
 
-int32_t mpd_dash_read_source_snapshot_utf8(const mpd_dash_source *source, int32_t max_items,
+static int32_t read_source_snapshot(const mpd_dash_source *source, int32_t max_items,
     mpd_dash_source_workspace *storage, const mpd_dash_workspace *workspace,
     mpd_dash_grow_input_fn grow_input, void *grow_context, mpd_dash_stream_snapshot *result)
 {
@@ -595,6 +596,7 @@ int32_t mpd_dash_read_source_snapshot_utf8(const mpd_dash_source *source, int32_
             if (status != MPD_DASH_COMPACT_UNSUPPORTED)
                 return status;
         }
+        mpd_log_emit(MPD_LOG_VERBOSE, "dash", "Falling back to a buffered MPD after source projection", 0);
     }
 
     storage->buffered = true;
@@ -650,5 +652,17 @@ int32_t mpd_dash_read_source_snapshot_utf8(const mpd_dash_source *source, int32_
         value.run_count = 0;
         *result = value;
     }
+    return status;
+}
+
+int32_t mpd_dash_read_source_snapshot_utf8(const mpd_dash_source *source, int32_t max_items,
+    mpd_dash_source_workspace *storage, const mpd_dash_workspace *workspace,
+    mpd_dash_grow_input_fn grow_input, void *grow_context, mpd_dash_stream_snapshot *result)
+{
+    const int32_t status = read_source_snapshot(source, max_items, storage, workspace, grow_input, grow_context, result);
+    if (status < 0)
+        return mpd_log_result(MPD_LOG_DASH, status, MPD_LOG_DEBUG, "dash", "DASH snapshot from source");
+    mpd_log_values(MPD_LOG_DEBUG, "dash", "Parsed DASH snapshot from source",
+        "tracks", result->snapshot.document.track_count, "bytes", source->length);
     return status;
 }
