@@ -204,7 +204,7 @@ static mpd_hls_compact_rows_buffer allocate_rows(hls_session_arena *arena, int32
 }
 
 static int32_t read_media(hls_session_media *media, hls_session_arena *scratch,
-    hls_session_catalog *catalog, mpd_hls_loaded_playlist response, int32_t max_bytes)
+    const hls_session_catalog *catalog, mpd_hls_loaded_playlist response, int32_t max_bytes)
 {
     mpd_hls_expansion input;
     int32_t status = expand_playlist(scratch, scratch, response, catalog, max_bytes, &input, NULL);
@@ -249,7 +249,7 @@ static uint64_t media_ttl(const mpd_hls_session_options *options, const mpd_hls_
     return (uint64_t)(uint32_t)target * 500;
 }
 
-int32_t hls_session_read_media(const mpd_hls_session_allocator *allocator, hls_session_catalog *catalog,
+int32_t hls_session_read_media(const mpd_hls_session_allocator *allocator, const hls_session_catalog *catalog,
     mpd_hls_live_text request, mpd_hls_loaded_playlist response, const mpd_hls_session_options *options,
     uint64_t now, hls_session_media **result)
 {

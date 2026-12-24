@@ -61,7 +61,7 @@ static char *append_value(char *out, const char *end, const char *name, int64_t 
     const mpd_log_callback callback = atomic_load_explicit(&log_callback, memory_order_acquire);
     if (!callback)
         return;
-    char line[192];
+    char line[192] = {0};
     const char *end = line + sizeof line - 1;
     char *out = append_text(line, end, message);
     out = append_text(out, end, " (");
@@ -152,7 +152,7 @@ static log_outcome media_outcome(mpd_log_domain domain, int32_t status, int32_t 
         : domain == MPD_LOG_HLS || domain == MPD_LOG_HLS_VARIABLES ? hls_outcome(domain, status, success_level)
         : media_outcome(domain, status, success_level);
     if (outcome.level <= mpd_log_get_level()) {
-        char line[192];
+        char line[192] = {0};
         const char *end = line + sizeof line - 1;
         char *out = append_text(line, end, subject);
         out = append_text(out, end, ": ");

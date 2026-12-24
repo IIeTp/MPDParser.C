@@ -42,7 +42,7 @@ bool hls_session_same(mpd_hls_live_text a, mpd_hls_live_text b);
 
 int32_t hls_session_read_catalog(const mpd_hls_session_allocator *allocator,
     mpd_hls_loaded_playlist response, int32_t max_bytes, hls_session_catalog **result);
-int32_t hls_session_read_media(const mpd_hls_session_allocator *allocator, hls_session_catalog *catalog,
+int32_t hls_session_read_media(const mpd_hls_session_allocator *allocator, const hls_session_catalog *catalog,
     mpd_hls_live_text request, mpd_hls_loaded_playlist response, const mpd_hls_session_options *options,
     uint64_t now, hls_session_media **result);
 void hls_session_drop_media(hls_session_media *media);

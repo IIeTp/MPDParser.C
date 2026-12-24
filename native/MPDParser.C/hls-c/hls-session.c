@@ -191,7 +191,7 @@ static void store_media(mpd_hls_session *session, hls_session_media *entry)
         return;
     int32_t empty = -1, oldest = 0;
     for (int32_t i = 0; i < capacity; ++i) {
-        hls_session_media *cached = session->cache[i];
+        const hls_session_media *cached = session->cache[i];
         if (cached == entry)
             return;
         if (cached && hls_session_same(cached->request_url, entry->request_url)) {
@@ -210,14 +210,14 @@ static void store_media(mpd_hls_session *session, hls_session_media *entry)
     session->cache[slot] = entry;
 }
 
-static int32_t accept_request(mpd_hls_session *session)
+static int32_t accept_request(const mpd_hls_session *session)
 {
     if (!session)
         return MPD_HLS_INVALID;
     return session->activity == idle ? 0 : MPD_HLS_SESSION_BUSY;
 }
 
-static int32_t check_generation(mpd_hls_session *session, uint64_t generation, uint64_t now)
+static int32_t check_generation(const mpd_hls_session *session, uint64_t generation, uint64_t now)
 {
     const int32_t status = accept_request(session);
     if (status != 0)
@@ -309,7 +309,7 @@ static int32_t active_source(const hls_session_catalog *catalog, int32_t track)
     return catalog->active_sources ? catalog->active_sources[track] : 0;
 }
 
-static int32_t selected_source(mpd_hls_session *session, const int32_t *tracks, int32_t count, int32_t track)
+static int32_t selected_source(const mpd_hls_session *session, const int32_t *tracks, int32_t count, int32_t track)
 {
     const int32_t source = active_source(session->catalog, track);
     if (!hls_session_embedded(session->catalog, source))

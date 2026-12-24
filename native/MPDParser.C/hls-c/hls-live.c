@@ -3847,7 +3847,7 @@ static int32_t read_compact_media(const uint8_t *source, int32_t length,
 
 static int32_t log_media(int32_t status, const char *source, const mpd_hls_live_snapshot *result)
 {
-    if (status < 0)
+    if (status != 0 || !result)
         return mpd_log_result(MPD_LOG_HLS, status, MPD_LOG_DEBUG, "hls.media", source);
     mpd_log_values(MPD_LOG_DEBUG, "hls.media", source, "segments", result->segment_count, "parts", result->part_count);
     if (result->flags & MPD_HLS_LIVE_DELTA)
