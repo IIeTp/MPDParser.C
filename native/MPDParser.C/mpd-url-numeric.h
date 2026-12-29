@@ -75,14 +75,21 @@ static inline bool mpd_url_numeric_read(const uint8_t **cursor, const uint8_t *e
     const uint8_t *start = *cursor;
     const uint8_t *limit = end - start > 20 ? start + 20 : end;
     const uint8_t *read = start;
+    mpd_profile_work("digits.input", limit - start);
     uint64_t value;
     if (!mpd_read_decimal_prefix(&read, limit, UINT64_MAX, &value) ||
-        (read == limit && read < end && mpd_url_numeric_digit(*read)))
+        (read == limit && read < end && mpd_url_numeric_digit(*read))) {
+        mpd_profile_work("digits.reject", limit - start);
         return false;
+    }
 
     *cursor = read;
     *result = value;
     *width = (uint8_t)(read - start);
+    mpd_profile_work(*width == 1 ? "digits.one" : *width <= 9 ? "digits.short" :
+        *width < 20 ? "digits.long" : "digits.full", *width);
+    mpd_profile_work("digits.unused", limit - read);
+    mpd_profile_work("digits.checked", *width);
     return true;
 }
 
@@ -138,18 +145,26 @@ static inline void mpd_url_numeric_step(mpd_url_numeric_rule *rule, uint64_t nex
 static inline bool mpd_url_numeric_next(mpd_url_numeric_recipe *recipe, const uint8_t *url, size_t length)
 {
     uint32_t row = recipe->rows;
-    if (!url || length == 0 || length > mpd_url_numeric_bytes || row == 0 || row == UINT32_MAX)
+    mpd_profile_work("rule.input", length);
+    if (!url || length == 0 || length > mpd_url_numeric_bytes || row == 0 || row == UINT32_MAX) {
+        mpd_profile_work("rule.invalid", length);
         return false;
+    }
 
     const uint8_t *cursor = url, *end = url + length, *literal = recipe->literals;
     uint16_t natural = recipe->natural_fields, fixed = recipe->fixed_fields, changed = 0;
     mpd_url_numeric_rule updates[mpd_url_numeric_fields];
     for (int32_t field = 0;; ++field) {
         uint16_t span = recipe->literal_lengths[field];
-        if (span > end - cursor)
+        if (span > end - cursor) {
+            mpd_profile_work("rule.short", end - cursor);
             return false;
-        if (mpd_matching_prefix(cursor, literal, span) != span)
+        }
+        if (mpd_matching_prefix(cursor, literal, span) != span) {
+            mpd_profile_work("rule.different", end - cursor);
             return false;
+        }
+        mpd_profile_work(field == 0 ? "rule.leading" : "rule.literal", span);
         cursor += span;
         literal += span;
         if (field == recipe->field_count)
@@ -158,15 +173,21 @@ static inline bool mpd_url_numeric_next(mpd_url_numeric_recipe *recipe, const ui
         uint64_t value, expected;
         uint8_t width;
         const uint8_t *start = cursor;
-        if (!mpd_url_numeric_read(&cursor, end, &value, &width))
+        if (!mpd_url_numeric_read(&cursor, end, &value, &width)) {
+            mpd_profile_work("rule.missing", end - cursor);
             return false;
+        }
+        mpd_profile_work("rule.number", width);
         uint16_t bit = (uint16_t)(1u << field);
         if (width > 1 && *start == '0')
             natural &= (uint16_t)~bit;
         if (width != recipe->widths[field])
             fixed &= (uint16_t)~bit;
-        if (!((natural | fixed) & bit))
+        if (!((natural | fixed) & bit)) {
+            mpd_profile_work("rule.wrong_width", width);
+            mpd_profile_work("rule.width", end - cursor);
             return false;
+        }
 
         mpd_url_numeric_rule rule = recipe->rules[field];
         bool update = false;
@@ -174,8 +195,11 @@ static inline bool mpd_url_numeric_next(mpd_url_numeric_recipe *recipe, const ui
             mpd_url_numeric_step(&rule, value);
             update = true;
         } else if (!mpd_url_numeric_at(&rule, row, &expected) || value != expected) {
-            if (rule.mode != MPD_URL_NUMERIC_LINEAR)
+            if (rule.mode != MPD_URL_NUMERIC_LINEAR) {
+                mpd_profile_work("rule.wrong_value", width);
+                mpd_profile_work("rule.mismatch", end - cursor);
                 return false;
+            }
 
             // The first change after a flat prefix determines a group size.
             // A nonconstant linear prefix can instead restart at its first value.
@@ -185,12 +209,19 @@ static inline bool mpd_url_numeric_next(mpd_url_numeric_recipe *recipe, const ui
             } else if (value == rule.first) {
                 rule.mode = MPD_URL_NUMERIC_CYCLIC;
             } else {
+                mpd_profile_work("rule.wrong_value", width);
+                mpd_profile_work("rule.mismatch", end - cursor);
                 return false;
             }
             rule.period = row;
             update = true;
         }
 
+        mpd_profile_work(row == 1 ? "rule.train" :
+            update ? (rule.mode == MPD_URL_NUMERIC_GROUPED ? "rule.group" : "rule.cycle") :
+            rule.mode == MPD_URL_NUMERIC_GROUPED ? "rule.grouped" :
+            rule.mode == MPD_URL_NUMERIC_CYCLIC ? "rule.cyclic" :
+            rule.step == 0 ? "rule.constant" : "rule.linear", width);
         uint8_t pad = (natural & bit) ? 0 : recipe->widths[field];
         if (update || rule.pad != pad) {
             rule.pad = pad;
@@ -199,8 +230,14 @@ static inline bool mpd_url_numeric_next(mpd_url_numeric_recipe *recipe, const ui
         }
     }
 
-    if (cursor != end)
+    if (cursor != end) {
+        mpd_profile_work("rule.extra", end - cursor);
         return false;
+    }
+    mpd_profile_work(changed || fixed != recipe->fixed_fields || natural != recipe->natural_fields ? "rule.updated" :
+        recipe->field_count == 1 ? "rule.single" : recipe->field_count == 2 ? "rule.pair" : "rule.many", length);
+    mpd_profile_work("rule.head", recipe->literal_lengths[0]);
+    mpd_profile_work("rule.text", recipe->literal_bytes);
     while (changed) {
         unsigned field = (unsigned)__builtin_ctz((unsigned)changed);
         recipe->rules[field] = updates[field];

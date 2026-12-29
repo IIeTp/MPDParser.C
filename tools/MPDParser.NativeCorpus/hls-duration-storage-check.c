@@ -218,11 +218,20 @@ static bool check_duration_boundaries(const media_api *api)
 {
     static const struct { const char *text; double expected; } cases[] = {
         {"4", 4},
+        {"4,title,with,commas", 4},
+        {"0.0", 0},
+        {"1.25,part", 1.25},
         {"0.125", 0.125},
         {"0.125,x", 0.125},
         {"0.125 ,x", 0.125},
+        {"2.0001", 2.0001},
+        {"3.00123", 3.00123},
+        {"5.666667,,", 5.666667},
         {"9.1234567", 9.1234567},
         {"9.12345678", 9.12345678},
+        {"10.250,title", 10.25},
+        {" .5 ,title", 0.5},
+        {"12.", 12},
     };
     for (size_t i = 0; i < sizeof cases / sizeof *cases; ++i) {
         double actual;
@@ -230,6 +239,30 @@ static bool check_duration_boundaries(const media_api *api)
             double_bits(actual) != double_bits(cases[i].expected)) {
             fprintf(stderr, "HLS duration boundary differs for '%s'.\n", cases[i].text);
             return false;
+        }
+    }
+    // Wide inputs use the original sequence of binary64 roundings for each digit.
+    for (unsigned zeros = 0; zeros <= 3; ++zeros) {
+        for (unsigned seed = 0; seed < 10; ++seed) {
+            char text[64];
+            memset(text, '0', zeros);
+            text[zeros] = '1';
+            text[zeros + 1] = '.';
+            double expected = 1, scale = 1;
+            for (unsigned width = 1; width <= 48; ++width) {
+                const unsigned digit = (seed + width * 7) % 10;
+                text[zeros + 1 + width] = (char)('0' + digit);
+                text[zeros + 2 + width] = '\0';
+                scale *= 0.1;
+                expected += digit * scale;
+                if (zeros + 2 + width <= 16)
+                    continue;
+                double actual;
+                if (!read_plain_duration(api, text, &actual) || double_bits(actual) != double_bits(expected)) {
+                    fprintf(stderr, "Wide HLS duration differs for '%s'.\n", text);
+                    return false;
+                }
+            }
         }
     }
     return true;

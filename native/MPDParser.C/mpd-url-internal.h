@@ -55,26 +55,42 @@ static inline mpd_url_span mpd_url_flat_relative_tail_scan(mpd_url_span text, co
     const uint8_t *start = text.bytes, *end = start + text.length;
     if (text.length > 2 && start[0] == '.' && start[1] == '/')
         start += 2;
+    mpd_profile_work(end - start < 16 ? "flat.short" : end - start < 64 ? "flat.medium" : "flat.long", end - start);
     const uint8_t *path_end = start;
 #if defined(__SSE2__)
     if (end - path_end >= 64)
         path_end = mpd_url_first_path_marker_block(path_end, end);
+#endif
+#if defined(MPD_CORPUS_WORK)
+    const uint8_t *scalar_start = path_end;
+    mpd_profile_work("flat.prefix", scalar_start - start);
 #endif
     while (path_end < end) {
         const uint8_t c = *path_end;
         if (c == '?' || c == '#')
             break;
         if (c == '/' || c == ':' || c == '%') {
+            mpd_profile_work(c == '/' ? "flat.slash" : c == ':' ? "flat.colon" : "flat.escape", path_end - start + 1);
+            mpd_profile_work("flat.scalar", path_end - scalar_start + 1);
+            mpd_profile_work("flat.unused", end - path_end - 1);
+            mpd_profile_work("flat.reject", end - start);
             if (rejected_at)
                 *rejected_at = path_end;
             return (mpd_url_span){0};
         }
         ++path_end;
     }
+    mpd_profile_work(path_end == end ? "flat.end" : *path_end == '?' ? "flat.query" : "flat.fragment",
+        path_end - start + (path_end != end));
+    mpd_profile_work("flat.scalar", path_end - scalar_start + (path_end != end));
+    mpd_profile_work("flat.unused", end - path_end - (path_end != end));
     const ptrdiff_t path_length = path_end - start;
     if (path_length == 0 || (start[0] == '.' &&
-        (path_length == 1 || (path_length == 2 && start[1] == '.'))))
+        (path_length == 1 || (path_length == 2 && start[1] == '.')))) {
+        mpd_profile_work("flat.reject", end - start);
         return (mpd_url_span){0};
+    }
+    mpd_profile_work("flat.borrow", end - start);
     return (mpd_url_span){start, (size_t)(end - start)};
 }
 

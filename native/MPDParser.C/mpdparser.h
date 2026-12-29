@@ -15,6 +15,7 @@
 #include "mpd-hls-live.h"
 #include "mpd-hls-remote.h"
 #include "mpd-hls-session.h"
+#include "mpd-manifest-batch.h"
 #include "mpd-url.h"
 
 #endif

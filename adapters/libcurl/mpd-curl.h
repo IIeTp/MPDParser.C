@@ -34,6 +34,16 @@ typedef struct mpd_curl_async_context mpd_curl_async_context;
 // One context per active operation. Finish or cancel the operation before
 // destroying its context. Wait is optional when using a nonblocking loop.
 mpd_curl_async_context *mpd_curl_async_create(int32_t max_bytes);
+
+// Prefer one HTTPS connection for concurrent requests to the same authority.
+// Wait for TLS negotiation before opening further connections. HTTP/1.1 still
+// works, but its additional connections may start one handshake later.
+mpd_curl_async_context *mpd_curl_async_create_multiplexed(int32_t max_bytes);
+
+// Give another operation its own slots on the same connection pool, with the
+// same per-response limit. Drive all peers on one thread. Advance each pending
+// operation before waiting once on any peer. Destroy peers in any order.
+mpd_curl_async_context *mpd_curl_async_share(mpd_curl_async_context *peer);
 mpd_hls_async_loader mpd_curl_make_async_loader(mpd_curl_async_context *context);
 CURLMcode mpd_curl_async_wait(mpd_curl_async_context *context, int32_t timeout_ms);
 void mpd_curl_async_destroy(mpd_curl_async_context *context);

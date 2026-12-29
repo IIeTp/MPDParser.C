@@ -48,11 +48,13 @@ static int split_qname(const uint8_t *source, const mpd_xml_token *token, qname 
     const int32_t first = token->name_offset;
     const int32_t count = token->name_length;
     const uint8_t *raw = source + first;
+    mpd_profile_work("qname.input", count);
     int32_t colon = 0;
     while (colon < count && raw[colon] != ':')
         ++colon;
 
     if (colon == count) {
+        mpd_profile_work(count == 1 ? "qname.one" : "qname.plain", count);
         name->offset = first;
         name->length = count;
         name->prefix_length = 0;
@@ -60,21 +62,31 @@ static int split_qname(const uint8_t *source, const mpd_xml_token *token, qname 
     }
 
     int32_t local = colon + 1;
-    if (colon == 0 || local == count)
+    mpd_profile_work("qname.colon", local);
+    if (colon == 0 || local == count) {
+        mpd_profile_work("qname.reject", count - local);
         return 0;
-
-    uint32_t start;
-    if (!mpd_read_utf8_scalar(raw + local, count - local, &start))
-        return 0;
-    if (start == '-' || start == '.' || start - '0' <= 9 || start == 0xb7 ||
-        start - 0x300u <= 0x6f || start - 0x203fu <= 1)
-        return 0;
-
-    for (int32_t i = local; i < count; ++i) {
-        if (raw[i] == ':')
-            return 0;
     }
 
+    uint32_t start;
+    if (!mpd_read_utf8_scalar(raw + local, count - local, &start)) {
+        mpd_profile_work("qname.reject", count - local);
+        return 0;
+    }
+    if (start == '-' || start == '.' || start - '0' <= 9 || start == 0xb7 ||
+        start - 0x300u <= 0x6f || start - 0x203fu <= 1) {
+        mpd_profile_work("qname.reject", count - local);
+        return 0;
+    }
+
+    for (int32_t i = local; i < count; ++i) {
+        if (raw[i] == ':') {
+            mpd_profile_work("qname.reject", count - local);
+            return 0;
+        }
+    }
+
+    mpd_profile_work("qname.local", count - local);
     name->offset = first + local;
     name->length = count - local;
     name->prefix_length = colon;
@@ -548,6 +560,23 @@ static bool contains_reference(const uint8_t *text, int32_t length)
     return false;
 }
 
+// Count text and attribute lookups separately, including misses. A hit
+// triggers a full XML value check, including the bytes after the first '&'.
+#if defined(MPD_CORPUS_WORK)
+static bool reference_in_value(const uint8_t *text, int32_t length, int32_t kind)
+{
+    const bool found = contains_reference(text, length);
+    mpd_profile_work(kind == MPD_XML_TEXT ? "reference.text" : "reference.attribute", length);
+    mpd_profile_work(length < 16 ? "reference.short" : length < 64 ? "reference.medium" : "reference.long", length);
+    mpd_profile_work(found ? "reference.hit" : "reference.miss", length);
+    if (found)
+        mpd_profile_work("reference.checked", length);
+    return found;
+}
+#else
+#define reference_in_value(text, length, kind) contains_reference((text), (length))
+#endif
+
 static bool equal_name_bytes(const uint8_t *left, const uint8_t *right, int32_t length)
 {
     for (int32_t i = 0; i < length; ++i) {
@@ -621,7 +650,7 @@ static inline int32_t resolve_xml_names(const uint8_t *source, int32_t length, c
             opening = -1;
         }
         if (kind == MPD_XML_TEXT) {
-            if (contains_reference(value, token->length) &&
+            if (reference_in_value(value, token->length, kind) &&
                 mpd_validate_dash_xml_value_utf8(value, token->length, XML_TEXT_VALUE) < 0)
                 return -1;
             continue;
@@ -676,7 +705,7 @@ static inline int32_t resolve_xml_names(const uint8_t *source, int32_t length, c
             } else {
                 if (has_declarations)
                     output[i].namespace_id = 0;
-                if (contains_reference(value, token->length) &&
+                if (reference_in_value(value, token->length, kind) &&
                     mpd_validate_dash_xml_value_utf8(value, token->length, XML_ATTRIBUTE_VALUE) < 0)
                     return -1;
             }

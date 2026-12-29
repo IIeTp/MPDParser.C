@@ -69,8 +69,24 @@ def extract_apple_playlist(document):
     raise ValueError('Apple LL-HLS playlist example was not found')
 
 
-def read_document_examples():
+def read_document_examples(unavailable=None, rfc_source=None):
     limit = 4 * 1024 * 1024
-    examples = extract_rfc_playlists(fetch(RFC_TEXT, limit).decode('utf-8'))
-    examples['apple-ll-hls.m3u8'] = extract_apple_playlist(json.loads(fetch(APPLE_LL_HLS, limit)))
+    examples = {}
+    if rfc_source is not None:
+        # A supplied file must be readable even in a partial run.
+        examples.update(extract_rfc_playlists(rfc_source.read_text(encoding='utf-8')))
+    else:
+        try:
+            examples.update(extract_rfc_playlists(fetch(RFC_TEXT, limit).decode('utf-8')))
+        except OSError as error:
+            if unavailable is None:
+                raise
+            for i in range(1, 8):
+                unavailable[f'rfc8216-8-{i}.m3u8'] = str(error)
+    try:
+        examples['apple-ll-hls.m3u8'] = extract_apple_playlist(json.loads(fetch(APPLE_LL_HLS, limit)))
+    except OSError as error:
+        if unavailable is None:
+            raise
+        unavailable['apple-ll-hls.m3u8'] = str(error)
     return examples

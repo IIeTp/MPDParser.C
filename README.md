@@ -30,7 +30,9 @@ Download `MPDParser.C` from the GitHub release or the [public NuGet feed](https:
 
 The **Publish Release** workflow builds and tests the native package, publishes it to the authenticated `https://nuget.pkg.github.com/IIeTp/index.json` source, attaches it to the GitHub release, and updates the public feed. [C package layout](packaging/NuGet.md) · [GitHub releases](https://github.com/IIeTp/MPDParser.C/releases)
 
-For remote HLS, pass a URL and an asynchronous loader to `mpd_hls_remote_start_utf8`. It loads the master and all referenced media playlists. For byte-based DASH and HLS calls, pass the response body and effective URL. See the [optional libcurl adapter](docs/native-port.md#downloading-manifests).
+For remote HLS, pass a URL and an asynchronous loader to `mpd_hls_remote_start_utf8`. It loads the master and requests up to four media playlists at a time. In the [optional libcurl adapter](docs/native-port.md#downloading-manifests), use `mpd_curl_async_create_multiplexed` to prefer HTTP/2 connection reuse and `mpd_curl_async_share` to share a pool across operations. For byte-based DASH and HLS calls, pass the response body and effective URL.
+
+Use [`mpd_read_manifest_batch_utf8`](native/MPDParser.C/README.md#parallel-manifest-parsing) to parse independent DASH and HLS manifests in parallel. Supply the inputs, separate workspaces and a worker limit. The call returns after every request has a status.
 
 For deferred selection in a C application, create an HLS session with `mpd_hls_session_create`. Load the catalog, select logical tracks and start their requests with `mpd_hls_session_begin_load`. The session handles expiry, caching and delivery alternatives. See the [C session API](native/MPDParser.C/README.md#hls-sessions).
 

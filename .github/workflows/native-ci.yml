@@ -20,6 +20,9 @@ on:
         description: Measure the corpus without selecting a stable package version
         type: boolean
         default: false
+      reference_commit:
+        description: Optional full SHA of an earlier commit for cumulative performance checks
+        type: string
 
 permissions:
   contents: read
@@ -174,6 +177,34 @@ jobs:
       - name: Test standalone C23 API contracts
         run: ./tools/MPDParser.NativeCorpus/Invoke-StandaloneChecks.ps1 -Compiler $env:NATIVE_COMPILER -BuildDirectory $env:NATIVE_BUILD -WorkDirectory "$env:RUNNER_TEMP/mpdparser-c-checks"
 
+      - name: Check HLS request multiplexing and HTTP/1.1 fallback
+        if: matrix.rid == 'linux-x64'
+        shell: bash
+        run: |
+          if ! pkg-config --atleast-version=7.85 libcurl || ! command -v node >/dev/null || ! command -v openssl >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends libcurl4-openssl-dev nodejs openssl pkg-config
+          fi
+          "$NATIVE_COMPILER" -std=c23 -Wall -Wextra -Werror -Inative/MPDParser.C -Iadapters/libcurl \
+            adapters/libcurl/mpd-curl.c adapters/libcurl/tests/multiplex.c "$NATIVE_BUILD/libmpdparser_c_test.a" \
+            -Wl,--wrap=curl_easy_init -pthread $(pkg-config --cflags --libs libcurl) -o "$RUNNER_TEMP/curl-test"
+          node adapters/libcurl/tests/multiplex.mjs "$RUNNER_TEMP/curl-test"
+
+      - name: Test native profiling and regression decisions
+        if: matrix.rid == 'linux-x64'
+        run: python3 -B tools/test_profile_native.py
+
+      - name: Compare parallel and sequential parsing on the full corpus
+        if: matrix.rid == 'linux-x64'
+        shell: bash
+        run: |
+          "$NATIVE_COMPILER" -std=c23 -Wall -Wextra -Werror -Inative/MPDParser.C \
+            tools/MPDParser.NativeCorpus/manifest-batch-fallback.c "$NATIVE_BUILD/libmpdparser_c_test.a" \
+            -Wl,--wrap=pthread_create -pthread -o "$RUNNER_TEMP/worker-fallback"
+          "$RUNNER_TEMP/worker-fallback"
+          python3 -B tools/native_batch.py "$NATIVE_LIBRARY" "$RUNNER_TEMP/mpdparser-c-corpus/fixtures.tsv" \
+            "$RUNNER_TEMP/batch-check" --cc "$NATIVE_COMPILER" --check-only
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: package-check-${{ matrix.rid }}
@@ -189,6 +220,88 @@ jobs:
             ${{ env.NATIVE_LIBRARY }}
             ${{ env.NATIVE_BUILD }}/*.lib
           if-no-files-found: error
+          retention-days: 7
+          overwrite: true
+
+  profile:
+    name: Profile and compare revisions on Linux x64
+    if: inputs.measure_performance == true
+    runs-on: ubuntu-26.04
+    timeout-minutes: 90
+    env:
+      PROFILE_REFERENCE: ${{ inputs.reference_commit }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: ${{ inputs.reference_commit != '' && '0' || '2' }}
+          persist-credentials: false
+      - name: Build the selected revisions with the same compiler
+        run: |
+          if ! command -v llc-22 >/dev/null || ! command -v llvm-symbolizer-22 >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends llvm-22
+          fi
+          mkdir -p "$RUNNER_TEMP/parent"
+          git archive HEAD^ native/MPDParser.C | tar -x -C "$RUNNER_TEMP/parent"
+          versions=(parent current)
+          if [[ -n "$PROFILE_REFERENCE" ]]; then
+            [[ "$PROFILE_REFERENCE" =~ ^[0-9a-fA-F]{40}$ ]]
+            git merge-base --is-ancestor "$PROFILE_REFERENCE" HEAD
+            mkdir -p "$RUNNER_TEMP/reference"
+            git archive "$PROFILE_REFERENCE" native/MPDParser.C | tar -x -C "$RUNNER_TEMP/reference"
+            versions+=(reference)
+          fi
+          for version in "${versions[@]}"; do
+            root="$GITHUB_WORKSPACE"
+            if [[ "$version" != current ]]; then root="$RUNNER_TEMP/$version"; fi
+            cmake -S "$root/native/MPDParser.C" -B "$RUNNER_TEMP/build-$version" \
+              -DCMAKE_C_COMPILER=clang-22 -DCMAKE_BUILD_TYPE=Release
+            cmake --build "$RUNNER_TEMP/build-$version" --parallel 2 --target mpdparser_c
+          done
+      - name: Prepare and verify every manifest
+        run: |
+          pwsh -NoLogo -NoProfile -File tools/MPDParser.NativeCorpus/Invoke-Utf8Corpus.ps1 \
+            -Compiler clang-22 -WorkDirectory "$RUNNER_TEMP/corpus" \
+            -Candidate "$RUNNER_TEMP/build-current/libmpdparser_c.so"
+      - name: Profile the candidate and check both storage modes
+        run: |
+          base="$RUNNER_TEMP/build-parent/libmpdparser_c.so"
+          candidate="$RUNNER_TEMP/build-current/libmpdparser_c.so"
+          fixtures="$RUNNER_TEMP/corpus/fixtures.tsv"
+          reports="$RUNNER_TEMP/native-profile"
+          failed=0
+          extra=()
+          step="$reports/comparison"
+          if [[ -n "$PROFILE_REFERENCE" ]]; then
+            reference="$RUNNER_TEMP/build-reference/libmpdparser_c.so"
+            extra=(--reference "$reference")
+            step="$reports/comparison/step"
+          fi
+          python3 -B tools/profile-native.py "$candidate" "$fixtures" "$reports/profile" \
+            --require-full-corpus --rotate-cpus --jobs 2 || failed=1
+          python3 -B tools/native_batch.py "$candidate" "$fixtures" "$reports/batch" \
+            --require-full-corpus || failed=1
+          python3 -B tools/compare-native.py "$base" "$candidate" "$fixtures" "$reports/comparison" \
+            --require-full-corpus --storage both --rotate-rounds --retry-window 12 --batch-ms 1 --retry-batches 21 --jobs 1 "${extra[@]}" || failed=1
+          python3 -B tools/native_layout.py "$base" "$candidate" "$reports/profile" \
+            "$step" "$reports/layout" || failed=1
+          if [[ -n "$PROFILE_REFERENCE" ]]; then
+            python3 -B tools/native_layout.py "$reference" "$candidate" "$reports/profile" \
+              "$reports/comparison/reference" "$reports/reference-layout" || failed=1
+          fi
+          exit "$failed"
+      - name: Save coverage, attribution and benchmark decisions
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-profile
+          path: |
+            ${{ runner.temp }}/native-profile/**/*.csv
+            ${{ runner.temp }}/native-profile/**/result.json
+          if-no-files-found: warn
           retention-days: 7
           overwrite: true
 
@@ -310,7 +423,7 @@ jobs:
           $root = Join-Path $env:RUNNER_TEMP 'native-package'
           [IO.Compression.ZipFile]::ExtractToDirectory($package, $root)
           $include = Join-Path $root 'build/native/include'
-          foreach ($header in 'mpdparser.h','mpd-hls-session.h','mpd-log-stderr.h','dash-c/mpd_dash.h','hls-c/mpd_hls_utf8.h') {
+          foreach ($header in 'mpdparser.h','mpd-manifest-batch.h','mpd-hls-session.h','mpd-log-stderr.h','dash-c/mpd_dash.h','hls-c/mpd_hls_utf8.h') {
               if (!(Test-Path -LiteralPath "$include/$header" -PathType Leaf)) { throw "Missing C header $header." }
           }
           if ($IsWindows -and !(Test-Path -LiteralPath "$root/build/native/${{ matrix.rid }}/lib/mpdparser.lib" -PathType Leaf)) {

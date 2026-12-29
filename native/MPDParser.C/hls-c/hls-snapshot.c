@@ -127,6 +127,10 @@ static void read_part(const uint8_t *attributes, int32_t length, hls_snapshot_ta
     const uint8_t *end = attributes + length;
     // A proven leading pair follows the same delimiter rules as the general lexer.
     const uint8_t *cursor = stable_input ? read_part_leading_fields(attributes, end, output) : attributes;
+    mpd_profile_work("fields.input", length);
+    mpd_profile_work(cursor == attributes ? "fields.fallback" :
+        cursor == end ? "fields.full" : "fields.partial", cursor - attributes);
+    mpd_profile_work("fields.rest", end - cursor);
     const uint8_t *unchecked = cursor;
     mpd_hls_attribute record;
     while (mpd_hls_next_attribute(attributes, end, &cursor, &record)) {
@@ -186,19 +190,38 @@ static void read_skip(const uint8_t *attributes, int32_t length, hls_snapshot_ta
 static inline int32_t read_snapshot(const uint8_t *line, int32_t length, int32_t is_media,
     hls_snapshot_tag *output, hls_decimal *decimal, bool stable_input, bool parse_skip)
 {
-    if (length < 0 || output == NULL || (length != 0 && line == NULL))
+    if (length < 0 || output == NULL || (length != 0 && line == NULL)) {
+        mpd_profile_work("snapshot.invalid", 0);
         return MPD_HLS_INVALID;
-    if (!mpd_match_ascii_prefix(line, (size_t)length, "#EXT-X-", 7, false))
+    }
+    mpd_profile_work(is_media ? "snapshot.media" : "snapshot.master", length);
+    static const uint8_t part_prefix[] = "#EXT-X-PART:";
+    const bool part = is_media && (size_t)length >= sizeof part_prefix - 1 &&
+        mpd_bytes_equal_short(line, part_prefix, sizeof part_prefix - 1);
+    if (!part && !mpd_match_ascii_prefix(line, (size_t)length, "#EXT-X-", 7, false)) {
+        mpd_profile_work("snapshot.unrelated", length);
         return SNAPSHOT_NONE;
+    }
 
     const uint8_t *end = line + length;
     const uint8_t *name = line + 7;
-    const bool part = is_media && mpd_match_ascii_prefix(name, (size_t)(end - name), "PART:", 5, false);
     const uint8_t *separator = part ? name + 4 : mpd_find_either_byte(name, end, ':', ':');
-    if (separator == end)
+    if (separator == end) {
+        mpd_profile_work("snapshot.bare", length);
         return SNAPSHOT_NONE;
+    }
 
     const int32_t kind = part ? SNAPSHOT_PART : read_tag(name, (size_t)(separator - name), is_media != 0);
+#if defined(MPD_CORPUS_WORK)
+    static const char *const events[] = {
+        "snapshot.unknown", "snapshot.start", "snapshot.session", "snapshot.date", "snapshot.control",
+        "snapshot.info", "snapshot.hint", "snapshot.report", "snapshot.part", "snapshot.skip"
+    };
+    static_assert(sizeof events / sizeof *events == SNAPSHOT_SKIP + 1);
+    mpd_profile_work("snapshot.header", separator + 1 - line);
+    mpd_profile_work(kind == SNAPSHOT_SKIP && !parse_skip ? "snapshot.deferred" : events[kind],
+        end - separator - 1);
+#endif
     if (kind == SNAPSHOT_NONE)
         return kind;
 

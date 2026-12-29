@@ -224,39 +224,58 @@ static int32_t retain_source_text(hls_source_reader *reader, const uint8_t **tex
 // contains the accepted prefix, which can still contain retained events.
 static int32_t retain_source_events(hls_source_reader *reader, hls_media_event *events, int32_t *count, bool measure_urls, bool direct_declarations)
 {
+    mpd_profile_work(measure_urls ? "retain.measure" : "retain.read", *count);
+    mpd_profile_work(direct_declarations ? "retain.direct" : "retain.inspect", *count);
     bool retained = false;
     for (int32_t i = 0; i < *count; ++i) {
         hls_media_event *event = events + i;
         const uint8_t *text = reader->block + event->start;
+        mpd_profile_work("retain.visit", event->length);
         switch (event->kind) {
         case MPD_HLS_EVENT_OTHER: {
             if (direct_declarations ||
-                mpd_match_ascii_prefix(text, (size_t)event->length, "#EXT-X-PART:", 12, false))
+                mpd_match_ascii_prefix(text, (size_t)event->length, "#EXT-X-PART:", 12, false)) {
+                mpd_profile_work(direct_declarations ? "retain.bypass" : "retain.part", event->length);
                 break;
+            }
             hls_snapshot_tag tag;
-            if (hls_read_snapshot_with_decimal(text, event->length, false, &tag, NULL) <= MPD_HLS_TAG_NONE)
+            if (hls_read_snapshot_with_decimal(text, event->length, false, &tag, NULL) <= MPD_HLS_TAG_NONE) {
+                mpd_profile_work("retain.ignored", event->length);
                 break;
+            }
             [[fallthrough]];
         }
         case MPD_HLS_EVENT_PLAYLIST_TYPE: {
+#if defined(MPD_CORPUS_WORK)
+            const int32_t before = reader->retained;
+            mpd_profile_work(event->kind == MPD_HLS_EVENT_OTHER ? "retain.declaration" : "retain.type", event->length);
+#endif
             const int32_t status = retain_source_text(reader, &text, event->length);
             if (status < 0) {
+                mpd_profile_work("retain.failed", event->length);
+                mpd_profile_work("retain.unvisited", *count - i - 1);
                 *count = i;
                 reader->declaration_capacity = event->kind == MPD_HLS_EVENT_OTHER && status == MPD_HLS_CAPACITY;
                 return status;
             }
+            mpd_profile_work(before == reader->retained ? "retain.reused" : "retain.copied", event->length);
             event->start = INT32_MIN + (int32_t)(text - reader->source->retained);
             retained = true;
             break;
         }
         case MPD_HLS_EVENT_MEDIA_URI:
-            if (measure_urls && event->length > reader->longest_media)
+            mpd_profile_work("retain.uri", event->length);
+            if (measure_urls && event->length > reader->longest_media) {
+                mpd_profile_work("retain.longest", event->length);
                 reader->longest_media = event->length;
+            }
             break;
         default:
+            mpd_profile_work("retain.pass", event->length);
             break;
         }
     }
+    mpd_profile_work(retained ? "retain.retained" : "retain.window", *count);
     return retained;
 }
 

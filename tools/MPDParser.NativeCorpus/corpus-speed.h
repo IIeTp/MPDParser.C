@@ -11,6 +11,12 @@ typedef struct {
 
 typedef int32_t (*corpus_speed_parse)(const corpus_speed_fixture *fixture, const void *workspace);
 
+#if defined(MPD_CORPUS_BENCH)
+static bool bench_packed;
+static void bench_read(const corpus_speed_fixture *fixture, const char *workload,
+    corpus_speed_parse parse, const void *workspace);
+#endif
+
 enum {
     corpus_speed_warmups = 3,
     corpus_speed_samples = 7,
@@ -53,12 +59,23 @@ static void require_speed_status(const corpus_speed_fixture *fixture, const char
     }
 }
 
+#if defined(MPD_CORPUS_SAMPLER)
+#include <signal.h>
+static volatile sig_atomic_t inside_batch;
+#endif
+
 static uint64_t time_speed_batch(const corpus_speed_fixture *fixture, const char *operation,
     corpus_speed_parse parse, const void *workspace, int32_t iterations)
 {
     const uint64_t start = speed_timestamp();
+#if defined(MPD_CORPUS_SAMPLER)
+    inside_batch = 1;
+#endif
     for (int32_t i = 0; i < iterations; ++i)
         require_speed_status(fixture, operation, parse(fixture, workspace));
+#if defined(MPD_CORPUS_SAMPLER)
+    inside_batch = 0;
+#endif
     const uint64_t end = speed_timestamp();
     if (end < start)
         fail("The monotonic clock moved backwards.");
@@ -85,6 +102,14 @@ static void write_speed_fixture_name(FILE *csv, const char *name)
 static void measure_speed(FILE *csv, const corpus_speed_fixture *fixture, const char *workload,
     corpus_speed_parse parse, const void *workspace)
 {
+#if defined(MPD_CORPUS_BENCH)
+    if (!csv) {
+        bench_phase(workload);
+        bench_read(fixture, workload, parse, workspace);
+        bench_phase("release-workspace");
+        return;
+    }
+#endif
     for (int32_t i = 0; i < corpus_speed_warmups; ++i)
         require_speed_status(fixture, workload, parse(fixture, workspace));
 
@@ -143,6 +168,7 @@ static int32_t speed_hls_master(const corpus_speed_fixture *fixture, const void 
 
 static void measure_master_speed(FILE *csv, const corpus_speed_fixture *fixture)
 {
+    bench_phase("hls-master-sizing");
     mpd_hls_master_storage size;
     const int32_t status = api.hls_measure_master(fixture->input, fixture->length, hls_base, hls_base_length, &size);
     require_speed_status(fixture, "hls_measure_master", status);
@@ -162,8 +188,39 @@ static int32_t speed_hls_media(const corpus_speed_fixture *fixture, const void *
     return api.hls_compact_media(fixture->input, fixture->length, hls_base, hls_base_length, NULL, workspace, &snapshot);
 }
 
+#if defined(MPD_CORPUS_BENCH)
+typedef struct {
+    mpd_hls_packed_media_storage size;
+    mpd_hls_compact_workspace workspace;
+} packed_speed_workspace;
+
+static int32_t speed_hls_packed(const corpus_speed_fixture *fixture, const void *workspace)
+{
+    const packed_speed_workspace *work = workspace;
+    mpd_hls_compact_snapshot snapshot;
+    return api.hls_packed_media(fixture->input, fixture->length, hls_base, hls_base_length,
+        NULL, &work->workspace, &work->size, &snapshot);
+}
+#endif
+
 static void measure_media_speed(FILE *csv, const corpus_speed_fixture *fixture)
 {
+#if defined(MPD_CORPUS_BENCH)
+    if (bench_packed) {
+        bench_phase("hls-packed-sizing");
+        packed_speed_workspace work;
+        const int32_t measured = api.hls_measure_packed(fixture->input, fixture->length,
+            hls_base, hls_base_length, NULL, NULL, &work.size);
+        if (measured != MPD_HLS_MEDIA_UNSUPPORTED) {
+            require_speed_status(fixture, "hls_measure_packed", measured);
+            work.workspace = media_test_workspace(&work.size.media);
+            measure_speed(csv, fixture, "hls_packed_media", speed_hls_packed, &work);
+            free_media_workspace(work.workspace);
+            return;
+        }
+    }
+#endif
+    bench_phase("hls-media-sizing");
     mpd_hls_media_storage size;
     const int32_t status = api.hls_measure_media(fixture->input, fixture->length, hls_base, hls_base_length, &size);
     require_speed_status(fixture, "hls_measure_media", status);
@@ -180,6 +237,7 @@ static int32_t speed_hls_defined_media(const corpus_speed_fixture *fixture, cons
 
 static void measure_defined_media_speed(FILE *csv, const corpus_speed_fixture *fixture)
 {
+    bench_phase("hls-context-sizing");
     hls_defined_media work = {0};
     const int32_t status = prepare_hls_defined_media(fixture->input, fixture->length, &work);
     require_speed_status(fixture, "hls_packed_media_context sizing", status);
@@ -195,6 +253,7 @@ static int32_t speed_hls_delta(const corpus_speed_fixture *fixture, const void *
 
 static void measure_delta_speed(FILE *csv, const corpus_speed_fixture *fixture)
 {
+    bench_phase("hls-delta-init");
     hls_delta_case work = {0};
     const int32_t status = prepare_hls_delta(fixture->previous_path, fixture->input, fixture->length, &work);
     require_speed_status(fixture, "hls_packed_delta sizing", status);
@@ -209,16 +268,20 @@ static void measure_fixture_speed(FILE *csv, const corpus_speed_fixture *fixture
     } else if (fixture->previous_path) {
         measure_delta_speed(csv, fixture);
     } else {
+        bench_phase("hls-classify");
         const int32_t kind = api.hls_classify(fixture->input, fixture->length,
             MPD_HLS_CLASSIFY_HEADER | MPD_HLS_CLASSIFY_MASTER);
         if ((kind & MPD_HLS_CLASSIFY_HEADER) == 0)
             require_speed_status(fixture, "hls_classify", MPD_HLS_INVALID);
         if (kind & MPD_HLS_CLASSIFY_MASTER)
             measure_master_speed(csv, fixture);
-        else if (uses_hls_variables(fixture->input, fixture->length))
-            measure_defined_media_speed(csv, fixture);
-        else
-            measure_media_speed(csv, fixture);
+        else {
+            bench_phase("hls-variable-scan");
+            if (uses_hls_variables(fixture->input, fixture->length))
+                measure_defined_media_speed(csv, fixture);
+            else
+                measure_media_speed(csv, fixture);
+        }
     }
 }
 

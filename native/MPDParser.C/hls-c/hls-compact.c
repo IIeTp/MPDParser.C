@@ -38,6 +38,13 @@ int32_t hls_compact_append(mpd_hls_compact_rows *rows, const mpd_hls_compact_row
             rows->urls = buffer->urls;
         }
     }
+#if defined(MPD_CORPUS_WORK)
+    mpd_profile_work("compact.append", 0);
+    if (rows->run_count == 0)
+        mpd_profile_work("compact.first", 0);
+    else if (hls_duration_bits(buffer->runs[rows->run_count - 1].duration) != hls_duration_bits(row->duration))
+        mpd_profile_work("compact.duration", 0);
+#endif
     if (rows->run_count == 0 || !hls_compact_extend_run(buffer->runs + rows->run_count - 1, index, row)) {
         if (rows->run_count == buffer->run_capacity)
             return MPD_HLS_CAPACITY;

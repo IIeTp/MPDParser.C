@@ -58,6 +58,12 @@ synthetic/pattern-timeline.mpd,05f31aef8dd49aba
 synthetic/timeline-32768.mpd,b54cb0c7812dcc7c
 synthetic/ranges-32768.m3u8,125b559a90e40ce7
 synthetic/comment-4mib.mpd,b9b23f3a46fd0825
+synthetic/comment-ascii-1mib.mpd,b9b23f3a46fd0825
+synthetic/comment-two-1mib.mpd,b9b23f3a46fd0825
+synthetic/comment-three-1mib.mpd,b9b23f3a46fd0825
+synthetic/comment-four-1mib.mpd,b9b23f3a46fd0825
+synthetic/comment-mixed-1mib.mpd,b9b23f3a46fd0825
+synthetic/comment-alternating-1mib.mpd,b9b23f3a46fd0825
 synthetic/dynamic-numbered.mpd,b4ebf76f0be3928d
 synthetic/dynamic-timeline.mpd,b4ebf76f0be3928d
 synthetic/dynamic-offset.mpd,923f8ab6ff34bfda

@@ -165,6 +165,23 @@ Add-Fixture 'ranges-32768.m3u8' $ranges.ToString()
 Add-Fixture 'comment-4mib.mpd' ('<!--' + ('x' * (4 * 1024 * 1024)) +
     '--><MPD xmlns="urn:mpeg:dash:schema:mpd:2011"><Period/></MPD>')
 
+# Exercise different runs of ASCII and multibyte XML with the same payload size.
+$comments = [ordered]@{
+    'ascii' = 'x'
+    'two' = 'π'
+    'three' = '漢'
+    'four' = '🔷'
+    'mixed' = 'π漢🔷'
+    'alternating' = 'xπy漢z🔷'
+}
+foreach ($entry in $comments.GetEnumerator()) {
+    $size = [Text.Encoding]::UTF8.GetByteCount($entry.Value)
+    $repeats = [int][Math]::Floor(1048576 / $size)
+    $body = ($entry.Value * $repeats) + ('x' * (1048576 % $size))
+    Add-Fixture "comment-$($entry.Key)-1mib.mpd" ("<!--" + $body +
+        '--><MPD xmlns="urn:mpeg:dash:schema:mpd:2011"><Period/></MPD>')
+}
+
 Add-Fixture 'dynamic-numbered.mpd' '<MPD type="dynamic" availabilityStartTime="2025-01-01T00:00:00Z" timeShiftBufferDepth="PT20S"><Period><AdaptationSet><SegmentTemplate duration="5" media="seg-$Number$.m4s"/><Representation id="video" bandwidth="1000"/></AdaptationSet></Period></MPD>'
 Add-Fixture 'dynamic-timeline.mpd' '<MPD type="dynamic" availabilityStartTime="2025-01-01T00:00:00Z" timeShiftBufferDepth="PT20S"><Period><AdaptationSet><SegmentTemplate media="seg-$Number$.m4s"><SegmentTimeline><S t="0" d="5" r="-1"/></SegmentTimeline></SegmentTemplate><Representation id="video" bandwidth="1000"/></AdaptationSet></Period></MPD>'
 

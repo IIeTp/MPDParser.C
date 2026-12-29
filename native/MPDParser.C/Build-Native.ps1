@@ -25,6 +25,10 @@ $compileArguments = @("--target=$target", '-std=c23', '-O3', '-ffreestanding', '
 $compiler = Join-Path $llvm 'clang.exe'
 $exports = Join-Path $PSScriptRoot 'exports.def'
 $linkArguments += "/def:$exports"
+$threads = Join-Path $output 'kernel32-threads.lib'
+& (Join-Path $llvm 'lld-link.exe') /lib "/machine:$Architecture" "/def:$PSScriptRoot/kernel32-threads.def" "/out:$threads"
+if ($LASTEXITCODE -ne 0) { throw 'Creating the Windows thread import library failed.' }
+$linkArguments += $threads
 
 foreach ($unit in $units) {
     $source = Join-Path $PSScriptRoot $unit

@@ -10,10 +10,17 @@ For remote HLS, **mpd_hls_remote_start_utf8** takes the manifest URL and an asyn
 
 The loader's start callback starts a transfer and consumes the request URL during the call. Its poll callback advances I/O and reports pending, completion or a load error. The parser calls close exactly once per started slot, including cancellations. The bytes and effective URL returned by the loader stay valid until close. Use **mpd_hls_remote_cancel** to release pending transfers without invoking the observer. The operation must be finished or cancelled before releasing the workspace and loader.
 
-The separate libcurl adapter provides a loader backed by the multi API. Initialize libcurl once in the application. This example uses a bounded wait between advances. In an event loop, schedule the next advance when ready.
+The libcurl adapter uses the multi API. Choose a connection strategy when creating the loader.
+
+- Use `mpd_curl_async_create_multiplexed` for HTTPS servers that support HTTP/2. Requests to the same host and port wait for the first TLS handshake so libcurl can use one connection. If the server negotiates HTTP/1.1, libcurl can start more connections before the first response arrives. That first handshake can add latency on HTTP/1.1.
+- Use `mpd_curl_async_create` to start all connections immediately, for example on a known HTTP/1.1 server. This mode can still reuse an established HTTP/2 connection.
+
+HTTP/2 requires support from both libcurl and the server. Stream limits, redirects and different origins can require additional connections. Both modes keep TLS certificate verification enabled.
+
+Initialize libcurl once in the application. This example uses a bounded wait between advances. In an event loop, schedule the next advance when ready.
 
 ```c
-mpd_curl_async_context *transport = mpd_curl_async_create(8 * 1024 * 1024);
+mpd_curl_async_context *transport = mpd_curl_async_create_multiplexed(8 * 1024 * 1024);
 if (transport) {
     mpd_hls_async_loader loader = mpd_curl_make_async_loader(transport);
     mpd_hls_remote_operation operation = {0};
@@ -30,6 +37,10 @@ if (transport) {
 ```
 
 Provide master tracks and URL storage, one scratch buffer for a complete child URL, and one reusable media workspace. The observer can consume each media snapshot before the next result. For variable substitution use separate master and media expansion workspaces. A failed child is reported with its status and a null snapshot. Returning zero continues with the next child.
+
+For several simultaneous operations or HLS sessions, create the first context with either strategy and each additional one with `mpd_curl_async_share(first)`. Check each return value for `NULL` and make a separate loader for each context. Each has independent request slots and inherits the same per-response byte limit. The limit of four children applies per operation. To fetch only selected tracks, use [HLS sessions](../native/MPDParser.C/README.md#hls-sessions).
+
+Drive all contexts sharing a pool on one thread. Advance each pending operation once, then call `mpd_curl_async_wait` once on any live context if work remains. Polling one loader also drives transfers for its peers. Finish or cancel each operation before destroying its context. Contexts may be destroyed in any order. The last one closes the pool. If your application already has a pooled HTTP client, implement `mpd_hls_async_loader` with that client.
 
 **mpd_hls_parse_url_utf8** is available for synchronous callers with an explicit fetch flag and optional track selection. The loader returns UTF-8 bytes and the effective URL for each request.
 

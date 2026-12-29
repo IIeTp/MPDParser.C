@@ -6,6 +6,7 @@
 #include "hls-url-base64url.h"
 #include "../mpd-hls-compact.h"
 #include "../mpd-decimal-integer.h"
+#include "../mpd-profile.h"
 #include "../mpd-utf8.h"
 
 enum {
@@ -161,11 +162,36 @@ static inline bool hls_packed_valid_token(int32_t bytes, unsigned flags)
     return bytes >= 8 && bytes <= 128;
 }
 
+#if defined(MPD_CORPUS_WORK)
+[[gnu::noinline]]
+#endif
 static inline bool hls_packed_token_read(const uint8_t *text, int32_t size, int32_t *letter_case,
     uint8_t *output, bool base64url)
 {
-    return base64url ? hls_url_base64url_read(text, size, output)
+#if defined(MPD_CORPUS_WORK)
+    if (output)
+        mpd_profile_work(base64url ? "token.base64url.write" : "token.hex.write", size);
+    else
+        mpd_profile_work(base64url ? "token.base64url.probe" : "token.hex.probe", size);
+    if (!base64url)
+        mpd_profile_work(!*letter_case ? "token.hex.unknown" :
+            *letter_case == 'a' ? "token.hex.lower" : "token.hex.upper", size);
+#endif
+    const bool accepted = base64url ? hls_url_base64url_read(text, size, output)
         : hls_packed_hex_read(text, size, letter_case, output);
+#if defined(MPD_CORPUS_WORK)
+    if (!accepted) {
+        mpd_profile_work(base64url ? "token.base64url.rejected" : "token.hex.rejected", size);
+    } else {
+        mpd_profile_work(base64url ? "token.base64url.accepted" : "token.hex.accepted", size);
+        mpd_profile_work(base64url ? "token.base64url.blocks" : "token.hex.blocks", size & ~15);
+        mpd_profile_work(base64url ? "token.base64url.tail" : "token.hex.tail", size % 16);
+        if (output)
+            mpd_profile_work(base64url ? "token.base64url.stored" : "token.hex.stored",
+                base64url ? size / 4 * 3 : size / 2);
+    }
+#endif
+    return accepted;
 }
 
 static inline bool hls_packed_token_field(const uint8_t *url, int32_t size,
@@ -1188,6 +1214,7 @@ static inline int32_t hls_packed_split_left_literal(const hls_packed_header *hea
 [[gnu::noinline]] static int32_t hls_packed_store_variable(hls_packed_view *view, int32_t index,
     const uint8_t *url, int32_t size, int32_t head)
 {
+    mpd_profile_work("split.input", size);
     const hls_packed_header header = view->header;
     const int32_t token_end = size - header.tail;
     const int32_t packed = header.affix_token_bytes;
@@ -1231,8 +1258,24 @@ static inline int32_t hls_packed_split_left_literal(const hls_packed_header *hea
         __builtin_memcpy(view->body + (size_t)index * sizeof record, &record, sizeof record);
     }
     uint8_t *destination = view->body + view->index_bytes + start;
+    mpd_profile_work("split.token", width);
     if (!hls_url_base64url_read(url + fixed, width, destination + core))
         return MPD_HLS_INVALID;
+#if defined(MPD_CORPUS_WORK)
+    // This layout writes Base64URL directly, bypassing hls_packed_token_read.
+    mpd_profile_work(!period ? "split.indexed" :
+        header.token_flags & hls_packed_split_left_literals ? "split.table" : "split.cycle", size);
+    mpd_profile_work("split.head", head);
+    mpd_profile_work("split.literal", literal);
+    mpd_profile_work("split.tail", header.tail);
+    mpd_profile_work("split.packed", packed);
+    mpd_profile_work("split.blocks", width & ~15);
+    mpd_profile_work("split.remainder", width % 16);
+    mpd_profile_work("split.body", stored);
+    mpd_profile_work(!left ? "split.left_empty" : left <= 8 ? "split.left_short" : "split.left_long", left);
+    const int32_t right = core - left;
+    mpd_profile_work(!right ? "split.right_empty" : right <= 8 ? "split.right_short" : "split.right_long", right);
+#endif
     __builtin_memcpy(destination, url + head, (size_t)left);
     __builtin_memcpy(destination + left, url + split + literal, (size_t)(core - left));
     return 0;

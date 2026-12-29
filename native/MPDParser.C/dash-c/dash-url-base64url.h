@@ -114,7 +114,10 @@ typedef int32_t (*dash_base64url_pack_fn)(const uint8_t *input, int32_t chars, u
         __builtin_memcpy(destination + 8, &second, sizeof second);
         __builtin_memcpy(destination + 12, &third, sizeof third);
         __builtin_memcpy(destination + 20, &fourth, sizeof fourth);
+        mpd_profile_work("encode.avx32", 32);
     }
+    mpd_profile_work("encode.avx_input", chars);
+    mpd_profile_work("encode.avx_tail", chars - i);
     return i + mpd_url_base64url_pack_prefix(input + i, chars - i, destination);
 }
 

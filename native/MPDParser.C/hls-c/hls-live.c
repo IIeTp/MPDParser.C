@@ -152,14 +152,39 @@ static bool same_text(mpd_hls_live_text a, mpd_hls_live_text b)
 static inline int32_t find_url_reference(const hls_url_reference_cache *cache, mpd_hls_live_text reference)
 {
     const unsigned count = cache->next < compact_url_cache ? cache->next : compact_url_cache;
+    mpd_profile_work("cache.lookup", count);
     for (unsigned i = 0; i < count; ++i) {
         const unsigned index = (cache->next - i - 1) % compact_url_cache;
         const mpd_hls_live_text cached = cache->entries[index];
+#if defined(MPD_CORPUS_WORK)
+        if (reference.length != cached.length) {
+            mpd_profile_work("cache.length", 0);
+        } else if (reference.bytes == cached.bytes) {
+            mpd_profile_work("cache.pointer", reference.length);
+        } else {
+            const size_t size = (size_t)reference.length;
+            mpd_profile_work(size < 16 ? "cache.short" : "cache.long", size);
+            // Keep this diagnostic scan separate from the parser's prefix counters.
+            size_t common = 0;
+            while (common < size && reference.bytes[common] == cached.bytes[common])
+                ++common;
+            if (common == size) {
+                mpd_profile_work("cache.equal", size);
+            } else {
+                mpd_profile_work("cache.prefix", common);
+                mpd_profile_work(common < 8 ? "cache.first" :
+                    size - common <= 8 ? "cache.last" : "cache.middle", size);
+            }
+        }
+#endif
         // Cache entries have already passed the nonempty reference check.
         if (reference.length == cached.length && (reference.bytes == cached.bytes ||
-            mpd_bytes_equal(reference.bytes, cached.bytes, (size_t)reference.length)))
+            mpd_bytes_equal(reference.bytes, cached.bytes, (size_t)reference.length))) {
+            mpd_profile_work("cache.hit", i + 1);
             return (int32_t)index;
+        }
     }
+    mpd_profile_work("cache.miss", count);
     return -1;
 }
 
@@ -392,40 +417,77 @@ static uint32_t read_bitrate(mpd_hls_live_text value)
 }
 #endif
 
+static inline bool add_fraction_digit(const uint8_t *p, const uint8_t *end, double *value, double *fraction)
+{
+    (void)end;
+    const unsigned digit = (unsigned)(*p - '0');
+    if (digit > 9) {
+        mpd_profile_work("decimal.invalid", end - p);
+        return false;
+    }
+    mpd_profile_work("decimal.fraction", 1);
+    *fraction *= 0.1;
+    *value += digit * (*fraction);
+    return true;
+}
+
 static bool read_decimal_with_fields(mpd_hls_live_text text, double *result, hls_decimal *decimal)
 {
     if (decimal)
         decimal->scale = 0;
-    if (text.length <= 0)
+    if (text.length <= 0) {
+        mpd_profile_work("decimal.empty", 0);
         return false;
+    }
+    mpd_profile_work(decimal ? "decimal.fields" : "decimal.number", text.length);
     const uint8_t *start = text.bytes, *end = text.bytes + text.length;
     mpd_trim_utf8(&start, &end);
-    if (hls_read_decimal_fields(start, end, result, decimal))
+    mpd_profile_work("decimal.trim", text.length - (end - start));
+    if (hls_read_decimal_fields(start, end, result, decimal)) {
+        mpd_profile_work("decimal.exact", end - start);
         return true;
+    }
 
-    bool point = false;
+    mpd_profile_work(end - start > 16 ? "decimal.wide" : "decimal.retry", end - start);
     bool has_digit = false;
-    double fraction = 1.0, value = 0.0;
+    double value = 0.0;
     for (; start < end; ++start) {
-        unsigned digit = (unsigned)(*start - '0');
-        if (digit <= 9) {
-            has_digit = true;
-            if (point) {
-                fraction *= 0.1;
-                value += digit * fraction;
-            } else {
-                value = value * 10 + digit;
-                if (value > DBL_MAX)
-                    return false;
-            }
-        } else if (*start == '.' && !point) {
-            point = true;
-        } else {
+        const unsigned digit = (unsigned)(*start - '0');
+        if (digit > 9)
+            break;
+        has_digit = true;
+        mpd_profile_work("decimal.whole", 1);
+        value = value * 10 + digit;
+        if (value > DBL_MAX) {
+            mpd_profile_work("decimal.overflow", end - start - 1);
             return false;
         }
     }
-    if (!has_digit)
+    if (start < end) {
+        if (*start != '.') {
+            mpd_profile_work("decimal.invalid", end - start);
+            return false;
+        }
+        mpd_profile_work("decimal.point", 1);
+        ++start;
+        has_digit = has_digit || start < end;
+        double fraction = 1.0;
+        // A one-digit whole part over the 16-byte limit has at least 15 fractional digits.
+        // A fixed prefix lets Clang fold the scales with the same per-digit rounding.
+        if (end - start >= 15) {
+            for (int i = 0; i < 15; ++i)
+                if (!add_fraction_digit(start++, end, &value, &fraction))
+                    return false;
+        }
+        while (start < end)
+            if (!add_fraction_digit(start++, end, &value, &fraction))
+                return false;
+    }
+    if (!has_digit) {
+        mpd_profile_work("decimal.missing", 0);
         return false;
+    }
+    mpd_profile_work("decimal.accepted", 0);
     *result = value;
     return true;
 }
@@ -1263,6 +1325,69 @@ static void flush_live_parts(const live_state *state)
     visit->pending = 0;
 }
 
+#if defined(MPD_CORPUS_WORK)
+// Record the original URI and the row before compact storage moves duration or range fields.
+static void profile_live_row(const live_state *state, bool part, const mpd_hls_live_segment *row,
+    int32_t length, bool literal, bool implicit)
+{
+#define RECORD(field, bytes) mpd_profile_work(part ? "part." field : "segment." field, bytes)
+    RECORD("uri", length);
+    if (state->visit) {
+        RECORD("visit", length);
+        RECORD("callback", 0);
+    } else {
+        switch (part ? state->part_url_mode : state->segment_url_mode) {
+        case 0: RECORD("ordinary", length); break;
+        case hls_packed_affixes: RECORD("affix", length); break;
+        case hls_packed_numeric:
+            if (implicit)
+                RECORD("numeric_url", length);
+            else
+                RECORD("recipe", length);
+            break;
+        case hls_packed_token: RECORD("token", length); break;
+        case hls_packed_token_reference: RECORD("reference", length); break;
+        }
+        const mpd_hls_compact_rows *rows = part ? &state->compact->parts : &state->compact->segments;
+        if (rows->duration_offset_plus_one > 0)
+            RECORD("duration", 0);
+        else if (rows->duration_offset_plus_one < 0)
+            RECORD("range", 0);
+        else
+            RECORD("inline", 0);
+    }
+    if (literal)
+        RECORD("literal", 0);
+    else
+        RECORD("computed", 0);
+    if (row->flags & MPD_HLS_LIVE_DURATION_VALID)
+        RECORD("valid", 0);
+    else
+        RECORD("invalid", 0);
+    if (row->flags & MPD_HLS_LIVE_GAP)
+        RECORD("gap", 0);
+    else
+        RECORD("present", 0);
+    if (row->flags & MPD_HLS_LIVE_HAS_RANGE) {
+        if (implicit)
+            RECORD("inferred", 0);
+        else
+            RECORD("explicit", 0);
+    } else if (row->flags & MPD_HLS_LIVE_RANGE_VALID) {
+        RECORD("whole", 0);
+    } else {
+        RECORD("bad_range", 0);
+    }
+#undef RECORD
+    if (!part) {
+        const int32_t pending = state->output.part_count - state->part_start;
+        mpd_profile_work(pending ? "segment.pending" : "segment.direct", pending);
+    }
+}
+#else
+#define profile_live_row(state, part, row, length, literal, implicit) ((void)0)
+#endif
+
 static int32_t append_compact_row(const live_state *state, bool part, mpd_hls_live_segment *row,
     const hls_decimal *decimal, bool literal)
 {
@@ -1311,6 +1436,7 @@ static int32_t append_compact_row(const live_state *state, bool part, mpd_hls_li
         row->range = (mpd_hls_byte_range){0};
         row->flags &= ~(uint32_t)MPD_HLS_LIVE_HAS_RANGE;
     }
+    mpd_profile_work(part ? "part.commit" : "segment.commit", 0);
     return hls_compact_append(rows, buffer, row, current_prefix(state));
 }
 
@@ -1561,7 +1687,9 @@ static int32_t append_part(live_state *state, const uint8_t *attrs, const hls_sn
         if (!(part->flags & MPD_HLS_LIVE_HAS_RANGE))
             warn_playlist(state, hls_warn_range, "Cannot infer HLS part byte range offset, ignoring range");
     }
+    profile_live_row(state, true, part, tag->uri.length, status > 0, implicit_size != 0);
     status = append_compact_row(state, true, part, decimal, status > 0);
+    mpd_profile_work(status < 0 ? "part.failed" : "part.accepted", 0);
     if (status < 0)
         return status;
     state->output.part_count = count + 1;
@@ -1635,7 +1763,9 @@ static int32_t supersede_parts(const live_state *state, int32_t map)
             return status;
     }
 
+    profile_live_row(state, false, &segment, uri.length, literal, implicit_size != 0);
     status = append_compact_row(state, false, &segment, &state->duration_decimal, literal);
+    mpd_profile_work(status < 0 ? "segment.failed" : "segment.accepted", 0);
     if (status < 0)
         return status;
     state->output.segment_count = count + 1;
@@ -1654,6 +1784,7 @@ static int32_t supersede_parts(const live_state *state, int32_t map)
     return 0;
 }
 
+#undef profile_live_row
 static bool is_yes(mpd_hls_live_text text)
 {
     return text.length == 3 && mpd_match_ascii_prefix(text.bytes, 3, "yes", 3, true);
@@ -1976,27 +2107,56 @@ static int32_t read_declaration(live_state *state, int32_t kind, mpd_hls_live_te
     return read_declaration(state, kind, (mpd_hls_live_text){attrs, line.length - tag.attributes_start});
 }
 
+#if defined(MPD_CORPUS_WORK)
+static inline void profile_extinf(mpd_hls_live_text value, const char *path, int32_t bytes, bool fraction)
+{
+    mpd_profile_work(path, bytes);
+    if (bytes < value.length)
+        mpd_profile_work("duration.title", value.length - bytes - 1);
+    if (fraction) {
+        static const char *const widths[] = {
+            "duration.width1", "duration.width2", "duration.width3", "duration.width4",
+            "duration.width5", "duration.width6", "duration.width7"
+        };
+        mpd_profile_work(widths[bytes - 3], bytes - 2);
+    }
+}
+#else
+#define profile_extinf(value, path, bytes, fraction) ((void)0)
+#endif
+
 static __attribute__((noinline)) bool read_extinf_fraction(mpd_hls_live_text value, double *duration, hls_decimal *decimal)
 {
     const uint8_t *end = value.bytes + value.length;
     // A validated short decimal before the final comma has no title to scan.
     if (value.length >= 4 && value.length <= 10 && end[-1] == ',' &&
-        hls_read_short_fraction(value.bytes, end - 1, duration, decimal))
+        hls_read_short_fraction(value.bytes, end - 1, duration, decimal)) {
+        profile_extinf(value, "duration.framed", value.length - 1, true);
         return true;
+    }
     const uint8_t *comma = mpd_find_either_byte(value.bytes, end, ',', ',');
-    if (hls_read_short_fraction(value.bytes, comma, duration, decimal))
+    if (hls_read_short_fraction(value.bytes, comma, duration, decimal)) {
+        profile_extinf(value, "duration.fraction", (int32_t)(comma - value.bytes), true);
         return true;
+    }
     *duration = 0;
-    return read_decimal_with_fields((mpd_hls_live_text){value.bytes, (int32_t)(comma - value.bytes)}, duration, decimal);
+    const int32_t bytes = (int32_t)(comma - value.bytes);
+    const bool parsed = read_decimal_with_fields((mpd_hls_live_text){value.bytes, bytes}, duration, decimal);
+    profile_extinf(value, parsed ? "duration.general" : "duration.invalid", bytes, false);
+    return parsed;
 }
 
 static inline bool read_extinf(mpd_hls_live_text value, double *duration, hls_decimal *decimal)
 {
+    mpd_profile_work(decimal ? "duration.fields" : "duration.number", value.length);
     if (value.length > 0 && (value.length == 1 || value.bytes[1] == ',') &&
-        hls_read_decimal_digit(value.bytes[0], duration, decimal))
+        hls_read_decimal_digit(value.bytes[0], duration, decimal)) {
+        profile_extinf(value, "duration.digit", 1, false);
         return true;
+    }
     return read_extinf_fraction(value, duration, decimal);
 }
+#undef profile_extinf
 
 #ifdef MPD_HLS_PREPARED_TU
 static int32_t read_events(live_state *state, const uint8_t *source, const hls_media_event *events,
@@ -2154,6 +2314,7 @@ static int32_t prepare_media(live_state *state, const uint8_t *effective_url, in
 __attribute__((noinline))
 static bool media_utf8_valid(const uint8_t *begin, const uint8_t *end)
 {
+    mpd_profile_work("media.input", end - begin);
 #if defined(__SSE2__)
     // Test four ASCII blocks together before falling back to the full decoder.
     while (end - begin >= 64) {
@@ -2161,11 +2322,15 @@ static bool media_utf8_valid(const uint8_t *begin, const uint8_t *end)
         const __m128i b = _mm_loadu_si128((const __m128i_u *)(begin + 16));
         const __m128i c = _mm_loadu_si128((const __m128i_u *)(begin + 32));
         const __m128i d = _mm_loadu_si128((const __m128i_u *)(begin + 48));
-        if (_mm_movemask_epi8(_mm_or_si128(_mm_or_si128(a, b), _mm_or_si128(c, d))) != 0)
+        if (_mm_movemask_epi8(_mm_or_si128(_mm_or_si128(a, b), _mm_or_si128(c, d))) != 0) {
+            mpd_profile_work("media.lookahead", 64);
             break;
+        }
+        mpd_profile_work("media.ascii64", 64);
         begin += 64;
     }
 #endif
+    mpd_profile_work("media.tail", end - begin);
     return mpd_utf8_is_valid(begin, end);
 }
 
@@ -2432,6 +2597,10 @@ static void measure_variable_duration(media_run_measure *lane, const mpd_hls_liv
     // segments with matching metadata are consecutive in both layouts.
     const bool no_range = !(row->flags & MPD_HLS_LIVE_HAS_RANGE);
     const bool simple_segment = no_range && row->part_index < 0;
+#if defined(MPD_CORPUS_WORK)
+    if (matches && simple_segment)
+        mpd_profile_work("geometry.skipped", 0);
+#endif
     const bool extends = matches && (simple_segment || hls_compact_extend_geometry(&shared->current, index, row));
     if (extends && (simple_segment || (no_range && ordinary->current.first >= shared->current.first &&
         (uint32_t)shared->current.parts_per_sequence <= 1))) {
@@ -2456,6 +2625,7 @@ static void measure_variable_duration(media_run_measure *lane, const mpd_hls_liv
             ordinary->current.parts_per_sequence = shared->current.parts_per_sequence;
             ordinary->current.range_step = shared->current.range_step;
         } else {
+            mpd_profile_work("geometry.repeat", 0);
             extends_ordinary = hls_compact_extend_geometry(&ordinary->current, index, row);
         }
     }
@@ -2494,6 +2664,13 @@ static void measure_run(media_run_measure *lane, mpd_hls_live_segment *row, int3
     }
 
     const bool split = index == 0 || unknown || lane->unknown_range;
+#if defined(MPD_CORPUS_WORK)
+    const int32_t previous_runs = lane->ordinary.count;
+    const bool variable = lane->variable_duration;
+    mpd_profile_work("compact.measure", 0);
+    if (split)
+        mpd_profile_work(index == 0 ? "compact.first" : "compact.range", 0);
+#endif
     const bool duration_changed = index != 0 &&
         hls_duration_bits(lane->ordinary.current.duration) != hls_duration_bits(row->duration);
     if (lane->variable_duration || duration_changed)
@@ -2502,6 +2679,21 @@ static void measure_run(media_run_measure *lane, mpd_hls_live_segment *row, int3
         const mpd_hls_compact_run run = hls_compact_start_run(row, index);
         measure_start_bound(&lane->ordinary, &run);
     }
+#if defined(MPD_CORPUS_WORK)
+    mpd_profile_work(part ? "sizing.part" : "sizing.segment", uri.length);
+    if (!part) {
+        // The first applicable reason wins. Range-free segments use their
+        // ordinal as the sequence, so only a metadata change starts a new
+        // fixed-duration run after the first row and any unknown ranges.
+        const char *reason = index == 0 ? "sizing.first" :
+            implicit_size ? "sizing.implicit" :
+            (row->flags & MPD_HLS_LIVE_HAS_RANGE) ? "sizing.ranged" :
+            split ? "sizing.unknown" : variable ? "sizing.variable" :
+            duration_changed ? "sizing.duration" :
+            lane->ordinary.count != previous_runs ? "sizing.metadata" : "sizing.stable";
+        mpd_profile_work(reason, uri.length);
+    }
+#endif
     lane->unknown_range = unknown;
     if (row->flags & MPD_HLS_LIVE_HAS_RANGE) {
         lane->range_end = row->range.end;
@@ -2961,12 +3153,18 @@ static int32_t measure_packed_metadata(packed_media_measure *measure, int32_t si
         return MPD_HLS_INVALID;
     if (!transient && probe->count == 0)
         probe->first_reference = uri;
+#if defined(MPD_CORPUS_WORK)
+    bool same_head = false;
+#endif
     if (probe->count >= 2 && !probe->numeric_valid && !probe->disabled) {
         // Once the numeric recipe is ruled out, affix and token probing can read
         // an unchanged reference directly while sizing the owning arena.
         const mpd_url_span text = row_reference_text(uri, trimmed);
         const size_t shared = measure->shared.length;
         if (shared && shared <= (size_t)probe->head && hls_equal_bytes(probe->first, measure->shared.bytes, (int32_t)shared)) {
+#if defined(MPD_CORPUS_WORK)
+            same_head = true;
+#endif
             const mpd_url_span tail = mpd_url_flat_relative_tail(text);
             const int32_t token_extent = probe->token_width ? probe->token_width + probe->token_suffix + probe->token_prefix : 0;
             if (tail.bytes && tail.length <= maximum - shared && tail.length >= (size_t)probe->tail &&
@@ -2992,6 +3190,25 @@ static int32_t measure_packed_metadata(packed_media_measure *measure, int32_t si
             : resolve_row_full(&measure->base, measure->shared, uri, trimmed, NULL, 0, NULL, NULL);
     if (size <= 0)
         return size < 0 ? size : MPD_HLS_INVALID;
+#if defined(MPD_CORPUS_WORK)
+    if (verbatim_tail.bytes && !probe->disabled && (size_t)size <= maximum) {
+        // resolve_row_full joined both spans in the temporary buffer.
+        // Record the first reason the caller could not use a borrowed row.
+        const size_t shared = measure->shared.length;
+        const int32_t extent = probe->token_width ? probe->token_width + probe->token_suffix + probe->token_prefix : 0;
+        const char *reason = probe->count < 2 ? "joined.initial" :
+            probe->numeric_valid ? (probe->token_width ? "joined.numeric_token" : "joined.numeric") :
+            shared > (size_t)probe->head ? "joined.short_head" :
+            !same_head ? "joined.different" :
+            verbatim_tail.length < (size_t)probe->tail ? "joined.short_tail" :
+            verbatim_tail.length < (size_t)extent ? "joined.short_token" : "joined.unknown";
+        mpd_profile_work(reason, size);
+        mpd_profile_work("joined.directory", shared);
+        mpd_profile_work("joined.tail", verbatim_tail.length);
+        mpd_profile_work(probe->variable_first ? "joined.variable" : probe->prefix_periods ? "joined.periodic" :
+            probe->token_width ? "joined.token" : "joined.plain", size);
+    }
+#endif
     if (packed->ordinary.available && cached < 0)
         measure_ordinary_url(measure, packed, uri, size, verbatim_tail, lane);
     if (verbatim_tail.bytes && (probe->disabled || (size_t)size > maximum))

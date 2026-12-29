@@ -19,6 +19,14 @@ static bool range_parsing_check(test_library library)
         mpd_hls_byte_range range;
     } cases[] = {
         {"5", 10, valid, {10, 15}},
+        {"5", INT64_MAX - 5, valid, {INT64_MAX - 5, INT64_MAX}},
+        {"5", INT64_MAX - 4, 0, {-1, -1}},
+        {"12x", 0, 0, {-1, -1}},
+        {"15@+23", 0, valid | explicit_offset, {23, 38}},
+        {"15@23e1", 0, valid | explicit_offset, {230, 245}},
+        {"15@-1", 0, explicit_offset, {-1, -1}},
+        {"1@0000000000000000", -1, valid | explicit_offset, {0, 1}},
+        {"1@00000000000000000", -1, valid | explicit_offset, {0, 1}},
         {"05@0010", -1, valid | explicit_offset, {10, 15}},
         {" +5e1 \t@ 2.7 ", -1, valid | explicit_offset, {2, 52}},
         {"00000000000000000005@10", 0, valid | explicit_offset, {10, 15}},
@@ -41,6 +49,48 @@ static bool range_parsing_check(test_library library)
             return false;
         }
     }
+    // Cross the 18-byte fast path limit and exercise every split, including
+    // short offsets and offsets large enough for a full eight-digit group.
+    size_t checks = 0;
+    int64_t size = 0;
+    for (int32_t left = 1; left <= 18; ++left) {
+        size = size * 10 + left % 10;
+        int64_t offset = 0;
+        for (int32_t right = 1; right <= 18; ++right) {
+            offset = offset * 10 + (right + 5) % 10;
+            const int32_t length = left + 1 + right;
+            for (size_t shift = 0; shift < 16; ++shift) {
+                uint8_t *storage = malloc(shift + length);
+                if (!storage)
+                    return false;
+                uint8_t *text = storage + shift;
+                for (int32_t i = 0; i < left; ++i)
+                    text[i] = (uint8_t)('0' + (i + 1) % 10);
+                text[left] = '@';
+                for (int32_t i = 1; i <= right; ++i)
+                    text[left + i] = (uint8_t)('0' + (i + 5) % 10);
+                mpd_hls_byte_range range = {-1, -1};
+                const int32_t status = parse(text, length, -1, &range);
+                bool ok = status == (valid | explicit_offset) && range.start == offset && range.end == offset + size;
+                for (int32_t i = 0; ok && i < length; ++i) {
+                    if (i == left)
+                        continue;
+                    const uint8_t digit = text[i];
+                    text[i] = 0xff;
+                    range = (mpd_hls_byte_range){-1, -1};
+                    ok = parse(text, length, -1, &range) == explicit_offset && range.start == -1 && range.end == -1;
+                    text[i] = digit;
+                }
+                free(storage);
+                if (!ok) {
+                    fprintf(stderr, "HLS byte range failed for widths %d and %d at offset %zu\n", left, right, shift);
+                    return false;
+                }
+                checks += (size_t)length;
+            }
+        }
+    }
+    printf("%zu HLS byte range width checks passed\n", checks);
     return true;
 }
 

@@ -70,12 +70,22 @@ static size_t scheme_length(url_span text)
 {
     const uint8_t *bytes = text.bytes;
     const size_t size = text.length;
-    if (size < 2 || !ascii_alpha(bytes[0]))
+    mpd_profile_work("scheme.input", size);
+    if (size < 2 || !ascii_alpha(bytes[0])) {
+        mpd_profile_work(size < 2 ? "scheme.short" : "scheme.initial", size);
         return 0;
+    }
     size_t end = 1;
     while (end < size && (ascii_alpha(bytes[end]) || ascii_digit(bytes[end]) ||
                           bytes[end] == '+' || bytes[end] == '-' || bytes[end] == '.'))
         ++end;
+#if defined(MPD_CORPUS_WORK)
+    const url_span name = {bytes, end};
+    mpd_profile_work(end == size ? "scheme.end" : bytes[end] != ':' ? "scheme.stop" :
+        ascii_equal(name, "https", 5) ? "scheme.https" : ascii_equal(name, "http", 4) ? "scheme.http" :
+        "scheme.other", end);
+    mpd_profile_work("scheme.remaining", size - end);
+#endif
     return end < size && bytes[end] == ':' ? end : 0;
 }
 
@@ -89,17 +99,30 @@ bool mpd_url_has_scheme(mpd_url_span text)
 __attribute__((noinline))
 const uint8_t *mpd_url_first_path_marker_block(const uint8_t *start, const uint8_t *end)
 {
+#if defined(MPD_CORPUS_WORK)
+    const uint8_t *begin = start;
+    mpd_profile_work("marker.input", end - start);
+#endif
     const __m128i query = _mm_set1_epi8('?'), fragment = _mm_set1_epi8('#');
     const __m128i slash_bytes = _mm_set1_epi8('/'), colon = _mm_set1_epi8(':'), escape = _mm_set1_epi8('%');
     for (; end - start >= 16; start += 16) {
+        mpd_profile_work("marker.block", 16);
         const __m128i bytes = _mm_loadu_si128((const __m128i_u *)start);
         const __m128i endings = _mm_or_si128(_mm_cmpeq_epi8(bytes, query), _mm_cmpeq_epi8(bytes, fragment));
         const __m128i separators = _mm_or_si128(_mm_cmpeq_epi8(bytes, slash_bytes), _mm_cmpeq_epi8(bytes, colon));
         const __m128i markers = _mm_or_si128(_mm_or_si128(endings, separators), _mm_cmpeq_epi8(bytes, escape));
         const unsigned mask = (unsigned)_mm_movemask_epi8(markers);
-        if (mask != 0)
+        if (mask != 0) {
+#if defined(MPD_CORPUS_WORK)
+            const uint8_t *p = start + __builtin_ctz(mask);
+            mpd_profile_work(start == begin ? "marker.first" : "marker.later", p - start);
+            mpd_profile_work(*p == '?' ? "marker.query" : *p == '#' ? "marker.fragment" :
+                *p == '/' ? "marker.slash" : *p == ':' ? "marker.colon" : "marker.escape", end - p);
+#endif
             return start + __builtin_ctz(mask);
+        }
     }
+    mpd_profile_work("marker.tail", end - start);
     return start;
 }
 #endif

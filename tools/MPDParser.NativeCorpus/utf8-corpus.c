@@ -33,6 +33,43 @@
 #include "hls-prefix-regression.h"
 #include "corpus-memory.h"
 
+#if defined(MPD_CORPUS_BENCH)
+#include <stdatomic.h>
+static void fail(const char *reason);
+static _Atomic(const char *) sample_phase;
+#if defined(MPD_CORPUS_SAMPLER)
+static _Atomic(const char *) history_api;
+static _Atomic(uintptr_t) history_return;
+#endif
+static bool sample_history;
+static FILE *url_trace;
+
+static void bench_phase(const char *phase)
+{
+    atomic_store_explicit(&sample_phase, phase, memory_order_relaxed);
+    corpus_heap.phase = phase;
+}
+
+// Preserve the complete, length-delimited result across library versions.
+static void record_url(const uint8_t *bytes, int32_t length)
+{
+    if (url_trace && (length < 0 || fwrite(&length, sizeof(length), 1, url_trace) != 1 ||
+        (length && fwrite(bytes, 1, (size_t)length, url_trace) != (size_t)length)))
+        fail("Cannot record HLS URL.");
+}
+
+static void record_hls_fixture(const char *path)
+{
+    const int32_t marker = -1;
+    if (url_trace && fwrite(&marker, sizeof(marker), 1, url_trace) != 1)
+        fail("Cannot record HLS fixture.");
+    record_url((const uint8_t *)path, (int32_t)strlen(path));
+}
+#else
+#define bench_phase(phase) ((void)0)
+#define record_url(bytes, length) ((void)0)
+#endif
+
 enum { max_depth = 128 };
 
 static struct {
@@ -196,14 +233,37 @@ typedef struct {
 static int32_t read_fixture_at(void *context, int32_t offset, uint8_t *output, int32_t length)
 {
     fixture_file *input = context;
+    mpd_profile_work("history.request", length);
     if (offset != input->position && fseek(input->file, offset, SEEK_SET) != 0)
         return -1;
     const size_t read = fread(output, 1, (size_t)length, input->file);
     if (ferror(input->file))
         return -1;
+    mpd_profile_work(offset == input->position ? "history.sequential" :
+        offset < input->position ? "history.backward" : "history.forward", read);
     input->position = offset + (int32_t)read;
     return (int32_t)read;
 }
+
+#if defined(MPD_CORPUS_BENCH)
+// Attribute time in the file callback separately from parsing the seed.
+// Only the sampling pass uses this callback. The timed path stays unchanged.
+static int32_t sample_history_at(void *context, int32_t offset, uint8_t *output, int32_t length)
+{
+    const char *before = atomic_load_explicit(&sample_phase, memory_order_relaxed);
+    const fixture_file *input = context;
+    const char *phase = offset == input->position ? "hls-history-read" : "hls-history-seek-read";
+#if defined(MPD_CORPUS_SAMPLER)
+    // Keep the parser callback return separate from a libc return inside fread.
+    const uintptr_t ret = (uintptr_t)__builtin_extract_return_addr(__builtin_return_address(0));
+    atomic_store_explicit(&history_return, ret, memory_order_relaxed);
+#endif
+    atomic_store_explicit(&sample_phase, phase, memory_order_relaxed);
+    const int32_t result = read_fixture_at(context, offset, output, length);
+    atomic_store_explicit(&sample_phase, before, memory_order_relaxed);
+    return result;
+}
+#endif
 
 static uint8_t *grow_dash_input(void *context, uint8_t *input, int32_t capacity)
 {
@@ -1196,6 +1256,7 @@ static void set_dash_test_tokens(mpd_dash_workspace *work, int32_t capacity)
 static int32_t prepare_dash_buffered_workspace(const uint8_t *input, int32_t length, mpd_xml_name *nesting,
     mpd_dash_workspace *work)
 {
+    bench_phase("dash-clean");
     const int32_t clean_capacity = api.find_control(input, length) < length ? length : 0;
     *work = (mpd_dash_workspace){
         .nesting = nesting, .max_depth = max_depth, .scope_capacity = 8,
@@ -1205,8 +1266,10 @@ static int32_t prepare_dash_buffered_workspace(const uint8_t *input, int32_t len
     set_dash_test_tokens(work, 32);
     bool count_tokens = clean_capacity == 0 && length > MPD_DASH_STREAM_MAX_INPUT;
     for (;;) {
+        bench_phase("dash-read");
         mpd_dash_document required = {0};
         const int32_t status = api.dash_read(input, length, INT32_MAX, work, &required);
+        bench_phase("dash-resize");
         if (status == 0 || (status == MPD_DASH_CAPACITY && required.track_count > 0)) {
             if (required.token_count > 0 && required.token_count < work->token_capacity)
                 set_dash_test_tokens(work, required.token_count);
@@ -1225,7 +1288,9 @@ static int32_t prepare_dash_buffered_workspace(const uint8_t *input, int32_t len
         } else {
             if (count_tokens) {
                 count_tokens = false;
+                bench_phase("dash-count-tokens");
                 const int32_t tokens = count_dash_buffered_tokens(input, length);
+                bench_phase("dash-resize");
                 if (tokens > work->token_capacity) {
                     set_dash_test_tokens(work, tokens);
                     continue;
@@ -1434,18 +1499,10 @@ static void content_hls_track(const uint8_t *bytes, int32_t length, const mpd_hl
     }
 }
 
-static bool check_native_master(const uint8_t *bytes, int32_t length, int32_t *projected, uint64_t *url_bytes)
+static bool check_master_result(const uint8_t *bytes, int32_t length, mpd_hls_master_storage size,
+    mpd_hls_url_workspace urls, mpd_hls_streamed_master master, int32_t *projected, uint64_t *url_bytes)
 {
-    corpus_heap.phase = "hls-master";
-    mpd_hls_master_storage size;
-    if (api.hls_measure_master(bytes, length, hls_base, hls_base_length, &size) != 0)
-        return false;
-    mpd_hls_streamed_master_ref *tracks = array_malloc((size_t)size.tracks, sizeof *tracks);
-    const mpd_hls_url_workspace urls = master_test_urls(&size);
-    mpd_hls_streamed_master master;
-    const int32_t status = api.hls_streamed_master(bytes, length, hls_base, hls_base_length,
-        tracks, size.tracks, &urls, &master);
-    bool ok = status == 0 && master.document.playlist.source == bytes &&
+    bool ok = master.document.playlist.source == bytes &&
         master.document.playlist.source_length == length && master.document.playlist.event_count == size.events &&
         master.document.playlist.track_count == size.tracks && master.document.url_count == size.urls &&
         master.document.url_bytes == size.text_bytes;
@@ -1498,6 +1555,7 @@ static bool check_native_master(const uint8_t *bytes, int32_t length, int32_t *p
         if (ok) {
             content_integer((uint64_t)row.kind);
             content_text(buffers.actual, full);
+            record_url(buffers.actual, full);
         }
     }
     for (; ok && next_track < size.tracks; ++next_track) {
@@ -1511,6 +1569,21 @@ static bool check_native_master(const uint8_t *bytes, int32_t length, int32_t *p
         *url_bytes = (uint64_t)size.text_bytes;
     }
     free_hls_test_urls(&buffers);
+    return ok;
+}
+
+static bool check_native_master(const uint8_t *bytes, int32_t length, int32_t *projected, uint64_t *url_bytes)
+{
+    corpus_heap.phase = "hls-master";
+    mpd_hls_master_storage size;
+    if (api.hls_measure_master(bytes, length, hls_base, hls_base_length, &size) != 0)
+        return false;
+    mpd_hls_streamed_master_ref *tracks = array_malloc((size_t)size.tracks, sizeof *tracks);
+    const mpd_hls_url_workspace urls = master_test_urls(&size);
+    mpd_hls_streamed_master master;
+    const int32_t status = api.hls_streamed_master(bytes, length, hls_base, hls_base_length,
+        tracks, size.tracks, &urls, &master);
+    const bool ok = status == 0 && check_master_result(bytes, length, size, urls, master, projected, url_bytes);
     release_corpus_heap(tracks);
     release_corpus_heap(urls.rows);
     release_corpus_heap(urls.bytes);
@@ -1533,8 +1606,10 @@ static bool check_hls_content_url(mpd_hls_live_text left_prefix, mpd_hls_live_te
     const bool equal = api.hls_prefix_write(left_prefix, left, buffers->actual, buffers->capacity) == length &&
         api.hls_prefix_write(right_prefix, right, buffers->expected, buffers->capacity) == length &&
         (length == 0 || !memcmp(buffers->actual, buffers->expected, (size_t)length));
-    if (equal)
+    if (equal) {
         content_text(buffers->actual, length);
+        record_url(buffers->actual, length);
+    }
     return equal;
 }
 
@@ -1594,6 +1669,7 @@ static bool check_compact_snapshot(const mpd_hls_compact_snapshot *baseline, con
                 row.range.start, row.range.end, row.map, row.key, row.part_index);
             content_double(row.duration);
             content_text(row.url.bytes, row.url.length);
+            record_url(row.url.bytes, row.url.length);
         }
     }
     const mpd_hls_live_text prefix = view->segments.prefix, expected_prefix = baseline->segments.prefix;
@@ -1698,6 +1774,7 @@ static int32_t prepare_hls_delta_seed(const char *path, const mpd_hls_compact_wo
     hls_delta_case *work)
 {
     corpus_heap.phase = "hls-delta-seed";
+    bench_phase("hls-delta-seed");
     int32_t previous_length;
     if (api.hls_prepare_source) {
         enum { window = 4096, retained = 8192, pending = 32 };
@@ -1711,11 +1788,19 @@ static int32_t prepare_hls_delta_seed(const char *path, const mpd_hls_compact_wo
             .retained = scratch + window, .retained_capacity = retained,
             .pending = scratch + window + retained, .pending_capacity = pending
         };
+#if defined(MPD_CORPUS_BENCH)
+        if (sample_history)
+            source.read_at = sample_history_at;
+#endif
         mpd_hls_prepared_packed_media_source prepared;
+#if defined(MPD_CORPUS_SAMPLER)
+        history_api = "mpd_hls_prepare_packed_media_source_utf8";
+#endif
         int32_t measured = api.hls_prepare_source(&source, hls_base, hls_base_length, &prepared);
         mpd_hls_source_variable_workspace variables = {0};
         if (measured == MPD_HLS_MEDIA_UNSUPPORTED && api.hls_prepare_context_source) {
             corpus_heap.phase = "hls-delta-context-seed";
+            bench_phase("hls-delta-context-seed");
             enum { raw_block = 64 * 1024, expanded_block = 128 * 1024, definition_bytes = 2048, query_bytes = 2048 };
             release_corpus_heap(scratch);
             scratch = resize_corpus_heap(NULL, raw_block + retained + pending + expanded_block + definition_bytes +
@@ -1733,12 +1818,19 @@ static int32_t prepare_hls_delta_seed(const char *path, const mpd_hls_compact_wo
             variables.definition_capacity = definition_bytes;
             variables.variables.query_values = variables.definitions + definition_bytes;
             variables.variables.query_capacity = query_bytes;
+#if defined(MPD_CORPUS_SAMPLER)
+            history_api = "mpd_hls_prepare_packed_media_source_with_context_utf8";
+#endif
             measured = api.hls_prepare_context_source(&source, hls_base, hls_base_length, expansion->variables,
                 &variables, &prepared);
         }
         int32_t status = measured;
         if (measured == 0) {
             work->seed = media_test_workspace(&prepared.storage.media);
+#if defined(MPD_CORPUS_SAMPLER)
+            history_api = variables.block ? "mpd_hls_read_prepared_packed_media_source_with_context_utf8"
+                                          : "mpd_hls_read_prepared_packed_media_source_utf8";
+#endif
             status = variables.block
                 ? api.hls_read_context_source(&prepared, expansion->variables, &variables, &work->seed, &work->previous)
                 : api.hls_read_source(&prepared, &work->seed, &work->previous);
@@ -1750,7 +1842,10 @@ static int32_t prepare_hls_delta_seed(const char *path, const mpd_hls_compact_wo
             return status;
     }
 
+    bench_phase("hls-history-full");
     uint8_t *previous = read_file(path, &previous_length);
+    mpd_profile_work("history.full", previous_length);
+    bench_phase("hls-delta-buffered-seed");
     mpd_hls_packed_media_storage seed_storage;
     int32_t status = api.hls_measure_packed(previous, previous_length, hls_base, hls_base_length,
         NULL, expansion, &seed_storage);
@@ -1778,6 +1873,7 @@ static int32_t prepare_hls_delta(const char *previous_path, const uint8_t *input
         return status;
 
     corpus_heap.phase = "hls-delta-update";
+    bench_phase("hls-delta-update");
     status = api.hls_measure_packed(input, length, hls_base, hls_base_length,
         &work->previous, &expansion, &work->updated_storage);
     if (status == 0)
@@ -2082,7 +2178,7 @@ static bool dash_names(void)
 #include "dash-completeness.h"
 #include "corpus-speed.h"
 
-static void report_process_memory(const test_path_char *path)
+static uint64_t process_peak_bytes(void)
 {
 #if defined(_WIN32)
     PROCESS_MEMORY_COUNTERS usage = {.cb = sizeof(usage)};
@@ -2109,6 +2205,12 @@ static void report_process_memory(const test_path_char *path)
         fail("Cannot measure peak resident set.");
     const uint64_t peak = (uint64_t)resident_kib * UINT64_C(1024);
 #endif
+    return peak;
+}
+
+static void report_process_memory(const test_path_char *path)
+{
+    const uint64_t peak = process_peak_bytes();
     FILE *csv = test_path_open(path, TEST_PATH("wb"));
     if (!csv)
         fail("Cannot open the process memory report.");
@@ -2117,8 +2219,60 @@ static void report_process_memory(const test_path_char *path)
         fail("Cannot write the process memory report.");
 }
 
+static bool next_fixture(FILE *manifest, char *path, int capacity, char **file, char **previous, bool *dash)
+{
+    while (fgets(path, capacity, manifest)) {
+        const size_t size = strcspn(path, "\r\n");
+        if (!path[size] && !feof(manifest))
+            fail("Fixture list entry is too long.");
+        path[size] = '\0';
+        if (size == 0)
+            continue;
+        char *separator = strchr(path, '\t');
+        if (!separator || separator == path || separator[1] == '\0')
+            fail("Expected fixture name and path separated by a tab.");
+        *separator++ = '\0';
+        *file = separator;
+        char *history = strchr(separator, '\t');
+        if (history) {
+            *history++ = '\0';
+            if (!*separator || !*history || strchr(history, '\t'))
+                fail("Expected one previous path after the fixture path.");
+        }
+        *previous = history;
+        const size_t length = strlen(path);
+        *dash = length > 4 && strcmp(path + length - 4, ".mpd") == 0;
+        if (*dash && history)
+            fail("A previous playlist path is only supported for HLS.");
+        return true;
+    }
+    return false;
+}
+
+#if defined(MPD_CORPUS_BENCH)
+#include "corpus-profile.h"
+#if defined(MPD_CORPUS_BATCH)
+#include "corpus-batch.h"
+#endif
+#endif
+
 int test_main(int argc, test_path_char **argv)
 {
+#if defined(MPD_CORPUS_BENCH)
+    if (argc == 3 && !strcmp(argv[2], "--bindings")) {
+        load_api(argv[1]);
+        return write_bindings();
+    }
+    if (argc >= 3 && !strcmp(argv[2], "--bench"))
+        return benchmark_fixture(argc, argv);
+    const char *trace = getenv("MPD_CORPUS_URL_TRACE");
+    if (trace && !(url_trace = fopen(trace, "wb")))
+        fail("Cannot open URL trace.");
+#if defined(MPD_CORPUS_BATCH)
+    if (argc == 8 && !strcmp(argv[3], "--batch"))
+        return benchmark_manifest_batch(argv);
+#endif
+#endif
     if (argc == 4 && (!test_path_compare(argv[3], TEST_PATH("--dash-completeness")) ||
         !test_path_compare(argv[3], TEST_PATH("--dash-declared")))) {
         load_api(argv[1]);
@@ -2157,26 +2311,14 @@ int test_main(int argc, test_path_char **argv)
     char path[2048];
     int cases = 0;
     bool equal = true;
-    while (fgets(path, sizeof(path), manifest)) {
-        const size_t size = strcspn(path, "\r\n");
-        path[size] = '\0';
-        if (size == 0)
-            continue;
-        char *separator = strchr(path, '\t');
-        if (!separator || separator == path || separator[1] == '\0')
-            fail("Expected fixture name and path separated by a tab.");
-        *separator++ = '\0';
-        char *previous_path = strchr(separator, '\t');
-        if (previous_path) {
-            *previous_path++ = '\0';
-            if (!*separator || !*previous_path || strchr(previous_path, '\t'))
-                fail("Expected one previous path after the fixture path.");
-        }
-        const size_t name_length = strlen(path);
-        const bool dash = name_length > 4 && strcmp(path + name_length - 4, ".mpd") == 0;
-        if (dash && previous_path)
-            fail("A previous playlist path is only supported for HLS.");
+    char *separator, *previous_path;
+    bool dash;
+    while (next_fixture(manifest, path, sizeof(path), &separator, &previous_path, &dash)) {
         begin_fixture_memory();
+#if defined(MPD_CORPUS_BENCH)
+        if (!dash)
+            record_hls_fixture(path);
+#endif
         content_fingerprint = content_seed;
         if (dash && api.dash_source_snapshot && !speed_csv) {
             equal = run_native_dash_file(path, separator) && equal;
@@ -2217,6 +2359,11 @@ int test_main(int argc, test_path_char **argv)
             fail("Cannot write the fixture memory report.");
         corpus_heap.csv = NULL;
     }
+#if defined(MPD_CORPUS_BENCH)
+    if (url_trace && fclose(url_trace) != 0)
+        fail("Cannot finish HLS URL trace.");
+    url_trace = NULL;
+#endif
     equal = invalid_utf8() && equal;
     equal = hls_context() && equal;
     equal = hls_test_expansion_measure(api.hls_measure_expansion, api.hls_expand) && equal;

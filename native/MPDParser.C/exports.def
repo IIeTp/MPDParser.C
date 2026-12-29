@@ -154,3 +154,4 @@ EXPORTS
     mpd_hls_session_begin_retry @188
     mpd_hls_session_advance @189
     mpd_hls_session_results @190
+    mpd_read_manifest_batch_utf8 @191

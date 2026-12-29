@@ -27,6 +27,10 @@ target_compile_options(mpdparser_c_objects PRIVATE -ffreestanding -fno-builtin -
 
 add_library(mpdparser_c SHARED $<TARGET_OBJECTS:mpdparser_c_objects>)
 add_library(mpdparser_c_test STATIC EXCLUDE_FROM_ALL $<TARGET_OBJECTS:mpdparser_c_objects>)
+find_package(Threads REQUIRED)
+target_link_libraries(mpdparser_c_objects PRIVATE Threads::Threads)
+target_link_libraries(mpdparser_c PRIVATE Threads::Threads)
+target_link_libraries(mpdparser_c_test PUBLIC Threads::Threads)
 
 set(export_list "${CMAKE_CURRENT_BINARY_DIR}/mpdparser-exports")
 if(APPLE)

@@ -2,6 +2,7 @@
 #define MPD_HLS_COMPACT_RUNS_H
 
 #include "../mpd-hls-compact.h"
+#include "../mpd-profile.h"
 #include "mpd_hls.h"
 
 #include <stdckdint.h>
@@ -53,30 +54,66 @@ static inline bool hls_compact_run_row(const mpd_hls_compact_run *run, int32_t o
 // New rows carry run flags. Projection adds SUPERSEDED from the run's prefix count.
 static inline bool hls_compact_metadata_matches(const mpd_hls_compact_run *run, const mpd_hls_live_segment *row)
 {
+#if defined(MPD_CORPUS_WORK)
+    // Record the first difference in field order independently of code generation.
+    const char *result = run->program_date_time != row->program_date_time ? "compact.date" :
+        run->discontinuity != row->discontinuity ? "compact.discontinuity" :
+        run->map != row->map ? "compact.map" :
+        run->key != row->key ? "compact.key" :
+        run->flags != row->flags ? "compact.flags" :
+        row->part_index >= 0 ? "compact.same_part" :
+        run->bitrate_kbps != row->declared_bitrate_kbps ? "compact.bitrate" : "compact.same_segment";
+    mpd_profile_work(row->part_index >= 0 ? "compact.part" : "compact.segment", 0);
+    mpd_profile_work(result, 0);
+#endif
     return run->program_date_time == row->program_date_time && run->discontinuity == row->discontinuity &&
         run->map == row->map && run->key == row->key && run->flags == row->flags &&
         (row->part_index >= 0 || run->bitrate_kbps == row->declared_bitrate_kbps);
 }
 
+#if defined(MPD_CORPUS_WORK)
+[[gnu::noinline]]
+#endif
 static inline bool hls_compact_extend_geometry(mpd_hls_compact_run *run, int32_t index, const mpd_hls_live_segment *row)
 {
     const int32_t distance = index - run->first;
     if ((uint32_t)run->parts_per_sequence <= 1 && !(row->flags & MPD_HLS_LIVE_HAS_RANGE)) {
+        mpd_profile_work(row->part_index < 0 ? "geometry.simple_segment" : "geometry.simple_part", 0);
         int64_t sequence;
-        return row->part_index == run->part_index && !ckd_add(&sequence, run->sequence, distance) &&
+        const bool same = row->part_index == run->part_index && !ckd_add(&sequence, run->sequence, distance) &&
             row->sequence == sequence;
+        mpd_profile_work(same ? "geometry.same" : "geometry.changed", 0);
+        return same;
     }
+    mpd_profile_work(row->part_index < 0 ? "geometry.ranged_segment" :
+        (row->flags & MPD_HLS_LIVE_HAS_RANGE) ? "geometry.ranged_part" : "geometry.periodic_part", 0);
     const bool set_period = run->parts_per_sequence == -1 && row->sequence != run->sequence &&
         row->part_index == run->part_index;
     const int32_t period = set_period ? distance : run->parts_per_sequence;
+#if defined(MPD_CORPUS_WORK)
+    if (set_period)
+        mpd_profile_work("geometry.period", 0);
+    if (period > 0)
+        mpd_profile_work("geometry.division", 0);
+    if (distance == 1)
+        mpd_profile_work("geometry.first_step", 0);
+#endif
     int64_t range_step = run->range_step;
-    if (distance == 1 && ckd_sub(&range_step, row->range.start, run->range.start))
+    if (distance == 1 && ckd_sub(&range_step, row->range.start, run->range.start)) {
+        mpd_profile_work("geometry.bad_step", 0);
         return false;
+    }
 
     hls_compact_geometry expected;
-    if (!hls_compact_run_geometry(run, distance, period, range_step, &expected) || expected.range.start != row->range.start ||
-        expected.range.end != row->range.end || expected.sequence != row->sequence || expected.part_index != row->part_index)
+    const bool valid = hls_compact_run_geometry(run, distance, period, range_step, &expected);
+    if (!valid || expected.range.start != row->range.start || expected.range.end != row->range.end ||
+        expected.sequence != row->sequence || expected.part_index != row->part_index) {
+        mpd_profile_work(!valid ? "geometry.overflow" :
+            expected.range.start != row->range.start || expected.range.end != row->range.end ? "geometry.range" :
+            expected.sequence != row->sequence ? "geometry.sequence" : "geometry.part", 0);
         return false;
+    }
+    mpd_profile_work("geometry.extend", 0);
     if (distance == 1)
         run->range_step = range_step;
     if (set_period)

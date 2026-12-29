@@ -78,33 +78,42 @@ static int32_t read_name(const uint8_t *source, int32_t length, int32_t start)
 {
     const uint8_t *read = source + start;
     const uint8_t *end = source + length;
+    mpd_profile_work("name.input", 0);
     if (read == end) {
+        mpd_profile_work("name.empty", 0);
         return start;
     }
 
     unsigned first = *read;
+    mpd_profile_work("name.range", 1);
     if (first < sizeof ascii_name_chars) {
         if (!(ascii_name_chars[first] & 2)) {
+            mpd_profile_work("name.rejected", 0);
             return start;
         }
 
+        mpd_profile_work("name.ascii", 1);
         ++read;
     } else {
         int width = unicode_name_width(read, end, 1);
         if (!width) {
+            mpd_profile_work("name.rejected", 0);
             return start;
         }
 
+        mpd_profile_work("name.unicode", width);
         read += width;
     }
 
     while (read < end) {
         unsigned unit = *read;
+        mpd_profile_work("name.range", 1);
         if (unit < sizeof ascii_name_chars) {
             if (!ascii_name_chars[unit]) {
                 break;
             }
 
+            mpd_profile_work("name.ascii", 1);
             ++read;
             continue;
         }
@@ -114,9 +123,11 @@ static int32_t read_name(const uint8_t *source, int32_t length, int32_t start)
             break;
         }
 
+        mpd_profile_work("name.unicode", width);
         read += width;
     }
 
+    mpd_profile_work(read == end ? "name.end" : "name.stop", read - (source + start));
     return (int32_t)(read - source);
 }
 
@@ -133,12 +144,25 @@ static int32_t skip_space(const uint8_t *source, int32_t length, int32_t cursor)
 [[clang::always_inline]]
 static inline int32_t scan_attribute_value(const uint8_t *source, int32_t length, int32_t cursor, uint8_t quote)
 {
+    mpd_profile_work(quote == '"' ? "attribute.double" : "attribute.single", length - cursor);
     if (cursor == length || source[cursor] == quote || source[cursor] == '<') {
+        mpd_profile_work(cursor == length ? "attribute.truncated" :
+            source[cursor] == quote ? "attribute.empty" : "attribute.invalid", length - cursor);
         return cursor;
     }
 
+    int32_t stop;
     [[clang::always_inline]]
-    return (int32_t)(mpd_find_either_byte(source + cursor + 1, source + length, quote, '<') - source);
+    stop = (int32_t)(mpd_find_either_byte(source + cursor + 1, source + length, quote, '<') - source);
+#if defined(MPD_CORPUS_WORK)
+    const int32_t bytes = stop - cursor;
+    mpd_profile_work(stop == length ? "attribute.end" :
+        source[stop] == quote ? "attribute.quote" : "attribute.less", bytes);
+    mpd_profile_work(bytes == 1 ? "attribute.one" : bytes <= 4 ? "attribute.tiny" :
+        bytes < 16 ? "attribute.short" : bytes == 16 ? "attribute.block" :
+        bytes < 64 ? "attribute.medium" : "attribute.long", bytes);
+#endif
+    return stop;
 }
 
 [[clang::always_inline]]
@@ -190,21 +214,37 @@ static inline int32_t scan_open(const uint8_t *source, int32_t length, int32_t s
 
         name = cursor;
         int32_t name_end = read_name(source, length, name);
+        mpd_profile_work("assignment.input", name_end - name);
         if (name_end == name) {
+            mpd_profile_work("assignment.invalid", 0);
             return XML_INVALID;
         }
 
         cursor = skip_space(source, length, name_end);
+        mpd_profile_work("assignment.before", cursor - name_end);
         if (cursor == length || source[cursor] != '=') {
+            mpd_profile_work("assignment.no_equal", cursor - name);
             return XML_INVALID;
         }
 
+#if defined(MPD_CORPUS_WORK)
+        const int32_t equal = cursor;
+#endif
         cursor = skip_space(source, length, cursor + 1);
+        mpd_profile_work("assignment.after", cursor - equal - 1);
         if (cursor == length || (source[cursor] != '"' && source[cursor] != '\'')) {
+            mpd_profile_work("assignment.no_quote", cursor - name);
             return XML_INVALID;
         }
 
         uint8_t quote = source[cursor++];
+#if defined(MPD_CORPUS_WORK)
+        const bool spaced = cursor - name_end != 2;
+        const bool single = quote == '\'';
+        mpd_profile_work(spaced ? (single ? "assignment.spaced_single" : "assignment.spaced_double") :
+            name_end - name == 1 ? (single ? "assignment.one_single" : "assignment.one_double") :
+            (single ? "assignment.long_single" : "assignment.long_double"), cursor - name);
+#endif
         int32_t value = cursor;
         cursor = scan_attribute_value(source, length, cursor, quote);
         if (cursor == length || source[cursor] == '<') {
@@ -225,11 +265,13 @@ static inline int32_t scan_open(const uint8_t *source, int32_t length, int32_t s
 
 static int32_t scan_text(const uint8_t *source, int32_t length, int32_t cursor)
 {
+    mpd_profile_work("xmltext.input", length - cursor);
 #if defined(__SSE2__)
     const __m128i open = _mm_set1_epi8('<');
     const __m128i bracket = _mm_set1_epi8(']');
     const __m128i close = _mm_set1_epi8('>');
     while (length - cursor >= 18) {
+        mpd_profile_work("xmltext.vector", 16);
         const uint8_t *read = source + cursor;
         const __m128i block = _mm_loadu_si128((const __m128i_u *)read);
         unsigned matches = (unsigned)_mm_movemask_epi8(_mm_cmpeq_epi8(block, open));
@@ -237,27 +279,35 @@ static int32_t scan_text(const uint8_t *source, int32_t length, int32_t cursor)
         const unsigned positions = (unsigned)_mm_movemask_epi8(brackets);
         // A trailing bracket may begin a delimiter that crosses the vector boundary.
         if (positions & ((positions >> 1) | 0x8000u)) {
+            mpd_profile_work("xmltext.extra", 32);
             const __m128i next = _mm_loadu_si128((const __m128i_u *)(read + 1));
             const __m128i last = _mm_loadu_si128((const __m128i_u *)(read + 2));
             matches |= (unsigned)_mm_movemask_epi8(_mm_and_si128(brackets,
                 _mm_and_si128(_mm_cmpeq_epi8(next, bracket), _mm_cmpeq_epi8(last, close))));
         }
         if (matches) {
+            mpd_profile_work("xmltext.ahead", 15 - __builtin_ctz(matches));
             cursor += __builtin_ctz(matches);
+            mpd_profile_work(source[cursor] == '<' ? "xmltext.open" : "xmltext.close", length - cursor);
             return source[cursor] == '<' ? cursor : XML_INVALID;
         }
         cursor += 16;
     }
 #endif
     while (cursor < length && source[cursor] != '<') {
+        mpd_profile_work("xmltext.scalar", 1);
         if (source[cursor] == ']' && length - cursor >= 3 &&
             source[cursor + 1] == ']' && source[cursor + 2] == '>') {
+            mpd_profile_work("xmltext.close", length - cursor);
             return XML_INVALID;
         }
 
         ++cursor;
     }
 
+    if (cursor < length)
+        mpd_profile_work("xmltext.scalar", 1);
+    mpd_profile_work(cursor < length ? "xmltext.open" : "xmltext.end", length - cursor);
     return cursor;
 }
 
@@ -294,14 +344,18 @@ static int32_t find_pair(const uint8_t *source, int32_t length, int32_t cursor, 
 
 static int32_t scan_cdata(const uint8_t *source, int32_t length, int32_t cursor)
 {
+    mpd_profile_work("cdata.input", length - cursor);
     while (length - cursor >= 3) {
+        mpd_profile_work("cdata.scalar", 1);
         if (source[cursor] == ']' && source[cursor + 1] == ']' && source[cursor + 2] == '>') {
+            mpd_profile_work("cdata.close", length - cursor);
             return cursor + 3;
         }
 
         ++cursor;
     }
 
+    mpd_profile_work("cdata.end", length - cursor);
     return XML_INVALID;
 }
 

@@ -8,6 +8,50 @@ Build-Native.ps1 compiles the DASH, HLS and media index translation units and us
 
 Link the import library from this build and use its headers together. Rebuild consumers when updating the DLL because the DASH planning and HLS workspace layouts have changed.
 
+## Parallel manifest parsing
+
+Include `mpdparser.h` and fill one `mpd_manifest_request` per input. The following example reads an MPD and an HLS media playlist together. Supply workspaces sized for the corresponding single reads.
+
+```c
+#include "mpdparser.h"
+
+int32_t read_pair(const uint8_t *xml, int32_t xml_length, const mpd_dash_workspace *dash,
+    const uint8_t *playlist, int32_t length, const uint8_t *url, int32_t url_length,
+    const mpd_hls_compact_workspace *media, mpd_dash_snapshot *mpd,
+    mpd_hls_compact_snapshot *hls, int32_t status[2])
+{
+    mpd_manifest_request jobs[] = {
+        {.kind = MPD_MANIFEST_DASH, .source = xml, .length = xml_length,
+         .dash = {.max_items = INT32_MAX, .workspace = dash, .result = mpd}},
+        {.kind = MPD_MANIFEST_HLS_MEDIA, .source = playlist, .length = length,
+         .effective_url = url, .url_length = url_length,
+         .media = {.workspace = media, .result = hls}}
+    };
+    int32_t workers = mpd_read_manifest_batch_utf8(jobs, 2, 2);
+    if (workers > 0) {
+        status[0] = jobs[0].status;
+        status[1] = jobs[1].status;
+    }
+    return workers;
+}
+```
+
+| Request kind | Fields | Reader |
+| --- | --- | --- |
+| `MPD_MANIFEST_DASH` | `dash` | `mpd_dash_read_snapshot_utf8` |
+| `MPD_MANIFEST_DASH_SPARSE` | `dash` | `mpd_dash_read_sparse_snapshot_utf8` |
+| `MPD_MANIFEST_HLS_MASTER` | `master` | `mpd_hls_read_streamed_master_utf8` |
+| `MPD_MANIFEST_HLS_MEDIA` | `media` | `mpd_hls_read_compact_media_utf8` |
+| `MPD_MANIFEST_HLS_PACKED` | `media`, including `storage` | `mpd_hls_read_packed_media_utf8` |
+
+Set `effective_url` and `url_length` for HLS. Each request uses its reader's sizing, ownership and status rules. Keep input bytes and any borrowed storage alive for the lifetime of the resulting views. Give each request its own writable buffers, including variable expansion, nesting, URL scratch and result objects. Independent requests may share read-only inputs. Schedule a live update that depends on another result in a subsequent call.
+
+The call waits for completion and preserves array order. Inspect each `status` independently, including positive reuse statuses. An unknown kind sets that request's status to `MPD_MANIFEST_INVALID`. An invalid batch argument returns `MPD_MANIFEST_INVALID` without modifying requests. A valid empty batch returns zero.
+
+The return value for a nonempty batch counts workers including the caller. A positive limit of one runs on the calling thread. The library starts at most `min(count, max_workers, MPD_MANIFEST_MAX_WORKERS) - 1` additional threads per call. The current cap is 32 workers. If the OS cannot create another thread, the available workers finish all remaining reads. Log callbacks may overlap. The Linux and macOS builds use POSIX threads. The Windows DLL imports thread functions from Kernel32.
+
+For small inputs, thread startup can cost more than the work it saves. A worker limit bounds thread resources. To bound input and workspace memory too, submit smaller batches and release results when their views are no longer needed.
+
 ## Logging
 
 Call `mpd_log_set_callback` to route messages to your application and `mpd_log_set_level(MPD_LOG_DEBUG)` to change the process-wide threshold. The numerical levels and filtering follow [FFmpeg's log levels](https://ffmpeg.org/ffmpeg.html). The initial threshold is `MPD_LOG_INFO`. Output starts disabled. Pass NULL to detach the sink, or use `MPD_LOG_QUIET` to mute it while keeping it installed. Callback calls can overlap. Keep replaced callbacks valid until concurrent parser calls finish. Copy the message if it must survive the callback.

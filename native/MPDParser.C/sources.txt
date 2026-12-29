@@ -49,3 +49,4 @@ mpd-url.c
 mpd-log.c
 mpd-runtime.c
 hls-c/hls-prepared.c
+mpd-manifest-batch.c

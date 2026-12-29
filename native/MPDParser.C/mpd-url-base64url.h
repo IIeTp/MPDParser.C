@@ -2,6 +2,7 @@
 #define MPD_URL_BASE64URL_H
 
 #include <stdint.h>
+#include "mpd-profile.h"
 
 #if defined(__SSE2__)
 #include <emmintrin.h>
@@ -93,6 +94,7 @@ static inline void mpd_url_base64url_unpack12(uint8_t *destination, const uint8_
             break;
         }
         if (output) {
+            mpd_profile_work(prefix ? "encode.prefix16" : "encode.strict16", 16);
             __m128i symbols = _mm_and_si128(upper, upper_mask);
             symbols = _mm_or_si128(symbols, _mm_and_si128(_mm_add_epi8(lower, _mm_set1_epi8(26)), lower_mask));
             symbols = _mm_or_si128(symbols, _mm_and_si128(_mm_add_epi8(digit, _mm_set1_epi8(52)), digit_mask));
@@ -114,6 +116,7 @@ static inline void mpd_url_base64url_unpack12(uint8_t *destination, const uint8_
             break;
         }
         if (output) {
+            mpd_profile_work(prefix ? "encode.prefix4" : "encode.strict4", 4);
             *output++ = (uint8_t)((first << 2) | ((second >> 4) & 3));
             *output++ = (uint8_t)((second << 4) | ((third >> 2) & 15));
             *output++ = (uint8_t)((third << 6) | (fourth & 63));
@@ -137,7 +140,15 @@ static inline bool mpd_url_base64url_read(const uint8_t *text, int32_t char_coun
 // The caller provides enough space for char_count / 4 * 3 encoded bytes.
 static inline int32_t mpd_url_base64url_pack_prefix(const uint8_t *text, int32_t char_count, uint8_t *output)
 {
-    return mpd_url_base64url_scan(text, char_count, output, true);
+    const int32_t consumed = mpd_url_base64url_scan(text, char_count, output, true);
+#if defined(MPD_CORPUS_WORK)
+    if (output) {
+        mpd_profile_work("encode.prefix", char_count);
+        mpd_profile_work("encode.consumed", consumed);
+        mpd_profile_work("encode.remainder", consumed % 4);
+    }
+#endif
+    return consumed;
 }
 
 static inline void mpd_url_base64url_write(uint8_t *destination, const uint8_t *input, int32_t byte_count)

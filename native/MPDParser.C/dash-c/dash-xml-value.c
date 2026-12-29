@@ -179,12 +179,21 @@ static inline void write_utf8_scalar(uint8_t *destination, uint32_t scalar, int3
     }
 }
 
+// For an early exit, count only the prefix consumed by the scalar and vector readers.
+#define profile_xml_tail(at) mpd_profile_work(last_entity ? \
+    (materialize ? "decode.after" : "value.after") : \
+    (materialize ? "decode.literal" : "value.literal"), (at) - last_entity)
+
 // Specialize once for output and once for counting to keep validation store-free.
 [[clang::always_inline]] static inline int32_t scan_value_utf8(const uint8_t *source,
     int32_t length, uint8_t *output, int32_t capacity, int32_t mode, int materialize)
 {
     int32_t cursor = 0;
     int32_t written = 0;
+#if defined(MPD_CORPUS_WORK)
+    int32_t last_entity = 0;
+#endif
+    mpd_profile_work(materialize ? "decode.input" : "value.input", length);
 #if defined(__SSE2__)
     const __m128i ampersand = _mm_set1_epi8(mode == XML_VALUE_CDATA ? 0 : '&');
     const __m128i open = _mm_set1_epi8(mode == XML_VALUE_CDATA ? 0 : '<');
@@ -194,12 +203,14 @@ static inline void write_utf8_scalar(uint8_t *destination, uint32_t scalar, int3
     while (cursor < length) {
 #if defined(__SSE2__)
         if (length - cursor >= 16 && (!materialize || capacity - written >= 16)) {
+            mpd_profile_work(materialize ? "decode.vector" : "value.vector", 16);
             const __m128i block = _mm_loadu_si128((const __m128i_u *)(source + cursor));
             const __m128i delimiters = _mm_or_si128(_mm_cmpeq_epi8(block, ampersand),
                 _mm_or_si128(_mm_cmpeq_epi8(block, open), _mm_cmpeq_epi8(block, bracket)));
             const unsigned exceptions = (unsigned)_mm_movemask_epi8(
                 _mm_andnot_si128(delimiters, _mm_cmpgt_epi8(block, controls))) ^ 0xffffu;
             if (exceptions == 0) {
+                mpd_profile_work(materialize ? "decode.ascii" : "value.ascii", 16);
                 if (materialize)
                     _mm_storeu_si128((__m128i_u *)(output + written), block);
 
@@ -209,6 +220,7 @@ static inline void write_utf8_scalar(uint8_t *destination, uint32_t scalar, int3
             }
 
             const int32_t literal = __builtin_ctz(exceptions);
+            mpd_profile_work(materialize ? "decode.prefix" : "value.prefix", literal);
             // Copy from the loaded block so in-place decoding may shorten the value.
             if (materialize && literal != 0)
                 __builtin_memcpy(output + written, &block, (size_t)literal);
@@ -216,14 +228,46 @@ static inline void write_utf8_scalar(uint8_t *destination, uint32_t scalar, int3
             written += literal;
         }
 #endif
+#if defined(MPD_CORPUS_WORK)
+        const int32_t begin = cursor;
+#endif
         int32_t scalar = next_scalar_utf8(source, length, &cursor, mode);
-        if (scalar < 0)
+        if (scalar < 0) {
+            profile_xml_tail(begin);
+            mpd_profile_work(materialize ? "decode.invalid" : "value.invalid", length - begin);
             return scalar;
+        }
 
         int32_t width = utf8_scalar_width((uint32_t)scalar);
+#if defined(MPD_CORPUS_WORK)
+        const uint8_t first = source[begin];
+        if (first == '&' && mode != XML_VALUE_CDATA) {
+            mpd_profile_work(materialize ? "decode.entity" : "value.entity", cursor - begin);
+            mpd_profile_work(last_entity ? (materialize ? "decode.between" : "value.between") :
+                (materialize ? "decode.before" : "value.before"), begin - last_entity);
+            last_entity = cursor;
+            // A successful reference is at least four bytes, including '&' and ';'.
+            if (source[begin + 1] == '#') {
+                mpd_profile_work(source[begin + 2] == 'x' ? (materialize ? "decode.hex" : "value.hex") :
+                    (materialize ? "decode.decimal" : "value.decimal"), cursor - begin);
+            } else if (scalar == '&') {
+                mpd_profile_work(materialize ? "decode.amp" : "value.amp", cursor - begin);
+            } else if (scalar == '<' || scalar == '>') {
+                mpd_profile_work(materialize ? "decode.angle" : "value.angle", cursor - begin);
+            } else {
+                mpd_profile_work(materialize ? "decode.quote" : "value.quote", cursor - begin);
+            }
+        } else if (first >= 32 && first < 128 && first != '<' && first != '&' && first != ']')
+            mpd_profile_work(materialize ? "decode.plain" : "value.plain", cursor - begin);
+        else
+            mpd_profile_work(materialize ? "decode.other" : "value.other", cursor - begin);
+#endif
         if (materialize) {
-            if (capacity - written < width)
+            if (capacity - written < width) {
+                profile_xml_tail(cursor);
+                mpd_profile_work("decode.full", length - cursor);
                 return XML_VALUE_CAPACITY;
+            }
 
             write_utf8_scalar(output + written, (uint32_t)scalar, width);
         }
@@ -231,8 +275,11 @@ static inline void write_utf8_scalar(uint8_t *destination, uint32_t scalar, int3
         written += width;
     }
 
+    profile_xml_tail(cursor);
+    mpd_profile_work(materialize ? "decode.done" : "value.done", written);
     return written;
 }
+#undef profile_xml_tail
 
 int32_t mpd_decode_dash_xml_value_utf8(const uint8_t *source, int32_t length,
     uint8_t *output, int32_t capacity, int32_t mode)

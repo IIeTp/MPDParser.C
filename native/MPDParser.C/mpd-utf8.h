@@ -3,6 +3,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include "mpd-profile.h"
 
 #if defined(__SSE2__)
 #include <emmintrin.h>
@@ -150,58 +151,118 @@ static inline int32_t mpd_utf8_bom_size(const uint8_t *source, int32_t length)
 static inline const uint8_t *mpd_find_either_byte(const uint8_t *begin, const uint8_t *end,
     uint8_t first, uint8_t second)
 {
+#if defined(MPD_CORPUS_WORK)
+    const uint8_t *initial = begin;
+    mpd_profile_work("delimiter.search", end - begin);
+#endif
 #if defined(__SSE2__)
     const __m128i first_vector = _mm_set1_epi8((char)first);
     const __m128i second_vector = _mm_set1_epi8((char)second);
     while (end - begin >= 16) {
+        mpd_profile_work("delimiter.vector", 16);
         const __m128i input = _mm_loadu_si128((const __m128i_u *)begin);
         const __m128i matches = _mm_or_si128(_mm_cmpeq_epi8(input, first_vector),
             _mm_cmpeq_epi8(input, second_vector));
         const unsigned mask = (unsigned)_mm_movemask_epi8(matches);
-        if (mask != 0)
+        if (mask != 0) {
+#if defined(MPD_CORPUS_WORK)
+            const uint8_t *hit = begin + __builtin_ctz(mask);
+            mpd_profile_work("delimiter.ahead", 15 - __builtin_ctz(mask));
+            mpd_profile_work(*hit == first ? "delimiter.first" : "delimiter.second", hit - initial + 1);
+#endif
             return begin + __builtin_ctz(mask);
+        }
         begin += 16;
     }
 #endif
+#if defined(MPD_CORPUS_WORK)
+    const uint8_t *tail = begin;
+#endif
     while (begin < end && *begin != first && *begin != second)
         ++begin;
+    mpd_profile_work("delimiter.scalar", begin - tail + (begin != end));
+    mpd_profile_work(begin == end ? "delimiter.miss" : *begin == first ? "delimiter.first" : "delimiter.second",
+        begin - initial + (begin != end));
     return begin;
 }
 
 // The XML branch validates characters as well as their UTF-8 encoding.
 [[clang::always_inline]] static inline bool mpd_utf8_valid(const uint8_t *read, const uint8_t *end, bool xml_chars)
 {
+    mpd_profile_work(xml_chars ? "xml.input" : "utf8.input", end - read);
+#if defined(MPD_CORPUS_WORK)
+#define MPD_UTF8_LABEL(suffix) (xml_chars ? "xml." suffix : "utf8." suffix)
+    const uint8_t *previous_end = read;
+    int previous_width = 0, pending = 0;
+#endif
 #if defined(__SSE2__)
     const __m128i minimum = _mm_set1_epi8(32);
 #endif
     while (read < end) {
 #if defined(__SSE2__)
         if (end - read >= 16) {
+            mpd_profile_work(xml_chars ? "xml.vector" : "utf8.vector", 16);
             const __m128i block = _mm_loadu_si128((const __m128i_u *)read);
             unsigned exceptions = (unsigned)_mm_movemask_epi8(xml_chars ? _mm_cmplt_epi8(block, minimum) : block);
             if (xml_chars && exceptions) {
+                mpd_profile_work("xml.filter", 16);
                 const __m128i tabs = _mm_cmpeq_epi8(block, _mm_set1_epi8('\t'));
                 const __m128i cr = _mm_cmpeq_epi8(block, _mm_set1_epi8('\r'));
                 const __m128i lf = _mm_cmpeq_epi8(block, _mm_set1_epi8('\n'));
                 exceptions &= ~(unsigned)_mm_movemask_epi8(_mm_or_si128(tabs, _mm_or_si128(cr, lf)));
+                mpd_profile_work(!exceptions ? "xml.whitespace" : *read >= 0x80 ? "xml.leading" : "xml.other", 16);
+            } else if (xml_chars) {
+                mpd_profile_work("xml.clean", 16);
             }
             if (exceptions == 0) {
+                mpd_profile_work(xml_chars ? "xml.ascii" : "utf8.ascii", 16);
                 read += 16;
                 continue;
             }
+            mpd_profile_work(xml_chars ? "xml.prefix" : "utf8.prefix", __builtin_ctz(exceptions));
             read += __builtin_ctz(exceptions);
         }
 #endif
         const uint32_t unit = *read;
         if (unit < 0x80) {
-            if (xml_chars && unit < 32 && !mpd_xml_space(unit))
+            if (xml_chars && unit < 32 && !mpd_xml_space(unit)) {
+                mpd_profile_work("xml.rejected", end - read);
                 return false;
+            }
+            mpd_profile_work(xml_chars ? "xml.tail" : "utf8.tail", 1);
             ++read;
         } else {
             uint32_t scalar;
             const int width = mpd_read_utf8_scalar(read, (int32_t)(end - read), &scalar);
-            if (width == 0 || (xml_chars && (scalar == 0xfffe || scalar == 0xffff)))
+            if (width == 0 || (xml_chars && (scalar == 0xfffe || scalar == 0xffff))) {
+                mpd_profile_work(xml_chars ? "xml.rejected" : "utf8.rejected", end - read);
                 return false;
+            }
+            mpd_profile_work(xml_chars ? "xml.scalar" : "utf8.scalar", width);
+#if defined(MPD_CORPUS_WORK)
+            // Count disjoint groups of equal-width scalars. A group of five
+            // three-byte scalars needs one more available byte for a 16-byte load.
+            const ptrdiff_t gap = read - previous_end;
+            const bool adjacent = !gap && width == previous_width;
+            mpd_profile_work(width == 2 ? MPD_UTF8_LABEL("two") :
+                width == 3 ? MPD_UTF8_LABEL("three") :
+                MPD_UTF8_LABEL("four"), width);
+            mpd_profile_work(!previous_width ? MPD_UTF8_LABEL("first") :
+                gap == 1 ? MPD_UTF8_LABEL("single") :
+                gap > 1 ? MPD_UTF8_LABEL("gap") :
+                adjacent ? MPD_UTF8_LABEL("same") :
+                MPD_UTF8_LABEL("change"), gap);
+            pending = adjacent ? pending + 1 : 1;
+            previous_end = read + width;
+            previous_width = width;
+            if (pending == 16 / width && (width != 3 || previous_end < end)) {
+                mpd_profile_work(width == 2 ? MPD_UTF8_LABEL("group2") :
+                    width == 3 ? MPD_UTF8_LABEL("group3") :
+                    MPD_UTF8_LABEL("group4"), pending * width);
+                pending = 0;
+            }
+#undef MPD_UTF8_LABEL
+#endif
             read += width;
         }
     }

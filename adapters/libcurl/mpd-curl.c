@@ -178,28 +178,109 @@ mpd_hls_playlist_loader mpd_curl_make_playlist_loader(mpd_curl_playlist_context 
     return (mpd_hls_playlist_loader){context, open_playlist, close_playlist};
 }
 
-typedef struct {
+typedef struct curl_playlist_slot {
     CURL *easy;
     manifest_transfer transfer;
     mpd_curl_manifest manifest;
     CURLcode status;
     bool ready;
+    char *origin;
+    struct curl_playlist_slot *next, *waiting_for;
+    bool connected;
 } curl_playlist_slot;
 
-struct mpd_curl_async_context {
+typedef struct {
     CURLM *multi;
+    curl_playlist_slot *connecting;
+    size_t references;
     size_t limit;
+    bool multiplex, failed, completed;
+} curl_transport;
+
+struct mpd_curl_async_context {
+    curl_transport *transport;
     curl_playlist_slot slots[MPD_HLS_REMOTE_PARALLEL + 1];
-    bool failed;
 };
 
-static void release_easy(mpd_curl_async_context *context, curl_playlist_slot *slot)
+static int on_connected(void *data, char *remote, char *local, int port, int local_port)
+{
+    (void)remote;
+    (void)local;
+    (void)port;
+    (void)local_port;
+    curl_playlist_slot *slot = data;
+    slot->connected = true;
+    return CURL_PREREQFUNC_OK;
+}
+
+// Wait only for TLS negotiation. With PIPEWAIT some libcurl versions wait
+// for the entire first HTTP/1.1 response, which can be a blocking HLS reload.
+// Add handles outside the libcurl callback. A failed or cancelled handshake
+// must also release its waiters before the slot can be reused.
+static void dispatch_waiters(curl_transport *transport)
+{
+    curl_playlist_slot **link = &transport->connecting;
+    while (*link) {
+        curl_playlist_slot *slot = *link;
+        if (!slot->connected) {
+            if (!slot->waiting_for || !slot->waiting_for->connected) {
+                link = &slot->next;
+                continue;
+            }
+            if (curl_multi_add_handle(transport->multi, slot->easy) != CURLM_OK) {
+                curl_easy_cleanup(slot->easy);
+                slot->easy = NULL;
+                slot->status = CURLE_FAILED_INIT;
+                slot->ready = true;
+                transport->completed = true;
+            }
+            slot->waiting_for = NULL;
+        }
+        *link = slot->next;
+        slot->next = NULL;
+        free(slot->origin);
+        slot->origin = NULL;
+    }
+}
+
+static void release_easy(curl_transport *transport, curl_playlist_slot *slot)
 {
     if (slot->easy) {
-        curl_multi_remove_handle(context->multi, slot->easy);
+        if (!slot->waiting_for)
+            curl_multi_remove_handle(transport->multi, slot->easy);
+        if (slot->origin || slot->waiting_for) {
+            slot->connected = true;
+            dispatch_waiters(transport);
+        }
         curl_easy_cleanup(slot->easy);
         slot->easy = NULL;
     }
+}
+
+// CURLOPT_URL already copied the complete URL. Use its authority only as a
+// scheduling hint. libcurl decides whether a connection can actually be reused.
+static bool enqueue(curl_transport *transport, curl_playlist_slot *slot, CURL *easy, char *url)
+{
+    if (!transport->multiplex || !curl_strnequal(url, "https://", 8))
+        return curl_multi_add_handle(transport->multi, easy) == CURLM_OK;
+
+    url[8 + strcspn(url + 8, "/?#")] = 0;
+    curl_playlist_slot **tail = &transport->connecting;
+    while (*tail) {
+        curl_playlist_slot *peer = *tail;
+        if (peer->origin && curl_strequal(peer->origin, url))
+            slot->waiting_for = peer;
+        tail = &peer->next;
+    }
+    if (!slot->waiting_for) {
+        if (curl_easy_setopt(easy, CURLOPT_PREREQFUNCTION, on_connected) != CURLE_OK ||
+            curl_easy_setopt(easy, CURLOPT_PREREQDATA, (void *)slot) != CURLE_OK ||
+            curl_multi_add_handle(transport->multi, easy) != CURLM_OK)
+            return false;
+        slot->origin = url;
+    }
+    *tail = slot;
+    return true;
 }
 
 static int32_t start_async(void *data, int32_t number, mpd_hls_live_text url)
@@ -208,39 +289,46 @@ static int32_t start_async(void *data, int32_t number, mpd_hls_live_text url)
     if (!context || (uint32_t)number > MPD_HLS_REMOTE_PARALLEL)
         return MPD_HLS_INVALID;
     curl_playlist_slot *slot = context->slots + number;
-    if (context->failed || slot->easy || slot->ready)
+    curl_transport *transport = context->transport;
+    if (transport->failed || slot->easy || slot->ready)
         return MPD_HLS_REMOTE_LOAD_FAILED;
     char *terminated;
     if (copy_url(url, &terminated) != CURLE_OK)
         return MPD_HLS_REMOTE_LOAD_FAILED;
     CURL *easy = curl_easy_init();
-    slot->transfer.limit = context->limit;
-    const CURLcode configured = easy ? configure_transfer(easy, terminated, &slot->transfer) : CURLE_FAILED_INIT;
-    free(terminated);
-    if (configured != CURLE_OK || curl_multi_add_handle(context->multi, easy) != CURLM_OK) {
+    slot->transfer.limit = transport->limit;
+    if (!easy || configure_transfer(easy, terminated, &slot->transfer) != CURLE_OK ||
+        curl_easy_setopt(easy, CURLOPT_PRIVATE, (void *)slot) != CURLE_OK ||
+        !enqueue(transport, slot, easy, terminated)) {
         if (easy)
             curl_easy_cleanup(easy);
+        free(terminated);
         return MPD_HLS_REMOTE_LOAD_FAILED;
     }
+    if (!slot->origin)
+        free(terminated);
     slot->easy = easy;
     return 0;
 }
 
-static void complete_async(mpd_curl_async_context *context, CURLMsg *message)
+static void complete_async(curl_transport *transport, CURLMsg *message)
 {
     if (message->msg != CURLMSG_DONE)
         return;
-    for (int32_t i = 0; i <= MPD_HLS_REMOTE_PARALLEL; ++i) {
-        curl_playlist_slot *slot = context->slots + i;
-        if (slot->easy != message->easy_handle)
-            continue;
-        slot->status = finish_transfer(slot->easy, message->data.result, &slot->transfer, &slot->manifest);
-        release_easy(context, slot);
-        free(slot->transfer.bytes);
-        slot->transfer.bytes = NULL;
-        slot->ready = true;
-        break;
+    // Polling one operation can finish a transfer belonging to another.
+    char *owner = NULL;
+    if (curl_easy_getinfo(message->easy_handle, CURLINFO_PRIVATE, &owner) != CURLE_OK || !owner) {
+        transport->failed = true;
+        return;
     }
+    curl_playlist_slot *slot = (void *)owner;
+    slot->status = finish_transfer(slot->easy, message->data.result, &slot->transfer, &slot->manifest);
+    release_easy(transport, slot);
+    free(slot->transfer.bytes);
+    slot->transfer.bytes = NULL;
+    slot->ready = true;
+    if (transport->references > 1)
+        transport->completed = true;
 }
 
 static int32_t poll_async(void *data, int32_t number, mpd_hls_loaded_playlist *result)
@@ -253,14 +341,18 @@ static int32_t poll_async(void *data, int32_t number, mpd_hls_loaded_playlist *r
         if (!slot->easy)
             return MPD_HLS_INVALID;
         int running;
-        if (context->failed || curl_multi_perform(context->multi, &running) != CURLM_OK) {
-            context->failed = true;
+        curl_transport *transport = context->transport;
+        if (transport->failed || curl_multi_perform(transport->multi, &running) != CURLM_OK) {
+            transport->failed = true;
             return MPD_HLS_REMOTE_LOAD_FAILED;
         }
+        dispatch_waiters(transport);
         int remaining;
         CURLMsg *message;
-        while ((message = curl_multi_info_read(context->multi, &remaining)) != NULL)
-            complete_async(context, message);
+        while ((message = curl_multi_info_read(transport->multi, &remaining)) != NULL)
+            complete_async(transport, message);
+        if (transport->failed)
+            return MPD_HLS_REMOTE_LOAD_FAILED;
         if (!slot->ready)
             return MPD_HLS_REMOTE_PENDING;
     }
@@ -276,26 +368,53 @@ static void close_async(void *data, int32_t number)
     if (!context || (uint32_t)number > MPD_HLS_REMOTE_PARALLEL)
         return;
     curl_playlist_slot *slot = context->slots + number;
-    release_easy(context, slot);
+    release_easy(context->transport, slot);
     free(slot->transfer.bytes);
     mpd_curl_release_manifest(&slot->manifest);
     *slot = (curl_playlist_slot){0};
+}
+
+static mpd_curl_async_context *new_context(curl_transport *transport)
+{
+    if (transport->failed || transport->references == SIZE_MAX)
+        return NULL;
+    mpd_curl_async_context *context = calloc(1, sizeof *context);
+    if (context) {
+        context->transport = transport;
+        ++transport->references;
+    }
+    return context;
 }
 
 mpd_curl_async_context *mpd_curl_async_create(int32_t max_bytes)
 {
     if (max_bytes <= 0)
         return NULL;
-    mpd_curl_async_context *context = calloc(1, sizeof *context);
-    if (!context)
+    curl_transport *transport = calloc(1, sizeof *transport);
+    if (!transport)
         return NULL;
-    context->multi = curl_multi_init();
-    if (!context->multi) {
-        free(context);
-        return NULL;
+    transport->limit = (size_t)max_bytes;
+    transport->multi = curl_multi_init();
+    mpd_curl_async_context *context = transport->multi ? new_context(transport) : NULL;
+    if (!context) {
+        if (transport->multi)
+            curl_multi_cleanup(transport->multi);
+        free(transport);
     }
-    context->limit = (size_t)max_bytes;
     return context;
+}
+
+mpd_curl_async_context *mpd_curl_async_create_multiplexed(int32_t max_bytes)
+{
+    mpd_curl_async_context *context = mpd_curl_async_create(max_bytes);
+    if (context)
+        context->transport->multiplex = (curl_version_info(CURLVERSION_NOW)->features & CURL_VERSION_HTTP2) != 0;
+    return context;
+}
+
+mpd_curl_async_context *mpd_curl_async_share(mpd_curl_async_context *peer)
+{
+    return peer ? new_context(peer->transport) : NULL;
 }
 
 mpd_hls_async_loader mpd_curl_make_async_loader(mpd_curl_async_context *context)
@@ -307,7 +426,13 @@ CURLMcode mpd_curl_async_wait(mpd_curl_async_context *context, int32_t timeout_m
 {
     if (!context || timeout_ms < 0)
         return CURLM_BAD_FUNCTION_ARGUMENT;
-    return curl_multi_poll(context->multi, NULL, 0, timeout_ms, NULL);
+    curl_transport *transport = context->transport;
+    // A peer polled earlier in this turn may already have a result waiting.
+    if (transport->completed) {
+        transport->completed = false;
+        return CURLM_OK;
+    }
+    return curl_multi_poll(transport->multi, NULL, 0, timeout_ms, NULL);
 }
 
 void mpd_curl_async_destroy(mpd_curl_async_context *context)
@@ -316,6 +441,10 @@ void mpd_curl_async_destroy(mpd_curl_async_context *context)
         return;
     for (int32_t i = 0; i <= MPD_HLS_REMOTE_PARALLEL; ++i)
         close_async(context, i);
-    curl_multi_cleanup(context->multi);
+    curl_transport *transport = context->transport;
+    if (--transport->references == 0) {
+        curl_multi_cleanup(transport->multi);
+        free(transport);
+    }
     free(context);
 }

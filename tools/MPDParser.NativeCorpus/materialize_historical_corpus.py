@@ -46,7 +46,7 @@ def load_bytes(row, payloads, mpeg_source, hls_source, documents):
         if hls_source is not None:
             with (hls_source / filename).open('rb') as fixture:
                 return fixture.read(limit)
-        if row['source'] == 'hls-document':
+        if row['source'] == 'hls-document' or filename in documents:
             return documents[filename]
         return fetch(row['provenance'], limit)
     raise ValueError(f"unknown source for {row['archive_name']}")
@@ -77,7 +77,11 @@ def read_catalog(name):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--mpeg-source', type=Path, help='Use a local checkout of the pinned MPEG examples')
-    parser.add_argument('--hls-source', type=Path, help='Use a local copy of the official HLS playlists')
+    local = parser.add_mutually_exclusive_group()
+    local.add_argument('--hls-source', type=Path, help='Use a local copy of the official HLS playlists')
+    local.add_argument('--rfc-source', type=Path, help='Extract seven playlists from a local RFC 8216 text file')
+    parser.add_argument('--allow-unavailable-hls', action='store_true',
+                        help='Report official HLS download failures separately during local profiling')
     parser.add_argument('--output', required=True, type=Path, help='Directory for verified fixtures and additional.tsv')
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
@@ -86,6 +90,7 @@ def main():
     hls = read_catalog('historical-hls.csv')
     index = output / 'additional.tsv'
     index.unlink(missing_ok=True)
+    (output / 'unavailable.csv').unlink(missing_ok=True)
     rows = dash + hls
     if len({row['fixture'] for row in rows}) != len(rows):
         raise ValueError('DASH and HLS catalogs overlap')
@@ -101,7 +106,33 @@ def main():
         previous = row.get('previous')
         if previous and previous not in standalone_hls:
             raise ValueError(f"{row['fixture']} needs a standalone HLS fixture as its previous snapshot")
-    documents = {} if args.hls_source else read_document_examples()
+    unavailable = {} if args.allow_unavailable_hls and not args.hls_source else None
+    documents = {} if args.hls_source else read_document_examples(unavailable, args.rfc_source)
+    # Keep transport errors distinct from hash failures, corrupt examples
+    # and failed writes. Only downloads may be omitted in a local run.
+    if unavailable is not None:
+        for row in hls:
+            if row['source'] == 'apple':
+                filename = PurePosixPath(row['archive_name']).name
+                try:
+                    documents[filename] = fetch(row['provenance'], int(row['bytes']) + 1)
+                except OSError as error:
+                    unavailable[filename] = str(error)
+        skipped = {}
+        for row in hls:
+            filename = PurePosixPath(row['archive_name']).name
+            if row['source'] in ('apple', 'hls-document') and filename in unavailable:
+                skipped[row['fixture']] = unavailable[filename]
+        with (output / 'unavailable.csv').open('w', encoding='utf-8', newline='') as stream:
+            writer = csv.writer(stream)
+            writer.writerow(('fixture', 'error'))
+            writer.writerows(skipped.items())
+        if skipped:
+            if any(row.get('previous') in skipped for row in hls):
+                raise ValueError('A previous snapshot is unavailable')
+            print(f'Partial local corpus, {len(skipped)} HLS downloads unavailable. See unavailable.csv', file=sys.stderr)
+            hls = [row for row in hls if row['fixture'] not in skipped]
+            rows = dash + hls
     with (ZipFile(DASH_PAYLOAD) as dash_payload, ZipFile(HLS_PAYLOAD) as hls_payload,
           ThreadPoolExecutor(max_workers=8) as pool):
         payloads = {'payload': dash_payload, 'hls-payload': hls_payload}

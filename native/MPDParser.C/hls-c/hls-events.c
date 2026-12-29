@@ -126,7 +126,10 @@ static inline uint64_t pack_events(int32_t count, uint32_t state)
 static inline int32_t classify_event(const uint8_t *text, int32_t length, hls_event_state *state, int32_t *prefix)
 {
     if (*text == '#') {
+        mpd_profile_work("tag.input", length);
         const int32_t kind = tag_kind(text, (size_t)length, prefix);
+        mpd_profile_work(kind == HLS_EXTINF ? "tag.extinf" : kind == HLS_BYTERANGE ? "tag.byterange" :
+                         kind == HLS_OTHER ? "tag.other" : "tag.named", length);
         if (!state->master && (kind == HLS_EXTINF || kind == HLS_BYTERANGE))
             state->pending_uri = true;
         return kind;

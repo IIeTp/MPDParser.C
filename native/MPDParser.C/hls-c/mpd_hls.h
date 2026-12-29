@@ -159,16 +159,35 @@ static inline bool mpd_hls_read_plain_decimal_utf8(const uint8_t *value, const u
 static inline bool mpd_hls_trim_line_utf8(const uint8_t *source, const uint8_t *start,
                                         const uint8_t *end, mpd_hls_line *line)
 {
-    if (start == end)
+    mpd_profile_work("line.input", end - start);
+    if (start == end) {
+        mpd_profile_work("line.empty", 0);
         return false;
-    // Undo CRLF framing before checking whether the value needs trimming.
-    if (end[-1] == '\r' && end - start > 1)
-        --end;
-    if ((int8_t)*start <= ' ' || (int8_t)end[-1] <= ' ') {
-        mpd_trim_utf8(&start, &end);
-        if (start == end)
-            return false;
     }
+#if defined(MPD_CORPUS_WORK)
+    const uint8_t *original_end = end;
+#endif
+    // Undo CRLF framing before checking whether the value needs trimming.
+    if (end[-1] == '\r' && end - start > 1) {
+        --end;
+        mpd_profile_work("line.cr", 1);
+    }
+    if ((int8_t)*start <= ' ' || (int8_t)end[-1] <= ' ') {
+#if defined(MPD_CORPUS_WORK)
+        const uint8_t *begin = start, *limit = end;
+        mpd_profile_work("line.trim", end - start);
+#endif
+        mpd_trim_utf8(&start, &end);
+        if (start == end) {
+            mpd_profile_work("line.blank", limit - begin);
+            return false;
+        }
+        mpd_profile_work("line.left", start - begin);
+        mpd_profile_work("line.right", limit - end);
+    } else {
+        mpd_profile_work(end == original_end ? "line.plain" : "line.stripped", end - start);
+    }
+    mpd_profile_work("line.kept", end - start);
     *line = (mpd_hls_line){(int32_t)(start - source), (int32_t)(end - start)};
     return true;
 }
@@ -212,6 +231,7 @@ static inline bool mpd_hls_attribute_key(uint8_t c)
     const uint8_t *end, const uint8_t **cursor, mpd_hls_attribute *attribute, const uint8_t **key_pointer)
 {
     const uint8_t *read = *cursor;
+    mpd_profile_work("lexer.input", end - read);
     while (read < end) {
         const uint8_t *key = read;
         while (read < end && mpd_hls_attribute_key(*read))
@@ -253,9 +273,14 @@ static inline bool mpd_hls_attribute_key(uint8_t c)
         };
         if (key_pointer)
             *key_pointer = key;
+        mpd_profile_work("lexer.accepted", (delimiter == end ? end : delimiter + 1) - *cursor);
+        mpd_profile_work("lexer.name", read - key);
+        mpd_profile_work("lexer.value", value_end - value);
         *cursor = delimiter == end ? end : delimiter + 1;
+        mpd_profile_work("lexer.rest", end - *cursor);
         return true;
     }
+    mpd_profile_work(*cursor == end ? "lexer.empty" : "lexer.miss", end - *cursor);
     *cursor = end;
     return false;
 }
